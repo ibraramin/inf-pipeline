@@ -84,6 +84,6 @@ None. (This handoff file is added in a follow-up commit.)
 - Spec: `docs/specs/0001-product-spec.md` → §3.1, §4
 - Architecture: `docs/ARCHITECTURE.md` → Engine pipeline, Backends
 - Config: `docs/CONFIG.md` → schema v0
-- Bootstrap commit: `5f854f0`; handoff commits: `88b7ec5`, `a7f2b0f` (north-star sign-off).
-- Remote: <https://github.com/ibraramin/inf-pipeline> (public).
+- Commits: `5f854f0` bootstrap · `88b7ec5` handoff · `ff81d0d` north-star sign-off · `137b72a` publication.
+- Remote: <https://github.com/ibraramin/inf-pipeline> (public, `main`).
 - Read first: `state/session-state.json`, this file, `docs/activeContext.md`.
