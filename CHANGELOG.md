@@ -23,6 +23,14 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 - Audit of tiny-infer v0.1.0 with 12 findings, published upstream as PR #2 and
   archived at `docs/audit/tiny-infer-2026-12-08.md`.
 
+### Verified
+
+- Phase 0 gate passed: `cargo fmt --check`, `cargo clippy -D warnings`,
+  `cargo test --workspace` (2 manifest contract tests), JSON validation, script
+  syntax, manifest listing, config-example TOML parse, internal link check;
+  4-lane review panel with all blocking findings resolved; bootstrap commit
+  `5f854f0`.
+
 ### Changed
 
 - Engine strategy: reuse tiny-infer's parser/server/parity seams under MIT, but

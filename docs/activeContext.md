@@ -1,35 +1,39 @@
 # Active context
 
-Updated: 2026-12-08 (Session 0)
+Updated: 2026-12-08 (Session 0 complete)
 
 ## Current task
 
-Phase 0 close-out: validate the bootstrap (docs, workspace skeleton, manifest,
-scripts, state), run the parallel review panel, then commit.
+Phase 0 is complete (bootstrap commit `5f854f0`): research, north-star draft,
+architecture, seven ADRs, product spec, roadmap with runnable gates, config
+schema v0, benchmark methodology, pinned model manifest + verified fetch script,
+workspace skeleton, CI, state skeleton, and the tiny-infer audit PR.
+
+Next: **Session 1 — P1 engine foundations + Qwen3 dense**.
 
 ## Recent decisions
 
-- Seven ADRs accepted (repo strategy, engine stack, model targets, RAG, app
-  shell, packaging, customization).
-- Qwen3.5-0.8B Q4_K_M is the flagship; Qwen3 dense runtime is required anyway
-  for the embedding/reranker models.
-- Tokenizer: `tokenizers` crate + pinned `tokenizer.json`; `byte-bpe` retired.
-- Packaging: offline bundle + small updater installer (deb + AppImage on Linux).
-- tiny-infer audit published upstream as PR #2.
+- Qwen3.5-0.8B Q4_K_M flagship; Qwen3 dense runtime for the embedding/reranker
+  models; pinned `tokenizer.json` instead of `byte-bpe`.
+- Rust + CPU SIMD + single wgpu 31 backend; CUDA is the written fallback.
+- Offline bundle is the showcased download; the small web installer is the
+  updater target.
+- Parity oracle pinned (llama.cpp `5c28615b…`, BF16 model in the manifest).
+- Config-first customization; every phase must register its config keys.
 
 ## In progress
 
-- Session 0 gate: fmt/clippy/test, JSON, script syntax, model-manifest listing.
-- Review panel (2 reviewers + 2 requirements reviewers) before the bootstrap
-  commit.
+Nothing. Working tree clean after the handoff commit.
 
 ## Next
 
-1. Session 1 (P1): import tiny-infer seams; rewrite the GGUF dtype layer with
-   real-file fixtures; tokenizer adapter + chat template; Qwen3-0.6B CPU parity.
-2. Pin remaining manifest assets (Qwen3.5-2B hash, reranker, MTP).
-3. Create the GitHub remote when the first push is approved.
+1. P1: import tiny-infer seams; GGUF dtype rewrite with real-file fixtures;
+   tokenizer adapter + Qwen chat template; Qwen3-0.6B Q8_0 CPU parity.
+2. Extend the parity harness with backend/quant provenance.
+3. Pin Qwen3.5-2B, reranker and MTP assets before exposing downloads.
+4. Founder sign-off on `docs/NORTH-STAR.md`.
+5. Create the GitHub remote when a push is approved.
 
 ## Blockers
 
-- None.
+- None. (North star remains a draft by design.)
