@@ -31,7 +31,7 @@ Nothing. Working tree clean after the handoff commit.
    tokenizer adapter + Qwen chat template; Qwen3-0.6B Q8_0 CPU parity.
 2. Extend the parity harness with backend/quant provenance.
 3. Pin Qwen3.5-2B, reranker and MTP assets before exposing downloads.
-4. Push to `github.com/ibraramin/inf-pipeline` (founder approved).
+4. Repository published at <https://github.com/ibraramin/inf-pipeline> (public).
 
 ## Blockers
 

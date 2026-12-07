@@ -76,7 +76,7 @@ None. (This handoff file is added in a follow-up commit.)
    bring up Qwen3-0.6B Q8_0 CPU parity (`cosine ≥ 0.999`, top-1 ≥ 4/5).
 2. Extend the parity harness with backend/quant provenance before the P1 gate.
 3. Pin the remaining asset hashes before any download is offered in the app.
-4. Push the repository to `github.com/ibraramin/inf-pipeline` (founder approved).
+4. Repository published: <https://github.com/ibraramin/inf-pipeline> (public, branch `main`).
 
 ## Signposts for the next session
 
@@ -84,5 +84,6 @@ None. (This handoff file is added in a follow-up commit.)
 - Spec: `docs/specs/0001-product-spec.md` → §3.1, §4
 - Architecture: `docs/ARCHITECTURE.md` → Engine pipeline, Backends
 - Config: `docs/CONFIG.md` → schema v0
-- Bootstrap commit: `5f854f0`; this handoff is the follow-up commit.
+- Bootstrap commit: `5f854f0`; handoff commits: `88b7ec5`, `a7f2b0f` (north-star sign-off).
+- Remote: <https://github.com/ibraramin/inf-pipeline> (public).
 - Read first: `state/session-state.json`, this file, `docs/activeContext.md`.

@@ -18,7 +18,8 @@
     "2026-12-08: Customization is config-first: config.toml + JSON schema, 1:1 UI bindings, recipes, theme packs, portable mode — ADR 0007.",
     "2026-12-08: Parity oracle pinned to llama.cpp commit 5c28615b8266246ce5859320fad5ca622682e4aa; Qwen3.5-0.8B BF16 oracle pinned in the manifest.",
     "2026-12-08: tiny-infer audit published as PR #2 (12 findings) and archived at docs/audit/tiny-infer-2026-12-08.md.",
-    "2026-12-08: Founder approved docs/NORTH-STAR.md (goal, non-goals, success metrics, constraints)."
+    "2026-12-08: Founder approved docs/NORTH-STAR.md (goal, non-goals, success metrics, constraints).",
+    "2026-12-08: Repository published at https://github.com/ibraramin/inf-pipeline (public, main)."
   ],
   "open_risks": [
     "Gated DeltaNet correctness (fp32 gates/state, conv tap order, chunk vs recurrent equivalence) — mitigated by llama.cpp parity and an equivalence test; fallback to recurrent-only prefill if needed.",
