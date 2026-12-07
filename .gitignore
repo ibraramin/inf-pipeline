@@ -1,0 +1,30 @@
+# Rust
+/target
+**/target
+Cargo.lock.orig
+
+# Node / Tauri
+node_modules/
+dist/
+.vite/
+app/src-tauri/gen/
+app/src-tauri/target/
+
+# Model assets (downloaded via scripts/fetch-models.sh)
+*.gguf
+/models/*.gguf
+/models/*.tmp
+*.part
+/models/.manifest.tsv
+**/tokenizer.json
+!crates/**/fixtures/**
+
+# Local state and secrets
+.env
+.env.*
+*.local
+*.log
+
+# OS noise
+.DS_Store
+Thumbs.db

@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = ["crates/engine", "crates/rag", "crates/server", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+license = "MIT"
+authors = ["Ibrar Amin"]
+repository = "https://github.com/ibraramin/inf-pipeline"
+
+[workspace.dependencies]
+# Engine dependencies stay minimal by design (docs/adr/0002-engine-stack.md).
+# Product-layer crates are added in the phase that introduces them, pinned there.
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+[profile.bench]
+inherits = "release"

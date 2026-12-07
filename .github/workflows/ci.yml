@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Validate JSON artifacts
+        run: |
+          python3 - <<'PY'
+          import json
+          for path in ("models/manifest.json", "state/session-state.json"):
+              with open(path, encoding="utf-8") as fh:
+                  json.load(fh)
+              print(f"ok: {path}")
+          PY
+
+      - name: Validate scripts
+        run: |
+          bash -n scripts/fetch-models.sh
+          bash -n scripts/gates/task-gate.sh

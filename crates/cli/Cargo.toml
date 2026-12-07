@@ -1,0 +1,19 @@
+[package]
+name = "inf-cli"
+description = "Command-line interface for Inf-Pipeline: models, run, serve, bench, eval."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "inf"
+path = "src/main.rs"
+
+[dependencies]
+inf-engine = { path = "../engine" }
+
+[dev-dependencies]
+serde_json = "1"

@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "project": "Inf-Pipeline",
+  "goal": "A fully local AI workspace proving the whole LLM pipeline: from-scratch Rust inference engine (CPU + wgpu GPU) for Qwen3.5-0.8B, citation-grounded RAG, Tauri desktop app, Windows/Linux installers, config-first customization — every claim backed by a runnable parity, benchmark or evaluation gate.",
+  "north_star_ref": "docs/NORTH-STAR.md",
+  "current_phase": "P0 — research, specification, scaffold",
+  "phase_status": "in_progress (gate: review panel + bootstrap commit)",
+  "sessions_completed": 0,
+  "sessions_since_alignment_audit": 1,
+  "last_alignment_audit": "2026-12-08",
+  "decisions": [
+    "2026-12-08: New monorepo Inf-Pipeline; engine crate derives from tiny-infer (MIT, attribution in THIRD-PARTY.md) — ADR 0001.",
+    "2026-12-08: Rust engine; CPU std::arch SIMD; single wgpu 31.0.1 GPU backend (Vulkan/DX12); CUDA only as the written fallback — ADR 0002.",
+    "2026-12-08: Qwen3.5-0.8B Q4_K_M flagship; Qwen3 dense runtime for Qwen3-Embedding-0.6B / Qwen3-Reranker-0.6B; tokenizer.json via tokenizers crate; text-only v1.0 — ADR 0003.",
+    "2026-12-08: RAG = contextual prefixes + hybrid FTS5/dense RRF + rerank + quote-validated citations + local eval; HyDE not a default — ADR 0004.",
+    "2026-12-08: Tauri 2 shell with the engine in-process; rusqlite owned by the core; axum server optional — ADR 0005.",
+    "2026-12-08: Packaging = offline bundle (showcase download) + small web installer (updater target); deb + AppImage; ubuntu-22.04 build floor. The founder approved this dual-artifact refinement in the Session 0 plan — ADR 0006.",
+    "2026-12-08: Customization is config-first: config.toml + JSON schema, 1:1 UI bindings, recipes, theme packs, portable mode — ADR 0007.",
+    "2026-12-08: Parity oracle pinned to llama.cpp commit 5c28615b8266246ce5859320fad5ca622682e4aa; Qwen3.5-0.8B BF16 oracle pinned in the manifest.",
+    "2026-12-08: tiny-infer audit published as PR #2 (12 findings) and archived at docs/audit/tiny-infer-2026-12-08.md."
+  ],
+  "open_risks": [
+    "Gated DeltaNet correctness (fp32 gates/state, conv tap order, chunk vs recurrent equivalence) — mitigated by llama.cpp parity and an equivalence test; fallback to recurrent-only prefill if needed.",
+    "wgpu performance on the 4 GB RTX 3050 Mobile may miss the 100 tok/s target; GDN compute shaders are unproven in wgpu — fallback is CUDA via cudarc; if hybrid GPU remains infeasible, renegotiate scope (no silent CPU-only flagship).",
+    "wgpu API churn: pin =31.0.1 and migrate deliberately.",
+    "Tokenizer divergence without the Qwen pre-tokenizer regex — 200+ string fuzz gate.",
+    "0.8B generator quality in RAG — rerank, quote validation, abstention, optional 2B download.",
+    "Installer size / antivirus friction — dual artifacts, signed executables, staged weights.",
+    "Schedule: ≈18 sessions (S0–S17) estimated; cut-lines recorded in the roadmap.",
+    "Two optional manifest assets remain unpinned by design: Qwen3.5-2B (pin in Phase 3) and reranker/MTP sources (Phase 3/6)."
+  ],
+  "blocked_by": [],
+  "next_actions": [
+    "Session 1 (P1): import tiny-infer seams; rewrite the GGUF dtype layer with real-file fixtures; tokenizer adapter over tokenizer.json + Qwen chat template; bring up Qwen3-0.6B CPU parity.",
+    "Pin the Qwen3.5-2B, MTP and reranker asset hashes before any download is offered in the app.",
+    "Create the GitHub remote for ibraramin/inf-pipeline when the first push is approved.",
+    "Add the tokenizer fuzz corpus and the parity harness extension (backend/quant provenance) before the P1 gate."
+  ],
+  "artifacts": [
+    "docs/NORTH-STAR.md (draft for founder sign-off)",
+    "docs/ARCHITECTURE.md",
+    "docs/RESEARCH.md",
+    "docs/specs/0001-product-spec.md",
+    "docs/plans/0001-roadmap.md",
+    "docs/CONFIG.md",
+    "docs/BENCHMARKS.md",
+    "docs/adr/0001..0007",
+    "docs/audit/tiny-infer-2026-12-08.md",
+    "docs/activeContext.md",
+    "models/manifest.json",
+    "scripts/fetch-models.sh",
+    "scripts/gates/task-gate.sh",
+    "crates/{engine,rag,server,cli} workspace skeleton",
+    "crates/cli/tests/manifest_contract.rs",
+    ".github/workflows/ci.yml",
+    "state/handoff/TEMPLATE.md"
+  ],
+  "last_updated": "2026-12-08"
+}

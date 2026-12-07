@@ -1,0 +1,11 @@
+[package]
+name = "inf-rag"
+description = "Local RAG: ingestion, contextual chunking, hybrid retrieval, reranking, citation validation, evaluation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]

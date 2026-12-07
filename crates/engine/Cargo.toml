@@ -1,0 +1,13 @@
+[package]
+name = "inf-engine"
+description = "From-scratch LLM inference engine: GGUF, quantized CPU/GPU kernels, architecture runtimes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Intentionally empty in Phase 0. The engine stays dependency-light by design
+# (docs/adr/0002-engine-stack.md). Add per phase: memmap2, half, bytemuck, wgpu.

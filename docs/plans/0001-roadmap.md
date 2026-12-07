@@ -1,0 +1,215 @@
+# Roadmap — Inf-Pipeline v1.0
+
+Status: active · Owner: orchestrator · 2026-12-08
+North star: `docs/NORTH-STAR.md` · Spec: `docs/specs/0001-product-spec.md`
+
+## Principles
+
+1. **Evidence before claims.** Every phase ends with a runnable gate; a phase is
+   not done because code exists.
+2. **Bring-up before brilliance.** Qwen3 dense first, hybrid second, GPU third.
+   Every step has a usable artifact and a fallback.
+3. **One work-burst per session.** Read state, plan, approve, execute, gate,
+   review panel, commit, handoff. Wrap at the context checkpoint.
+4. **No silent scope.** Related ideas become follow-ups in the state file, not
+   surprises in the diff.
+
+## Phase map
+
+Estimated total: **≈18 sessions (S0–S17), 1–2 months**.
+
+| Phase | Sessions | Outcome | Gate (one line) |
+|---|---|---|---|
+| **P0** | S0 (bootstrap) | Research, spec, ADRs, roadmap, scaffold | `cargo test --workspace` + JSON/script checks + review panel |
+| **P1** | S1–S2 | Engine foundations; Qwen3 dense end-to-end; tokenizer parity; embedding mode | `parity.sh` (CPU, Qwen3-0.6B Q8_0): cosine ≥ 0.999, top-1 ≥ 4/5; tokenizer fuzz 100% |
+| **P2** | S3–S4 | Fused Q4_K/Q6_K/Q8_0 kernels, Q8 activations, AVX2/AVX-512, threading | `bench --bench quant`: ≥ 3× decode vs dequant-f32; Q4_K logits cosine ≥ 0.9995 vs f32 ref |
+| **P3** | S5–S6 | Qwen3.5 hybrid: GDN, partial RoPE, zero-centered norms, thinking, MTP | `parity.sh` (Qwen3.5-0.8B, CPU): top-1 ≥ 4/5, cosine ≥ 0.999; GDN recurrent vs chunked ≤ 1e-4 |
+| **P4** | S7–S8 | wgpu backend: quant GEMM/GEMV, attention, GDN, KV, parity + perf | `parity.sh --backend wgpu`; `bench.sh`: ≥ 100 tok/s on 3050M, VRAM < 2 GB at 8k |
+| **P5** | S9 | OpenAI-compatible server, embeddings, cancellation, Tauri bridge spike | `api-smoke.sh`: streaming chat + embeddings via an OpenAI client; `cargo test -p inf-server` |
+| **P6** | S10–S11 | RAG: ingest, contextual chunks, hybrid + RRF, rerank, citations, eval harness | `inf eval`: recall@5 ≥ 0.85, citation validity ≥ 0.95, faithfulness ≥ 0.85, abstention ≥ 0.80 |
+| **P7** | S12–S13 | Tauri app: chat, thinking, citations, documents, inspector, settings, first run | `npm run build`; screenshot gate; manual UX checklist; interaction budgets |
+| **P8** | S14 | Customization: schema, UI bindings, personas, themes, recipes, portable, import | schema↔UI coverage test; recipe round-trip; `inf config validate`; custom GGUF import |
+| **P9** | S15–S16 | Packaging: NSIS offline + web, deb + AppImage, CI release, updater, smoke | `smoke.sh` on clean Ubuntu container; Windows install checklist with screenshots |
+| **P10** | S17 | Hardening, docs, demo, final evidence pack, release | Full gate suite + parallel review panel + benchmark/eval reports committed |
+
+## Phase details
+
+### P0 — Research, specification, scaffold (S0)
+
+Delivered in this session: cited research digest, north-star draft, architecture,
+seven ADRs, product spec, this roadmap, config schema v0, benchmark methodology,
+workspace skeleton, model manifest + fetch script, CI stub, state files, and the
+tiny-infer audit PR.
+
+**Gate:** `cargo check --workspace`; `cargo test --workspace`; JSON validation;
+`bash -n scripts/fetch-models.sh`; review panel (≥ 2 reviewers, ≥ 2 requirements
+reviewers); bootstrap commit.
+
+### P1 — Engine foundations + Qwen3 dense (S1–S2)
+
+- Import tiny-infer seams with attribution: GGUF parser, sampling, SSE framing,
+  parity harness.
+- Rewrite the dtype layer against the current `ggml_type` table (audit F1/F2);
+  add per-type block sizes, offset/overlap validation, real-file fixtures.
+- Tokenizer: `tokenizers` crate + pinned `tokenizer.json`; Qwen pre-tokenizer;
+  special tokens; native ChatML templates for Qwen3, with `enable_thinking`.
+- Qwen3 architecture: config from GGUF metadata; QK-norm; GQA; RoPE; SwiGLU;
+  tied embeddings; prefill + incremental decode; sampling suite.
+- Embedding mode (last-token pooling, L2, instruction prefix) and reranker
+  scoring (yes/no logits) on the same runtime.
+- CLI: `inf run`, `inf embed`; `scripts/fetch-models.sh` exercised.
+
+**Gate:** Qwen3-0.6B Q8_0 parity vs llama.cpp (cosine ≥ 0.999, top-1 ≥ 4/5);
+tokenizer fuzz (200+ strings) 100% exact; embedding sanity (paraphrase > unrelated
+by margin); coherent 200-token generation.
+
+### P2 — Fused quantized kernels (S3–S4)
+
+- Packed tensor registry (no dequantize-to-f32), per-tensor dtypes.
+- Q4_K/Q6_K/Q8_0/Q4_0/Q5_K loaders; Q8_0 activation quantization.
+- Fused `vec_dot` microkernels: AVX2+FMA first, AVX-512 dispatch, NEON compile
+  path; 4–6 accumulators, register blocking, prefetch; thread pool over rows and
+  batches; blocked prefill GEMM.
+- Criterion benches with a committed baseline; regression threshold in CI.
+
+**Gate:** decode ≥ 3× the dequant-f32 baseline at equal threads; Q4_K logits
+cosine ≥ 0.9995 vs the f32 reference; llama.cpp Q4_K parity top-1 ≥ 4/5;
+memory reduction documented in `docs/BENCHMARKS.md`.
+
+### P3 — Qwen3.5 hybrid (S5–S6)
+
+- GDN: q/k/v/z/b/a projections, depthwise conv state, fp32 gates, L2 norm,
+  delta-rule recurrent decode, chunk-64 prefill with triangular solve, gated
+  RMSNorm output.
+- Full-attention layers: interleaved q/gate projection, zero-centered QK-norm,
+  partial RoPE (first 64 dims), sigmoid output gate.
+- Chat template + thinking mode; stop-token handling.
+- MTP head: load, draft, batched verification, replay on reject (stretch within
+  the phase; toggle default off until it clears its gate).
+
+**Gate:** parity vs llama.cpp `qwen35` (BF16 and Q4_K_M): top-1 ≥ 4/5, cosine
+≥ 0.999; recurrent vs chunked state ≤ 1e-4 relative; thinking-mode generation
+sane; ≥ 30 tok/s CPU Q4_K_M on the 16-thread profile. MTP: acceptance ≥ 50% and
+≥ 1.3× decode speedup, else the toggle stays off.
+
+### P4 — wgpu backend (S7–S8)
+
+- Backend trait and device selection; weight upload with adapter limits and
+  suballocation; KV cache buffers; quantized GEMV/GEMM; RMSNorm variants; RoPE;
+  attention decode/prefill; GDN recurrent and chunked kernels; host-side
+  sampling.
+- CPU↔GPU parity harness with per-layer dumps; VRAM accounting.
+- Bench matrix: CPU vs wgpu vs llama.cpp on identical files and contexts.
+
+**Gate:** GPU logits cosine ≥ 0.999 vs CPU on 5 prompts; ≥ 100 tok/s decode
+Q4_K_M @ 2k on the 3050M; VRAM < 2 GB @ 8k; GDN chunked prefill equals
+recurrent decode within tolerance. If the perf gate fails twice, execute the
+fallback contract — CUDA via `cudarc` to keep the flagship GPU-accelerated; if
+no GPU backend can run the hybrid model within budget, stop and renegotiate
+scope with the founder (record the decision in an ADR).
+
+### P5 — Server and integration (S9)
+
+- `inf-server`: `POST /v1/chat/completions` (SSE), `/v1/embeddings`,
+  `/v1/rerank`, `/v1/models`, `/health`; cancellation; concurrency limit;
+  optional bearer token on loopback.
+- Tauri bridge spike: typed commands + streaming channels; no sidecar.
+
+**Gate:** `scripts/api-smoke.sh` passes with curl and an OpenAI-compatible
+client; cancellation < 100 ms; `cargo test -p inf-server`.
+
+### P6 — RAG (S10–S11)
+
+- Ingestion: PDF/MD/TXT/HTML/DOCX, structure-aware chunking, metadata.
+- Contextual prefixes (batch engine job), embeddings, SQLite schema, FTS5,
+  vector table, index manifest.
+- Retrieval: paraphrases, hybrid RRF, rerank, MMR, citation assembly, quote
+  validation, optional single agentic retry.
+- Golden set (30–60 questions, 25 documents) + `inf eval` with judge-free
+  metrics first, then a 4B local judge (dev-time).
+
+**Gate:** recall@5 ≥ 0.85, MRR ≥ 0.70, citation validity ≥ 0.95, faithfulness
+≥ 0.85, abstention ≥ 0.80; report committed under `eval/reports/`.
+
+### P7 — Frontend (S12–S13)
+
+- Chat UI with streaming, thinking blocks, markdown/code/KaTeX, stop/regenerate/
+  edit/branch, citations with hover + source drawer, token/timing stats.
+- Documents manager, ingestion progress, chunk preview, collections.
+- Retrieval inspector; settings bound to config; first-run wizard; model manager.
+- Persistence via core SQLite; keyboard shortcuts; export; error states.
+
+**Gate:** `npm run build`; screenshot gate for every major state; manual UX
+checklist (keyboard-only, 1280×720/1920×1080, light/dark, reduced motion);
+interaction budgets from the spec.
+
+### P8 — Customization (S14)
+
+- `config.toml` schema + JSON schema + validation + hot reload + export/import/
+  reset; portable mode.
+- Personas, theme packs, recipes, keybindings, per-conversation overrides,
+  advanced retrieval panel, dev mode, custom GGUF import.
+- Schema↔UI coverage test; invalid-config diagnostics.
+
+**Gate:** schema↔UI coverage test passes; config `export → import` round-trip;
+recipe round-trip; custom GGUF import and chat; portable mode verified from a
+different working directory; `docs/config.schema.json` published; at least one
+theme pack and one recipe shipped.
+
+### P9 — Packaging and release CI (S15–S16)
+
+- NSIS offline + web installers; deb + AppImage; model data package; first-run
+  verification and repair; updater with small payload; versioned manifests.
+- GitHub Actions release matrix (`windows-latest`, `ubuntu-22.04`), checksums,
+  signing hooks, `--selftest`.
+- Clean-VM install checklist and screenshots (Windows and Linux).
+
+**Gate:** `scripts/smoke.sh` passes in a clean Ubuntu container (install, selftest,
+headless chat, uninstall); Windows install checklist passes on the founder's
+laptop; artifacts and checksums published.
+
+### P10 — Hardening and release (S17)
+
+- Performance tuning, memory limits, error UX, logging, accessibility pass.
+- `README`, `docs/BENCHMARKS.md`, `docs/CONFIG.md`, demo video/GIF, release notes.
+- Final full gate suite + parallel review panel; tag `v1.0.0`.
+
+**Gate:** every gate from P1–P9 runnable in one command and green; final panel
+approves; handoff verification table complete.
+
+## Cut-lines (if time runs short)
+
+Ship in this order: engine parity + benchmarks → RAG eval + citations → app core
+→ packaging smoke. Reduce, in order: plugin hooks (P8 stretch), branch
+comparison/search (P7 stretch features), MTP (P3 stretch), AppImage (deb still ships),
+in-app eval runner.
+
+**Never cut:** parity/falsification gates, citation validation, tokenizer fuzz,
+config schema, clean-install smoke test, screenshot gate.
+
+## Risks
+
+| Risk | Likelihood | Impact | Mitigation / trigger |
+|---|---|---|---|
+| GDN numerics wrong or unstable | Medium | High | llama.cpp reference, recurrent↔chunked equivalence test, fp32 state; after 2 failed fix rounds, fall back to recurrent-only prefill and cap context |
+| wgpu below perf target / API churn | Medium | High | Pin `=31.0.1`, measure at P4; fallback = CUDA via `cudarc`; if hybrid GPU is still infeasible, renegotiate scope (no silent CPU-only flagship) |
+| 4 GB VRAM ceiling | Medium | Medium | Default 8k context, Q8 KV option, staged weight upload, clear OOM UX |
+| Tokenizer divergence | Medium | Medium | 200+ string fuzz differential in CI, `tokenizers` crate rather than custom BPE |
+| 0.8B answer quality in RAG | Medium | Medium | Rerank, quote validation, abstention, optional 2B download |
+| Installer size/AV friction | Medium | Medium | Dual artifacts, sign executables, verify weights at startup |
+| Scope creep | High | High | Phase gates, cut-lines, follow-ups in state instead of mid-phase work |
+| Laptop thermals skew benchmarks | Low | Low | Sustained-run methodology, report min/median, document fan profile |
+
+## Session protocol
+
+1. Read `state/session-state.json`, `state/handoff/latest.md`,
+   `docs/activeContext.md`, then the active phase in this file.
+2. Restate goal + phase; run the north-star alignment check; flag drift.
+3. Present the session plan (files, risks, weakest assumption, alternative,
+   runnable DoD); wait for approval.
+4. Execute in one work-burst; commit per task; keep context lean.
+5. Run the phase gate via `scripts/gates/task-gate.sh`; then the parallel review
+   panel (≥ 2 `@reviewer` + ≥ 2 `@requirements-reviewer` lanes, disjoint focus).
+6. Fix blocking findings, re-run affected lanes plus one fresh confirmation.
+7. Update state (append-only), handoff, `docs/activeContext.md`, `CHANGELOG`;
+   commit; start a fresh session at the burst boundary.

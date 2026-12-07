@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "updated": "2026-12-08",
+  "policy": "Runtime assets are Apache-2.0 or MIT. GGUF SHA-256 values are the Hugging Face LFS object ids (SHA-256) recorded at pin time; tokenizer hashes are computed from the upstream file. Assets are never committed to this repository.",
+  "oracle": {
+    "repo": "ggml-org/llama.cpp",
+    "commit": "5c28615b8266246ce5859320fad5ca622682e4aa",
+    "pinned": "2026-12-08",
+    "note": "Parity and benchmark oracle. Build CPU and Vulkan/CUDA as applicable; every parity report records this commit."
+  },
+  "models": [
+    {
+      "id": "qwen3.5-0.8b-chat",
+      "role": "chat-default",
+      "repo": "unsloth/Qwen3.5-0.8B-GGUF",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf",
+      "size_bytes": 532517120,
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "license": "Apache-2.0",
+      "arch": "qwen35",
+      "bundle": true
+    },
+    {
+      "id": "qwen3.5-0.8b-tokenizer",
+      "role": "tokenizer",
+      "repo": "Qwen/Qwen3.5-0.8B",
+      "file": "tokenizer.json",
+      "url": "https://huggingface.co/Qwen/Qwen3.5-0.8B/resolve/main/tokenizer.json",
+      "size_bytes": 12807982,
+      "sha256": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+      "license": "Apache-2.0",
+      "arch": "qwen35",
+      "bundle": true
+    },
+    {
+      "id": "qwen3-embedding-0.6b",
+      "role": "embedding",
+      "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+      "file": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "size_bytes": 639150592,
+      "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+      "license": "Apache-2.0",
+      "arch": "qwen3",
+      "bundle": true
+    }
+  ],
+  "optional": [
+    {
+      "id": "qwen3.5-2b-chat",
+      "role": "chat-large",
+      "repo": "unsloth/Qwen3.5-2B-GGUF",
+      "file": "Qwen3.5-2B-Q4_K_M.gguf",
+      "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
+      "size_bytes": 1280835840,
+      "sha256": null,
+      "license": "Apache-2.0",
+      "arch": "qwen35",
+      "note": "SHA-256 is pinned in Phase 3 before this asset is offered in the app."
+    },
+    {
+      "id": "qwen3.5-0.8b-bf16",
+      "role": "parity-oracle",
+      "repo": "unsloth/Qwen3.5-0.8B-GGUF",
+      "file": "Qwen3.5-0.8B-BF16.gguf",
+      "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-BF16.gguf",
+      "size_bytes": 1516744736,
+      "sha256": "cedf89af31c9041b601fa58303285bc46d99c51baee1b13f5e919626ca526ee5",
+      "license": "Apache-2.0",
+      "arch": "qwen35",
+      "note": "Parity oracle for development; not bundled."
+    },
+    {
+      "id": "qwen3-0.6b-q8",
+      "role": "dev-baseline",
+      "repo": "Qwen/Qwen3-0.6B-GGUF",
+      "file": "Qwen3-0.6B-Q8_0.gguf",
+      "url": "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf",
+      "size_bytes": 639446688,
+      "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
+      "license": "Apache-2.0",
+      "arch": "qwen3",
+      "note": "Parity and Qwen3-architecture development baseline; not bundled."
+    }
+  ],
+  "pending": [
+    {
+      "id": "qwen3-reranker-0.6b",
+      "status": "pending-source",
+      "note": "No official GGUF as of 2026-12-08; source, size and SHA-256 are pinned in Phase 6 (or a MiniLM-class in-engine reranker becomes the CPU default)."
+    },
+    {
+      "id": "qwen3.5-0.8b-mtp",
+      "status": "pending-source",
+      "note": "MTP draft head for speculative decoding; file and SHA-256 are pinned in Phase 3 alongside the MTP implementation."
+    }
+  ]
+}

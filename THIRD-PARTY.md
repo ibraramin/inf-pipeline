@@ -1,0 +1,50 @@
+# Third-party notices
+
+Inf-Pipeline is MIT-licensed (see `LICENSE`). This file records the provenance
+of code and assets that are not original to this repository. Keep it current:
+every new dependency or bundled asset must be added here in the phase that
+introduces it.
+
+## Code derived from tiny-infer
+
+`crates/engine` is derived, in part, from **tiny-infer**
+(<https://github.com/ibraramin/tiny-infer>), Copyright (c) 2026 Ibrar Amin,
+licensed under the MIT License. The original copyright and permission notice
+are reproduced in `LICENSE` and apply to the derived portions. Files imported
+from tiny-infer keep a header noting the origin; the rewrite of the GGUF dtype
+layer, tokenizer, kernels and model runtime is documented in
+`docs/adr/0002-engine-stack.md` and `docs/RESEARCH.md`.
+
+The 2026-12 audit of tiny-infer is published as
+<https://github.com/ibraramin/tiny-infer/pull/2>.
+
+## Model weights and tokenizers (not committed)
+
+| Asset | License | Source |
+|---|---|---|
+| Qwen3.5-0.8B (Q4_K_M GGUF) | Apache-2.0 | `unsloth/Qwen3.5-0.8B-GGUF` |
+| Qwen3.5-0.8B tokenizer.json | Apache-2.0 | `Qwen/Qwen3.5-0.8B` |
+| Qwen3.5-2B (optional download) | Apache-2.0 | `unsloth/Qwen3.5-2B-GGUF` |
+| Qwen3-Embedding-0.6B (Q8_0 GGUF) | Apache-2.0 | `Qwen/Qwen3-Embedding-0.6B-GGUF` |
+| Qwen3-0.6B (dev/parity baseline) | Apache-2.0 | `Qwen/Qwen3-0.6B-GGUF` |
+| Qwen3-Reranker-0.6B (optional) | Apache-2.0 | source pinned in Phase 6 |
+
+Weights are downloaded at build/install time and verified against the SHA-256
+values in `models/manifest.json`; they are never committed to this repository.
+
+## Planned dependencies (added per phase)
+
+| Crate | License | Purpose |
+|---|---|---|
+| `tokenizers` | Apache-2.0 | Byte-level BPE with the Qwen pre-tokenizer |
+| `wgpu` + `naga` | MIT / Apache-2.0 | Portable GPU compute backend |
+| `bytemuck`, `half`, `memmap2` | MIT / Apache-2.0 | Buffer views, f16, mmap |
+| `axum` + `tokio` | MIT | OpenAI-compatible HTTP API |
+| `rusqlite` (bundled SQLite) | MIT | Metadata, FTS5, vector index |
+| `sqlite-vec` | MIT / Apache-2.0 | Exact vector search at demo scale |
+| `pdf-extract`, `lopdf`, `docx-rs`, `html2text` | MIT | Document ingestion |
+| `tauri` 2 + plugins | MIT / Apache-2.0 | Desktop shell |
+| `serde`, `toml`, `schemars` | MIT / Apache-2.0 | Config schema and settings |
+
+`byte-bpe` (MIT) was used by tiny-infer v0.1 but is **not** used here: it cannot
+represent the Qwen pre-tokenizer or special tokens (see the audit, F3–F5).
