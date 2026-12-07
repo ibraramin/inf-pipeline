@@ -1,8 +1,8 @@
 # North Star — Inf-Pipeline
 
-> **Status: DRAFT for founder sign-off.** This file is founder-owned: agents read
-> it and may propose edits, but never rewrite it. `state/session-state.json`
-> points here via `north_star_ref`.
+> **Status: approved by the founder (2026-12-08).** This file is founder-owned:
+> agents read it and may propose edits, but never rewrite it. Changes require the
+> founder. `state/session-state.json` points here via `north_star_ref`.
 
 ## Goal
 

@@ -61,8 +61,8 @@ Session S0. Next session: **S1 (P1 — engine foundations + Qwen3 dense)**.
   and renegotiate scope (no silent CPU-only flagship).
 - **Unpinned assets by design:** Qwen3.5-2B SHA-256 (Phase 3), reranker and MTP
   sources (Phase 3/6). The fetch script refuses unpinned `--only` requests.
-- **North star is a draft** awaiting founder sign-off (agents must not rewrite it).
-- No remote exists yet; nothing was pushed.
+- **North star approved** by the founder on 2026-12-08; changes now require the
+  founder (agents may propose, never rewrite).
 
 ## Uncommitted files
 
@@ -76,8 +76,7 @@ None. (This handoff file is added in a follow-up commit.)
    bring up Qwen3-0.6B Q8_0 CPU parity (`cosine ≥ 0.999`, top-1 ≥ 4/5).
 2. Extend the parity harness with backend/quant provenance before the P1 gate.
 3. Pin the remaining asset hashes before any download is offered in the app.
-4. Create the GitHub remote for `ibraramin/inf-pipeline` when a push is approved.
-5. Founder: review `docs/NORTH-STAR.md` and sign off (or edit it directly).
+4. Push the repository to `github.com/ibraramin/inf-pipeline` (founder approved).
 
 ## Signposts for the next session
 
