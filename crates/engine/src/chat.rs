@@ -165,6 +165,22 @@ fn push_turn(out: &mut String, role: Role, content: &str) {
     out.push('\n');
 }
 
+/// Strip a *leading* reasoning block from generated text.
+///
+/// If the model ignores `enable_thinking = false` and opens with a reasoning
+/// block, the visible answer starts after the closing sentinel. Only a block at
+/// the very start is stripped; anything else is returned unchanged so ordinary
+/// text is never mangled (`docs/AGENT-SAFEGUARDS.md`).
+pub fn visible_answer(text: &str) -> &str {
+    let trimmed = text.trim_start();
+    if let Some(rest) = trimmed.strip_prefix(THINK_OPEN) {
+        if let Some(end) = rest.find(THINK_CLOSE) {
+            return rest[end + THINK_CLOSE.len()..].trim_start();
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +259,23 @@ mod tests {
         let rendered = ChatTemplate::new().render(&[ChatMessage::user("hi")], false);
         assert!(rendered.ends_with(&format!("{IM_END}\n")));
         assert!(!rendered.contains("assistant\n"));
+    }
+
+    #[test]
+    fn visible_answer_strips_a_leading_reasoning_block() {
+        let raw = format!("  {THINK_OPEN}\nweighing options{THINK_CLOSE}\n\nHello there.");
+        assert_eq!(visible_answer(&raw), "Hello there.");
+    }
+
+    #[test]
+    fn visible_answer_keeps_plain_text_untouched() {
+        assert_eq!(visible_answer("Hello there."), "Hello there.");
+        assert_eq!(visible_answer(""), "");
+    }
+
+    #[test]
+    fn unclosed_reasoning_block_is_not_guessed() {
+        let raw = format!("{THINK_OPEN}still thinking");
+        assert_eq!(visible_answer(&raw), raw);
     }
 }
