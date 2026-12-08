@@ -1,51 +1,47 @@
 # Active context
 
-Updated: 2026-12-09 (Session 7)
+Updated: 2026-12-09 (Session 8)
 
 ## Current task
 
-**P2 — fused quantized kernels: DONE for everything testable here.** Session 7
-landed the S7 remainders: blocked prefill with bit-identical logits, Q4_0/Q5_K
-fused kernels, the criterion baseline + perf gate, and worker-count tuning.
-AVX-512/NEON still need hardware. Gate report: `docs/parity/p2-gate.md`.
+**P3 — Qwen3.5 hybrid: graph and parity DONE; perf gate OPEN.** Session 8
+landed `arch/qwen35.rs` (gated delta net + full attention), architecture
+dispatch, and the Qwen3.5 chat template. Gate report:
+`docs/parity/p3-gate.md`. Two commits: `e6b0a97` (runtime) and `2118b8a`
+(per-head delta scratch + per-arch thinking template fixes).
 
 ## Recent decisions
 
-- Blocked prefill = `ops::matvec_multi` (row-block parallel, prompt tokens
-  inner) + `Qwen3Engine::block_forward`; projections batched, per-token
-  attention/KV order unchanged, so logits are bit-identical (gate: cosine
-  1.000000000 and exact equality). Prefill 3.21× at 39 tokens, 2.67× at 282
-  (attention stays O(N²)).
-- Q4_0×Q8_0 and Q5_K×Q8_K kernels landed; Q5_K dequantization/dot_row added.
-  Q4_0's kernel-gate floor is 2.5× because its dequant baseline is cheap.
-- Software prefetch and four-chain accumulator blocking were A/B-benchmarked;
-  the result is inconclusive (criterion change estimates: unchanged dequant
-  baselines −20.7%…+23.2%, fused −20.2%…+1.1%), so the simpler S6 form ships.
-- `ops::thread_count()` defaults to physical cores (8 on the 6800HS); every gate
-  script pins `INF_THREADS=16` so the north-star profile is unchanged.
-- Perf policy: committed criterion baseline + fused/dequant ratio tripwire
-  (`scripts/perf-check.sh`, 50% — cross-run noise is 30–70%); the precise ratio
-  floors are the in-process kernel gate that CI enforces.
+- Parity: BF16 min cosine 0.999994 / top-1 5/5; Q4_K_M top-1 5/5, min
+  cosine 0.998932 (just under the strict 0.999 roadmap floor — compounded
+  quantisation rounding, same story as P2's Q4_K_M at a 0.99 floor).
+  Tokenizer differential 200/200 exact.
+- A parallel-delta scratch bug (one delta buffer zipped against 16 heads)
+  silently skipped 15 heads; caught by a 50-token logits comparison and
+  fixed. Earlier tok/s numbers from that build are discarded.
+- Qwen3 vs Qwen3.5 thinking templates differ (Qwen3 appends nothing,
+  Qwen3.5 opens the block) — encoded as `thinking_opens_block`.
+- Perf: 8T 29.07 tok/s, 16T 19.42 tok/s on Qwen3.5-0.8B Q4_K_M. The
+  ≥30 tok/s at 16 threads gate is **not met** (llama.cpp: 47.06 @ 8T,
+  10.95 @ 16T). Needs kernel work and possibly a founder decision on the
+  16-thread wording.
 
 ## In progress
 
-- Nothing; the S7 burst is committed as `01bd5ae` and the closing commit records
-  the review outcome.
+- Nothing uncommitted except these docs/state updates.
 
 ## Next
 
-1. P3: Qwen3.5 hybrid graph (GDN, partial RoPE, zero-centered QK-norm, thinking,
-   MTP) and qwen35 parity assets; gate ≥30 tok/s CPU Q4_K_M on the 0.8B flagship.
-   Qwen3.5 weights are not fetched yet (`scripts/fetch-models.sh`).
-2. P3 parity needs the Qwen3.5 tokenizer differential (the Qwen3 one is 200/200).
-3. Optional: token-blocked prefill micro-kernel (reuse decoded weights across
-   2–4 tokens) to lift long-prompt prefill beyond 2.67×.
-4. Fetch Qwen3-Embedding-0.6B, re-run embedding sanity on real weights, pin the
+1. P3 perf: close the 8T gap to llama.cpp (projection dispatch, delta-rule
+   vectorisation) or take the 16-thread wording to the founder.
+2. P3 deferred: chunk-64 GDN prefill (≤1e-4 equivalence item still open);
+   MTP blocked — no `nextn` tensors in the pinned GGUF.
+3. P4: wgpu backend (GDN shaders unproven — key risk).
+4. Fetch Qwen3-Embedding-0.6B; embedding sanity on real weights; pin the
    reranker GGUF before Phase 6.
 
 ## Blockers
 
-- None. AVX-512/NEON kernels are blocked on validating hardware only.
-  Artifacts: `/var/tmp/opencode/bench/p2-s7-final/`,
-  `/var/tmp/opencode/parity/qwen3-0.6b-{q4_k_m,q8_0}-final/`,
-  `/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/`.
+- None blocking P4 planning. AVX-512/NEON still need validating hardware.
+  Artifacts: `/var/tmp/opencode/parity/qwen3.5-0.8b-{bf16,q4_k_m}-fixed/`,
+  `/var/tmp/opencode/modes/qwen3.5-0.8b-q4_k_m-fixed2/`.

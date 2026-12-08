@@ -201,3 +201,18 @@ Q4_K/Q6_K were A/B-benchmarked against the shipped kernels; the fused deltas
 unchanged dequant baselines (−20.7%…+23.2%) between the two runs. Logs:
 `/var/tmp/opencode/p2/s7-prefetch-ab-ship.txt` and `-variant.txt`. The shipped
 kernels keep the S6-gated two-chain, hardware-prefetch form.
+
+## P3 — Qwen3.5 hybrid (Session 8)
+
+Gate report: `docs/parity/p3-gate.md`. Parity vs llama.cpp `5c28615`:
+BF16 min final cosine 0.999994 (top-1 5/5); Q4_K_M min final cosine
+0.998932 (top-1 5/5, tokenizer 200/200 exact on both files).
+
+Decode on Qwen3.5-0.8B Q4_K_M (128 tokens, seed 42): 1T 14.83, 4T 25.82,
+8T 29.07, 12T 21.45, 16T 19.42 tok/s. The ≥30 tok/s-at-16-threads gate is
+**not met**; llama.cpp on the identical file measures 47.06 tok/s at 8T
+and 10.95 tok/s at 16T (`llama-bench`, tg64), so 16 SMT threads are the
+worst profile on this laptop for hybrid decode in both engines. One
+pool entry per token plus parallel delta-rule heads are already in; the
+remaining gap is projection dispatch / delta-rule vectorisation.
+

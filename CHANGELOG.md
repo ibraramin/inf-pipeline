@@ -6,6 +6,26 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 8, P3 Qwen3.5 hybrid)
+
+- `crates/engine/src/arch/qwen35.rs`: Qwen3.5 runtime — gated delta-net layers
+  (fused q|k|v, depthwise conv, fp32 recurrent state, L2-normalised q/k,
+  delta rule, gated RMSNorm output) interleaved with full-attention layers
+  (packed q|gate projection, zero-centred QK-RMS-norm, partial split-half
+  RoPE over the first 64 of 256 dims, sigmoid output gate), following
+  llama.cpp `5c28615`.
+- `crates/engine/src/model.rs`: architecture dispatch on
+  `general.architecture`; the CLI and parity dumper now load either runtime.
+- `ChatTemplate::qwen35()` (no implicit system turn) and an explicit
+  `thinking_opens_block` flavor flag: Qwen3 thinking appends nothing,
+  Qwen3.5 appends the opening reasoning tag.
+- Parity vs llama.cpp `qwen35`: BF16 min cosine 0.999994, Q4_K_M top-1 5/5
+  (min cosine 0.998932), tokenizer 200/200 exact — see `docs/parity/p3-gate.md`.
+  Decode is 29.07 tok/s at 8 threads and 19.42 tok/s at 16 threads, so the
+  ≥30 tok/s-at-16-threads gate is **not met** (llama.cpp: 47.06 at 8T,
+  10.95 at 16T on the same file); chunk-64 prefill and MTP are deferred
+  (the pinned GGUF has no MTP tensors).
+
 ### Added (Session 7, P2 S7 remainders)
 
 - Blocked prefill: `ops::matvec_multi` projects all prompt tokens per weight-row

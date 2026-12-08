@@ -1,111 +1,81 @@
-# Session handoff — 2026-12-09 (Session 7, P2 S7 remainders)
+# Session handoff — 2026-12-09 (Session 8, P3 Qwen3.5 hybrid)
 
 ## Objective
 
-Close the P2 remainder queue that can be validated in this workspace: blocked
-prefill (batch parallelism), Q4_0/Q5_K fused kernels, software prefetch and
-wider register blocking experiments, a committed criterion baseline with a perf
-regression gate, and worker-count/SMT tuning. AVX-512/NEON were explicitly out
-of scope (no validating hardware).
+Land the P3 Qwen3.5 hybrid graph (gated delta net + full attention) with
+llama.cpp parity on BF16 and Q4_K_M, generate sane text in both thinking
+modes, and measure CPU decode throughput against the ≥30 tok/s gate.
 
 ## Phase
 
-**P2 — fused quantized kernels: complete for everything testable here.** Gate
-report: `docs/parity/p2-gate.md` (S6 table + S7 additions). P3 (Qwen3.5 hybrid)
-is next and needs the Qwen3.5 weights fetched.
+**P3 — Qwen3.5 hybrid: graph + parity done, perf gate open.** Commits
+`e6b0a97` (runtime) and `2118b8a` (fixes). Gate report:
+`docs/parity/p3-gate.md`. P4 (wgpu) is next.
 
 ## Decisions made
 
-- **Blocked prefill** — `ops::matvec_multi` (row-block parallel, prompt tokens
-  inner so a weight row stays L1-hot) + `Qwen3Engine::block_forward` (batched
-  projections; per-token QK-norm/RoPE/KV/attention unchanged). Logits are
-  bit-identical to per-token decode; prefill 3.21× at 39 tokens, 2.67× at 282
-  (second run 2.70×/2.32×). Evidence: `crates/engine/tests/prefill_batch.rs`.
-- **Q4_0×Q8_0 and Q5_K×Q8_K kernels** — AVX2 with scalar references, Q5_K
-  dequantization/dot_row, synthetic tensors, tail and length-mismatch tests.
-  Q4_0 gated at 2.5× because its dequant baseline is much cheaper per byte.
-- **Prefetch and four-chain blocking: no reproducible effect** — criterion A/B
-  (`--save-baseline`/`--baseline`) is inconclusive because the unchanged
-  dequant baselines drifted −20.7%…+23.2% between the two runs; the simpler
-  S6-gated two-chain form ships and no rejection percentage is claimed.
-- **Worker default = physical cores** (`/proc/cpuinfo`, 8 on the 6800HS;
-  verified by `kernel gate: 8 threads` with `INF_THREADS` unset). Gates pin
-  `INF_THREADS=16`, so the north-star profile is unchanged.
-- **Perf policy** — committed 12-case criterion baseline with fused/dequant
-  ratios (`benchmarks/criterion-baseline.json`); `scripts/perf-check.sh` rejects
-  host/args mismatches and stale/incomplete sets and fails on a >50% ratio drop.
-  Ratio-based because absolute times move with load; the precise floors are the
-  in-process kernel gate that CI runs (`INF_THREADS=2`) plus baseline-schema
-  validation.
+- **Qwen3.5 runtime follows llama.cpp `5c28615` exactly** — transposed delta
+  state, `ssm_a` already negated, conv over the fused qkv vector, partial
+  split-half RoPE (64 of 256 dims, exponent normalised by rot_dim).
+  Evidence: BF16 min cosine 0.999994.
+- **Per-head delta scratch** — the parallel delta rule needs one delta slice
+  per value head; a single shared slice silently skipped 15 heads. Caught
+  by a 50-token logits comparison (cosine 0.24 → 0.995 after the fix).
+- **Template flavour flag** — Qwen3 thinking mode appends nothing; Qwen3.5
+  opens the reasoning block. `thinking_opens_block` encodes it; the Qwen3
+  reranker prompt test caught the conflation.
+- **Perf gate reported as not met** — 16T 19.42 tok/s vs ≥30 required
+  (llama.cpp itself gets 10.95 @16T on this laptop; 47.06 @8T). No
+  silent redefinition of the gate.
 
 ## Verification
 
 | Claim | Command | Observed |
 |---|---|---|
-| Workspace tests | `cargo test --workspace` | 95 passed, 0 failed (`/var/tmp/opencode/p2/s7-workspace-final.txt`) |
+| Workspace tests | `INF_THREADS=4 cargo test --workspace` | 95 engine tests + all workspace suites pass |
 | Format / lints | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Prefill == per-token logits | `INF_THREADS=16 cargo test --release -p inf-engine --test prefill_batch -- --ignored --nocapture` | cosine 1.000000000 and exact (bit-identical) logits on every prompt/prefix, 0 mismatches; 39 tok 779.0→242.9 ms (3.21×), 282 tok 8923.8→3339.6 ms (2.67×) — `/var/tmp/opencode/p2/s7-task-gate-final.txt`; second run 2.70×/2.32× at `/var/tmp/opencode/p2/s7-prefill-batch.txt`; a third under load 2.10×/2.15× at `s7-task-gate-final2.txt` |
-| Kernel gate (16T) | `scripts/bench.sh` | Q4_K 10.70×/12.56×, Q6_K 9.27×, Q8_0 3.39×, Q5_K 9.74×, Q4_0 4.19× (floor 2.5×); 1T 21.28–28.91× K-quants, Q8_0 6.42×, Q4_0 7.39× — PASS (`/var/tmp/opencode/bench/p2-s7-final/`) |
-| Q4_K self-parity | `scripts/bench.sh` | first-step min cosine 0.99996769 (floor 0.9995), top-1 5/5 |
-| Q4_K_M llama.cpp parity | `MODEL=models/Qwen3-0.6B-Q4_K_M.gguf COSINE_FLOOR=0.99 OUT=/var/tmp/opencode/parity/qwen3-0.6b-q4_k_m-final scripts/parity.sh` | min cosine 0.997574 (floor 0.99), top-1 5/5; chat 0.998166; tokenizer 200/200 — PASS |
-| Q8_0 llama.cpp parity | `MODEL=models/Qwen3-0.6B-Q8_0.gguf OUT=/var/tmp/opencode/parity/qwen3-0.6b-q8_0-final scripts/parity.sh` | min cosine 0.999505 (floor 0.999), top-1 5/5; chat 0.999768; tokenizer 200/200 — PASS |
-| Generation + embedding | `scripts/modes-check.sh` | 200 tokens at 29.21 tok/s, diversity 0.57, top 5-gram 0.65%; embedding 0.8902 > 0.7973 — PASS |
-| Criterion baseline + gate | `THREADS=16 scripts/bench-baseline.sh`; `THREADS=16 scripts/perf-check.sh` | 12 cases + 6 ratios recorded (host/commit/args); ratio changes −4.6%…+48.7%, none breached the gated −50% — PASS (`/var/tmp/opencode/perf-check.txt`) |
-| Decode series (128 tok) | `scripts/bench.sh --with-series` | 4T median 31.24, 8T 32.17, 16T 29.20 tok/s; bench run 27.82; mode gate 29.21 (`/var/tmp/opencode/bench/p2-s7-final/e2e-series.txt`) |
-| Prefetch/4-chain A/B | `cargo bench -p inf-engine --bench decode -- --save-baseline s7ship` / `--baseline s7ship` | inconclusive: criterion change estimates put unchanged dequant baselines at −20.7%…+23.2% and fused deltas at −20.2%…+1.1% — no claim (`/var/tmp/opencode/p2/s7-prefetch-ab-{ship,variant}.txt`) |
-| Review panel | 2 reviewers + 2 requirements lanes + fresh confirmation | Round 1: R1 APPROVE, Q1 APPROVED, R2/Q2 CHANGES_REQUESTED (perf-gate stale/empty pass; evidence defects) → fixed in `01bd5ae`. Round 2: R1/R2 APPROVE; Q2/R4 CHANGES_REQUESTED on residual evidence wording (test count, drift ranges, panel record) → fixed in the closing commit. Fresh lane R5 on the closing tree: APPROVE |
+| BF16 parity | `MODEL=models/Qwen3.5-0.8B-BF16.gguf TOKENIZER=models/Qwen3.5-0.8B-tokenizer.json COSINE_FLOOR=0.999 OUT=/var/tmp/opencode/parity/qwen3.5-0.8b-bf16-fixed scripts/parity.sh` | min cosine 0.999994, top-1 5/5, tokenizer 200/200, chat 0.999991 — PASS |
+| Q4_K_M parity | `MODEL=models/Qwen3.5-0.8B-Q4_K_M.gguf TOKENIZER=models/Qwen3.5-0.8B-tokenizer.json COSINE_FLOOR=0.99 OUT=/var/tmp/opencode/parity/qwen3.5-0.8b-q4_k_m-fixed scripts/parity.sh` | min cosine 0.998932, top-1 5/5, tokenizer 200/200, chat 0.998705 — PASS at the P2 Q4 floor; strict 0.999 roadmap floor missed by 0.00007 |
+| 50-token prompt logits | oracle vs engine on the modes-check prompt ids | cosine 0.995370, top-1 match (was 0.237706 before the scratch fix) |
+| Generation (non-thinking) | `SKIP_EMBED=1 scripts/modes-check.sh` on Q4_K_M | 200 tokens, 173 words, unique 0.64, top 5-gram 0.59% — coherent prose (transcript read) |
+| Generation (thinking) | `inf run --thinking --max-tokens 200 --seed 42` | coherent reasoning block, stops on stop token |
+| Decode throughput | `inf run` 128 tokens at 1/4/8/12/16 threads | 14.83 / 25.82 / 29.07 / 21.45 / **19.42 tok/s** — ≥30 @16T **NOT met** |
+| Reference throughput | `llama-bench` on the same GGUF (tg64) | 4T 51.31, 8T 47.06, 12T 33.50, 16T 10.95 tok/s |
 
-Artifacts: `/var/tmp/opencode/bench/p2-s7-final/` (bench-report, kernel-gate,
-kernel-gate-1t, self-parity, e2e-series, criterion), `/var/tmp/opencode/parity/
-qwen3-0.6b-{q4_k_m,q8_0}-final/`, `/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/`,
-`/var/tmp/opencode/p2/s7-*.txt`, `/var/tmp/opencode/perf-check.txt`,
-`benchmarks/criterion-baseline.json`.
-The independent task-gate re-run (`s7-task-gate-final.txt`) measured 14.30× /
-9.68× / 12.24× / 3.60× / 11.85× / 4.17× with the same verdicts; like-for-like
-differences are laptop load.
+Artifacts: `/var/tmp/opencode/parity/qwen3.5-0.8b-{bf16,q4_k_m}-fixed/`,
+`/var/tmp/opencode/modes/qwen3.5-0.8b-q4_k_m-fixed2/`,
+`/var/tmp/opencode/p3/debug2/`.
 
 ## Risks and blockers
 
-- Decode at the 16-thread north-star profile is 29.20 tok/s median on the final
-  loaded series; the ≥30 tok/s CPU target is not met and is P3's gate on the
-  0.8B flagship. Levers: token-blocked prefill micro-kernel, activation-scale
-  hoisting.
-- AVX-512/NEON are unimplemented until a validating machine exists; do not
-  claim them.
-- Kernel and cross-run perf measurements on this laptop carry 30–70% noise;
-  the local perf gate is a coarse tripwire and the in-process kernel gate is
-  the precise floor.
-- Q4_0 (3.25–4.19×) and Q8_0 (3.39×) have the least kernel-gate headroom.
-- No blockers on P3 except the unfetched Qwen3.5 assets.
+- **Perf gate open** (see above): closing the 8T gap to llama.cpp needs
+  projection-dispatch / delta-rule vectorisation work; the 16-thread
+  wording may need a founder decision.
+- Chunk-64 GDN prefill deferred; the ≤1e-4 equivalence item stays open.
+- MTP blocked: no `nextn` tensors in the pinned GGUF.
+- wgpu GDN shaders (P4) remain the largest unproven risk.
 
 ## Uncommitted files
 
-- None at handoff close: the S7 work is `01bd5ae`; the closing commit carries the
-  review outcome and this refreshed handoff.
+- Docs/state updates from this session (this handoff, `p3-gate.md`,
+  `BENCHMARKS.md`, `CHANGELOG.md`, `activeContext.md`, `session-state.json`)
+  — committed with the closing commit.
 
 ## Next actions
 
-1. P3: fetch Qwen3.5-0.8B Q4_K_M + tokenizer (`scripts/fetch-models.sh`), then
-   write `arch/qwen35.rs` (GDN, partial RoPE, zero-centered QK-norm, thinking,
-   MTP) and the qwen35 parity assets; gate ≥30 tok/s CPU Q4_K_M.
-2. P3: Qwen3.5 tokenizer differential vs llama.cpp and the qwen35 chat template.
-3. Optional: token-blocked prefill micro-kernel; hoist Q8_0/Q4_0 activation
-   scales.
-4. Fetch Qwen3-Embedding-0.6B; re-check embedding sanity on real weights; pin
-   the reranker before Phase 6.
+1. P3 perf follow-up: dispatch/vectorisation work toward llama.cpp's
+   47 tok/s @8T, or take the 16-thread gate to the founder with the table
+   in `docs/parity/p3-gate.md`.
+2. P4: wgpu backend — CPU↔GPU parity harness, then GDN kernels.
+3. Optional: chunk-64 prefill + equivalence test; fetch
+   Qwen3-Embedding-0.6B for real-weight embedding sanity.
 
 ## Signposts for the next session
 
-- Plan: `docs/plans/0001-roadmap.md` → **P3 — Qwen3.5 hybrid**
-- Spec: `docs/specs/0001-product-spec.md` §4; gate report
-  `docs/parity/p2-gate.md`; benchmarks `docs/BENCHMARKS.md` → S7 additions
-- Last commits: `01bd5ae` (S7 work) + the closing review-outcome commit, on top
-  of `45f0b11` (P2 S6 sign-off)
-- Read first: `state/session-state.json`, this file, `docs/activeContext.md`,
-  `docs/parity/p2-gate.md`
-- Oracle checkout: `/var/tmp/opencode/llama.cpp` @ `5c28615` (CPU-only)
-- Assets: `models/` currently holds Qwen3-0.6B Q8_0/Q4_K_M/tokenizer only;
-  Qwen3.5 pins live in `models/manifest.json` and are fetched on demand
-- Gates: `scripts/bench.sh --with-series`, `scripts/parity.sh`
-  (`COSINE_FLOOR=0.99` for Q4_K), `scripts/modes-check.sh`,
-  `THREADS=16 scripts/perf-check.sh`
+- Plan: `docs/plans/0001-roadmap.md` → **P4 — wgpu backend** (P3 perf item above)
+- Spec: `docs/specs/0001-product-spec.md` §4; gate report `docs/parity/p3-gate.md`
+- Last commits: `2118b8a` (fixes) on `e6b0a97` (P3 runtime), on `4e98a9e`
+- Read first: `state/session-state.json`, this file, `docs/activeContext.md`
+- Assets: `models/Qwen3.5-0.8B-{Q4_K_M,BF16}.gguf`, `models/Qwen3.5-0.8B-tokenizer.json`
+- Gates: `scripts/parity.sh` (Q4_K_M floor 0.99, BF16 floor 0.999),
+  `scripts/modes-check.sh` (`SKIP_EMBED=1` for the hybrid)
