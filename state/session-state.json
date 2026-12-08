@@ -32,7 +32,7 @@
     "2026-12-08: P1 parity gate PASSED on Qwen3-0.6B Q8_0 (118c74a): tokenizer differential 200/200 exact vs llama.cpp 5c28615; final-position logits min cosine 0.999161 (floor 0.999), top-1 5/5 (floor 4/5); report at docs/parity/qwen3-0.6b-q8_0.md.",
     "2026-12-08: Tokenizer normalizer boundary: the engine applies the tokenizer.json NFC normalizer (HF-faithful), llama.cpp does not implement BPE normalizers; the differential corpus excludes NFC-composable base+mark sequences and keeps combining marks on non-composing bases.",
     "2026-12-08: Fixed four Session-1 gguf test bugs (IQ3_S type_size 110 per sizeof(block_iq3_s); tensor-data base alignment padding; overlap case must use aligned offsets); the dtype table and parser were already correct.",
-    "2026-12-08: P1 gate SIGNED OFF (docs/parity/p1-gate.md): tokenizer 200/200 exact; logits min cosine 0.999161, top-1 5/5; chat-template case 44 tokens, ids 1/1 exact, cosine 0.999749; 200-token Q4_K_M generation (5.56 tok/s, 163 words, guard clean); embedding sanity 0.8876 vs 0.7942; workspace 74 tests green.",
+    "2026-12-08: P1 gate SIGNED OFF (docs/parity/p1-gate.md): tokenizer 200/200 exact; logits min cosine 0.999161, top-1 5/5; chat-template case 44 tokens, ids 1/1 exact, cosine 0.999749; 200-token Q4_K_M generation (6.82 tok/s, 163 words, diversity 0.56, top 5-gram 1.89%; guard not applicable < 4 KiB); embedding sanity 0.8876 vs 0.7942; workspace 74 tests green.",
     "2026-12-08: Q4_K (144 B) and Q6_K (210 B) scalar dequant + fused row dots landed in P1 because the Q4_K_M gate needs them (Q4_K_M = 168 Q4_K + 29 Q6_K tensors); committed real-file fixtures from the pinned image are bit-exact against llama.cpp 5c28615 to_float. P2 keeps the SIMD/GEMM work.",
     "2026-12-08: Embedding/reranker modes are engine APIs with unit tests; real-model embedding sanity ran on the Qwen3-0.6B chat baseline because Qwen3-Embedding-0.6B weights are pinned but not fetched, and Qwen3-Reranker has no pinned GGUF yet (Phase 6).",
     "2026-12-08: manifest tokenizer file is stored locally as Qwen3-0.6B-tokenizer.json (url is the upstream tokenizer.json) to avoid colliding with the bundled Qwen3.5 tokenizer.json; scripts/fetch-models.sh verified both new pins by SHA-256."
@@ -47,7 +47,7 @@
     "Installer size / antivirus friction — dual artifacts, signed executables, staged weights.",
     "Schedule: ≈18 sessions (S0–S17) estimated; P1 closed in Session 5. P2 (fused kernels) is next; the Q4_K/Q6_K scalar reference and real-file fixtures it must beat are committed.",
     "Embedding sanity currently runs on the Qwen3-0.6B chat baseline; Qwen3-Embedding-0.6B weights (pinned, 639 MB) must be fetched and re-checked in Phase 6, and the reranker needs a pinned GGUF before real-model scoring.",
-    "Q4_K/Q6_K dot kernels are scalar (5.56 tok/s on Q4_K_M); the P2 throughput gate (≥ 30 tok/s CPU) still requires the fused SIMD path.",
+    "Q4_K/Q6_K dot kernels are scalar (6.82 tok/s on Q4_K_M); the P2 throughput gate (≥ 30 tok/s CPU) still requires the fused SIMD path.",
     "Two optional manifest assets remain unpinned by design: Qwen3.5-2B (pin in Phase 3) and reranker/MTP sources (Phase 3/6).",
     "North star approved 2026-12-08; any change now requires the founder.",
     "The repetition guard detects after ~4 KiB of runaway output; the 32k output cap is the independent hard bound and is active this session.",
