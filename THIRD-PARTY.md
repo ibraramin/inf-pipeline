@@ -28,7 +28,10 @@ Copyright (c) 2023-2024 The ggml authors. The corresponding scalar references
 in `crates/engine/src/quant.rs` follow llama.cpp's generic
 `ggml_vec_dot_*_q8_*` implementations. The port is documented in the module docs of `crates/engine/src/simd.rs` and
 validated by `crates/engine/tests/kernel_gate.rs` and
-`crates/engine/tests/q4k_self_parity.rs`.
+`crates/engine/tests/q4k_self_parity.rs`. The Qwen3.5 runtime in
+`crates/engine/src/arch/qwen35.rs` is original Rust written against the same
+pinned MIT reference (graph structure and formulas, cited per function) and
+validated by the parity harness; no upstream code is copied.
 
 ## Model weights and tokenizers (not committed)
 

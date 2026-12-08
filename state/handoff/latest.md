@@ -8,7 +8,7 @@ modes, and measure CPU decode throughput against the ≥30 tok/s gate.
 
 ## Phase
 
-**P3 — Qwen3.5 hybrid: graph + parity done, perf gate open.** Commits
+**P3 — Qwen3.5 hybrid: graph done; BF16 parity pass, Q4_K_M top-1 pass (strict 0.999 floor missed); perf gate load-sensitive.** Commits
 `e6b0a97` (runtime) and `2118b8a` (fixes). Gate report:
 `docs/parity/p3-gate.md`. P4 (wgpu) is next.
 
@@ -32,25 +32,26 @@ modes, and measure CPU decode throughput against the ≥30 tok/s gate.
 
 | Claim | Command | Observed |
 |---|---|---|
-| Workspace tests | `INF_THREADS=4 cargo test --workspace` | 95 engine tests + all workspace suites pass |
+| Workspace tests | `INF_THREADS=4 cargo test --workspace` | 103 tests passed total (95 in inf-engine lib), 0 failed — log `/var/tmp/opencode/p3/evidence/workspace-tests.txt` |
 | Format / lints | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` | clean |
 | BF16 parity | `MODEL=models/Qwen3.5-0.8B-BF16.gguf TOKENIZER=models/Qwen3.5-0.8B-tokenizer.json COSINE_FLOOR=0.999 OUT=/var/tmp/opencode/parity/qwen3.5-0.8b-bf16-fixed scripts/parity.sh` | min cosine 0.999994, top-1 5/5, tokenizer 200/200, chat 0.999991 — PASS |
 | Q4_K_M parity | `MODEL=models/Qwen3.5-0.8B-Q4_K_M.gguf TOKENIZER=models/Qwen3.5-0.8B-tokenizer.json COSINE_FLOOR=0.99 OUT=/var/tmp/opencode/parity/qwen3.5-0.8b-q4_k_m-fixed scripts/parity.sh` | min cosine 0.998932, top-1 5/5, tokenizer 200/200, chat 0.998705 — PASS at the P2 Q4 floor; strict 0.999 roadmap floor missed by 0.00007 |
-| 50-token prompt logits | oracle vs engine on the modes-check prompt ids | cosine 0.995370, top-1 match (was 0.237706 before the scratch fix) |
-| Generation (non-thinking) | `SKIP_EMBED=1 scripts/modes-check.sh` on Q4_K_M | 200 tokens, 173 words, unique 0.64, top 5-gram 0.59% — coherent prose (transcript read) |
-| Generation (thinking) | `inf run --thinking --max-tokens 200 --seed 42` | coherent reasoning block, stops on stop token |
-| Decode throughput | `inf run` 128 tokens at 1/4/8/12/16 threads | 14.83 / 25.82 / 29.07 / 21.45 / **19.42 tok/s** — ≥30 @16T **NOT met** |
-| Reference throughput | `llama-bench` on the same GGUF (tg64) | 4T 51.31, 8T 47.06, 12T 33.50, 16T 10.95 tok/s |
+| 50-token prompt logits | `python3 scripts/parity/compare_logits.py /var/tmp/opencode/p3/debug2/oracle.bin /var/tmp/opencode/p3/debug2/rust-fixed2.bin --min-cases 1 --top1-min 1 --cosine-floor 0.99` | cosine 0.995370, top-1 match, PASS — `/var/tmp/opencode/p3/evidence/50-token-compare.txt` (was 0.237706 before the scratch fix) |
+| Generation (non-thinking) | `MODEL=models/Qwen3.5-0.8B-Q4_K_M.gguf TOKENIZER=models/Qwen3.5-0.8B-tokenizer.json OUT=/var/tmp/opencode/modes/qwen3.5-0.8b-q4_k_m-fixed2 SKIP_EMBED=1 THREADS=8 scripts/modes-check.sh --skip-build` | 200 tokens, 173 words, unique 0.64, top 5-gram 0.59% — coherent prose (transcript read) |
+| Generation (thinking) | `INF_THREADS=8 ./target/release/inf run --model models/Qwen3.5-0.8B-Q4_K_M.gguf --tokenizer models/Qwen3.5-0.8B-tokenizer.json --prompt 'Explain in plain language how a computer executes a program…' --thinking --max-tokens 1024 --seed 42` | coherent structured reasoning; does not close the block within 1024 tokens on either prompt tried (`stop max_tokens`) — artifacts `/var/tmp/opencode/p3/evidence/thinking/`, `thinking-short/` |
+| Decode throughput | `INF_THREADS=<n> ./target/release/inf run --model models/Qwen3.5-0.8B-Q4_K_M.gguf --tokenizer models/Qwen3.5-0.8B-tokenizer.json --prompt 'Write a 200-word story about a lighthouse keeper and a storm.' --max-tokens 128 --seed 42` for n=1,4,8,12,16 | loaded: 14.83/25.82/29.07/21.45/19.42 tok/s; idle 16T repeats 32.78/33.15/32.84 (median 32.84) — gate load-sensitive; log `/var/tmp/opencode/p3/evidence/perf-series.txt` |
+| Reference throughput | `/var/tmp/opencode/llama.cpp/build/bin/llama-bench -m models/Qwen3.5-0.8B-Q4_K_M.gguf -p 0 -n 64 -t 4,8,12,16 -r 3` | idle: 4T 57.14, 8T 60.58, 12T 58.89, 16T 36.50 tok/s — log `/var/tmp/opencode/p3/evidence/llama-bench.txt` (loaded 16T was 10.95) |
 
 Artifacts: `/var/tmp/opencode/parity/qwen3.5-0.8b-{bf16,q4_k_m}-fixed/`,
 `/var/tmp/opencode/modes/qwen3.5-0.8b-q4_k_m-fixed2/`,
-`/var/tmp/opencode/p3/debug2/`.
+`/var/tmp/opencode/p3/evidence/` (workspace-tests.txt, perf-series.txt,
+llama-bench.txt, 50-token-compare.txt, thinking/, thinking-short/).
 
 ## Risks and blockers
 
-- **Perf gate open** (see above): closing the 8T gap to llama.cpp needs
-  projection-dispatch / delta-rule vectorisation work; the 16-thread
-  wording may need a founder decision.
+- **Perf gate load-sensitive** (see above): missed under load (19.42 @16T),
+  met idle (median 32.84 @16T). The 8T gap to llama.cpp (36.5 vs 60.6 tok/s
+  idle) needs projection-dispatch / delta-rule vectorisation work.
 - Chunk-64 GDN prefill deferred; the ≤1e-4 equivalence item stays open.
 - MTP blocked: no `nextn` tensors in the pinned GGUF.
 - wgpu GDN shaders (P4) remain the largest unproven risk.
@@ -64,8 +65,8 @@ Artifacts: `/var/tmp/opencode/parity/qwen3.5-0.8b-{bf16,q4_k_m}-fixed/`,
 ## Next actions
 
 1. P3 perf follow-up: dispatch/vectorisation work toward llama.cpp's
-   47 tok/s @8T, or take the 16-thread gate to the founder with the table
-   in `docs/parity/p3-gate.md`.
+   ~60 tok/s @8T idle, and a founder decision on the strict Q4_K_M 0.999
+   wording and chunk-64/MTP deferrals (Q1 lane: gate not passed as written).
 2. P4: wgpu backend — CPU↔GPU parity harness, then GDN kernels.
 3. Optional: chunk-64 prefill + equivalence test; fetch
    Qwen3-Embedding-0.6B for real-weight embedding sanity.

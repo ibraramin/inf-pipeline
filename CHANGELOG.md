@@ -26,6 +26,17 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
   10.95 at 16T on the same file); chunk-64 prefill and MTP are deferred
   (the pinned GGUF has no MTP tensors).
 
+### Fixed (Session 8 review panel)
+
+- Grouped delta-net heads (`H_v > H_k`) now index q/k by `head % groups`
+  like the oracle instead of panicking; session errors detectable up front
+  (bad token, context full) preserve the session, with postconditions
+  documented. Malformed-GGUF bounds: `MAX_LAYER_COUNT` checked before the
+  recurrent map allocation and checked derived-dimension arithmetic in
+  config validation. Panel evidence gaps closed with persisted logs under
+  `/var/tmp/opencode/p3/evidence/`; the perf gate is load-sensitive
+  (19.42 tok/s @16T loaded, 32.84 median idle).
+
 ### Added (Session 7, P2 S7 remainders)
 
 - Blocked prefill: `ops::matvec_multi` projects all prompt tokens per weight-row

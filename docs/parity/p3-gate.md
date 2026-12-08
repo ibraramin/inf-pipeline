@@ -31,27 +31,37 @@ top-1 match (`/var/tmp/opencode/p3/debug2/`).
   (`/var/tmp/opencode/modes/qwen3.5-0.8b-q4_k_m-fixed2/`). Note the older
   run predated a per-head scratch fix and produced token soup that still
   passed the diversity checks; the transcript was read, not just measured.
-- Thinking mode (same prompt, `--thinking`): coherent reasoning block,
-  stops on the stop token at 195 tokens in one run. Qwen3.5's template
+- Thinking mode (same prompt, `--thinking`, 1024-token cap): coherent
+  structured reasoning that does not close the reasoning block within
+  the cap on either prompt tried (full persisted runs:
+  `/var/tmp/opencode/p3/evidence/thinking/` and
+  `/var/tmp/opencode/p3/evidence/thinking-short/`; both end at
+  `stop max_tokens`). An earlier "stop_token at 195" observation came
+  from the pre-fix buggy build and is discarded. Qwen3.5's template
   opens the reasoning block in the prompt; Qwen3's does not —
   `ChatTemplate::thinking_opens_block` encodes the difference.
 
 ## Performance (Q4_K_M, 128 tokens, seed 42, story prompt)
 
-| Threads | This engine | llama.cpp `llama-bench` (same file) |
-|---:|---:|---:|
-| 1 | 14.83 tok/s | — |
-| 4 | 25.82 tok/s | 51.31 ± 1.65 (tg64) |
-| 8 | 29.07 tok/s | 47.06 ± 4.76 (tg64) |
-| 12 | 21.45 tok/s | 33.50 ± 5.87 (tg64) |
-| 16 | **19.42 tok/s** | 10.95 ± 6.80 (tg64) |
+Persisted log: `/var/tmp/opencode/p3/evidence/perf-series.txt`
+(ours) and `/var/tmp/opencode/p3/evidence/llama-bench.txt` (oracle, tg64).
 
-**The ≥30 tok/s-at-16-threads gate is NOT met.** 16 SMT threads are the
-worst profile for hybrid decode on this laptop for both implementations;
-our engine beats llama.cpp at 16T but trails it ~1.6× at 8T. Closing that
-gap (matmul projection dispatch / delta-rule vectorisation) is the open
-perf item; it needs a founder decision if the 16-thread wording should
-change, since the north star is founder-owned.
+| Threads | This engine (loaded run) | This engine (idle repeats, median of 3) | llama.cpp `llama-bench` |
+|---:|---:|---:|---:|
+| 1 | 14.83 tok/s | — | — |
+| 4 | 25.82 tok/s | 35.00 tok/s (single) | 57.14 ± 1.74 |
+| 8 | 29.07 tok/s | 36.50 tok/s | 60.58 ± 1.73 |
+| 12 | 21.45 tok/s | 34.42 tok/s (single) | 58.89 ± 1.92 |
+| 16 | 19.42 tok/s | **32.84 tok/s** | 36.50 ± 11.04 |
+
+The ≥30 tok/s-at-16-threads gate is **load-sensitive**: missed under the
+loaded-laptop conditions of the first series (19.42 tok/s, when a
+background `perfpal` process was consuming multiple cores), met on the
+idle repeats (32.78–33.15 tok/s across three runs). Report both; do not
+quote either without its conditions. llama.cpp shows the same load
+sensitivity at 16T (10.95 loaded vs 36.50 ± 11.04 idle) but remains
+~1.7× faster at 8T, so projection dispatch / delta-rule vectorisation
+is still the open perf item if the gap matters.
 
 Optimisations already in this session: delta-rule heads run in parallel on
 the persistent pool (serial decode was 21.9 tok/s at 8T before, 29.07 after

@@ -108,7 +108,7 @@ python3 scripts/parity/compare_logits.py "$OUT/oracle.bin" "$OUT/rust.bin" \
 #    are scored on the engine's ids. This couples the template, the tokenizer
 #    and the model math in one case.
 CHAT_PROMPT="Explain in one sentence why the sky is blue."
-target/release/examples/dump_logits --tokenizer "$TOKENIZER" --render-chat \
+target/release/examples/dump_logits --model "$MODEL" --tokenizer "$TOKENIZER" --render-chat \
   --prompt "$CHAT_PROMPT" --text-out "$OUT/chat-rendered.txt" \
   --out "$OUT/chat-ids-rust.txt"
 "$ORACLE_BIN" --model "$MODEL" --strings-file "$OUT/chat-rendered.txt" --whole-file \

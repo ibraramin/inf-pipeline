@@ -47,6 +47,15 @@ pub const ARCHITECTURE: &str = "qwen35";
 /// The partial-RoPE scratch buffers are fixed-size; the 0.8B file pins 64.
 pub const MAX_ROT_DIM: usize = 256;
 
+/// Upper bound on trunk blocks accepted from metadata.
+///
+/// Checked before the recurrent-layer map is materialised, so a crafted
+/// `block_count` cannot force a huge allocation during loading.
+pub const MAX_LAYER_COUNT: usize = 512;
+
+/// Upper bound for any derived projection width (checked arithmetic).
+const MAX_DERIVED_DIM: usize = 1_048_576;
+
 /// Failure modes for loading and running a Qwen3.5 model.
 #[derive(Debug)]
 pub enum Qwen35Error {
@@ -180,6 +189,11 @@ impl Qwen35Config {
         };
 
         let n_layer = required("block_count")? as usize;
+        if n_layer > MAX_LAYER_COUNT {
+            return Err(Qwen35Error::BadConfig(format!(
+                "block_count {n_layer} exceeds the supported {MAX_LAYER_COUNT}"
+            )));
+        }
         let n_embd = required("embedding_length")? as usize;
         let n_ff = required("feed_forward_length")? as usize;
         let n_head = required("attention.head_count")? as usize;
@@ -340,6 +354,57 @@ fn validate_config(config: &Qwen35Config) -> Result<(), Qwen35Error> {
     if config.ssm_v_heads == 0 || config.ssm_groups == 0 || config.ssm_state == 0 {
         return bad("zero-sized delta-net head count or state".to_string());
     }
+    if config.n_layer > MAX_LAYER_COUNT {
+        return bad(format!(
+            "block_count {} exceeds the supported {MAX_LAYER_COUNT}",
+            config.n_layer
+        ));
+    }
+    if config.context_length == 0 {
+        return bad("context_length must be positive".to_string());
+    }
+    // Derived widths are used for shape checks and allocations during load;
+    // prove them with checked arithmetic before any of that happens so a
+    // crafted file errors instead of overflowing.
+    let checked_dim = |name: &str, value: Option<usize>| -> Result<usize, Qwen35Error> {
+        match value {
+            Some(dim) if dim <= MAX_DERIVED_DIM => Ok(dim),
+            _ => Err(Qwen35Error::BadConfig(format!(
+                "{name} overflows or exceeds the supported {MAX_DERIVED_DIM}"
+            ))),
+        }
+    };
+    let q_dim = checked_dim(
+        "attention.head_count * key_length",
+        config.n_head.checked_mul(config.head_dim),
+    )?;
+    let kv_dim = checked_dim(
+        "attention.head_count_kv * key_length",
+        config.n_head_kv.checked_mul(config.head_dim),
+    )?;
+    let key_dim = checked_dim(
+        "ssm.group_count * ssm.state_size",
+        config.ssm_groups.checked_mul(config.ssm_state),
+    )?;
+    let value_dim = checked_dim("ssm.inner_size", Some(config.ssm_inner))?;
+    let conv_dim = checked_dim(
+        "2 * ssm.group_count * ssm.state_size + ssm.inner_size",
+        key_dim
+            .checked_mul(2)
+            .and_then(|two_key| two_key.checked_add(value_dim)),
+    )?;
+    let _ = (q_dim, kv_dim);
+    checked_dim(
+        "ssm.time_step_rank * ssm.state_size^2",
+        config
+            .ssm_v_heads
+            .checked_mul(config.ssm_state)
+            .and_then(|heads_state| heads_state.checked_mul(config.ssm_state)),
+    )?;
+    checked_dim(
+        "conv_dim * ssm.conv_kernel",
+        conv_dim.checked_mul(config.conv_kernel),
+    )?;
     if !config.ssm_inner.is_multiple_of(config.ssm_v_heads) {
         return bad(format!(
             "ssm.inner_size {} is not a multiple of time_step_rank {}",
@@ -707,10 +772,10 @@ impl Qwen35Engine {
 
     /// One token through every block. Returns the pre-final-norm hidden state.
     ///
-    /// Every failure mode is detected before the first state mutation
-    /// (position bound and token id at entry), and the per-layer kernels are
-    /// shape-checked at load, so a running session cannot be left with a
-    /// half-updated delta-net state by an ordinary error.
+    /// Entry checks (position bound, token id via the embedding row) run
+    /// before any mutation, and callers pre-validate both as well. A kernel
+    /// failure deep inside a token may still leave earlier layers mutated;
+    /// the session treats that case by resetting (see [`Qwen35Session::forward`]).
     fn forward_token(
         &self,
         token: u32,
@@ -913,6 +978,7 @@ impl Qwen35Engine {
         let v_heads_slice: &[f32] = v_part;
         let beta = &scratch.beta;
         let gate = &scratch.alpha;
+        let groups = cfg.ssm_groups;
         let deltas: Vec<&mut [f32]> = scratch.delta.chunks_mut(state_dim).collect();
         let outs: Vec<&mut [f32]> = scratch.gdn_out.chunks_mut(state_dim).collect();
         ops::pool_install(|| {
@@ -923,13 +989,17 @@ impl Qwen35Engine {
                 .zip(outs)
                 .enumerate()
                 .for_each(|(head, ((m, delta), out))| {
-                    let start = head * state_dim;
-                    let end = start + state_dim;
+                    // Value heads may outnumber q/k heads (llama.cpp maps
+                    // iv1 -> iv1 % H_k); index q/k by the grouped head.
+                    let v_start = head * state_dim;
+                    let kv_start = (head % groups) * state_dim;
+                    let v_end = v_start + state_dim;
+                    let kv_end = kv_start + state_dim;
                     delta_step(
                         m,
-                        &k_heads[start..end],
-                        &v_heads_slice[start..end],
-                        &q_heads[start..end],
+                        &k_heads[kv_start..kv_end],
+                        &v_heads_slice[v_start..v_end],
+                        &q_heads[kv_start..kv_end],
                         gate[head],
                         beta[head],
                         scale,
@@ -1146,12 +1216,7 @@ impl<'a> Qwen35Session<'a> {
             return Err(Qwen35Error::EmptyPrompt);
         }
         let engine = self.engine;
-        if self.pos + tokens.len() > engine.config.context_length {
-            return Err(Qwen35Error::ContextOverflow {
-                position: self.pos + tokens.len() - 1,
-                limit: engine.config.context_length,
-            });
-        }
+        self.prevalidate(tokens)?;
         let mut hidden = Vec::new();
         for (index, &token) in tokens.iter().enumerate() {
             hidden = self.forward(token)?;
@@ -1170,12 +1235,7 @@ impl<'a> Qwen35Session<'a> {
             return Err(Qwen35Error::EmptyPrompt);
         }
         let engine = self.engine;
-        if self.pos + tokens.len() > engine.config.context_length {
-            return Err(Qwen35Error::ContextOverflow {
-                position: self.pos + tokens.len() - 1,
-                limit: engine.config.context_length,
-            });
-        }
+        self.prevalidate(tokens)?;
         let mut out = Vec::with_capacity(tokens.len());
         for &token in tokens {
             let hidden = self.forward(token)?;
@@ -1187,12 +1247,45 @@ impl<'a> Qwen35Session<'a> {
     }
 
     /// Feed one token at the next position.
+    ///
+    /// Postconditions: errors detectable before forwarding (bad token id,
+    /// context full) preserve the session unchanged. A mid-forward kernel
+    /// error resets the session, because the recurrent state cannot be
+    /// rolled back per token. If the logits projection itself fails, the
+    /// token has been consumed and the session stays at the next position.
     pub fn decode(&mut self, token: u32) -> Result<Vec<f32>, Qwen35Error> {
         let engine = self.engine;
+        if token as usize >= engine.config.n_vocab {
+            return Err(Qwen35Error::InvalidToken(token));
+        }
+        if self.pos >= engine.config.context_length {
+            return Err(Qwen35Error::ContextOverflow {
+                position: self.pos,
+                limit: engine.config.context_length,
+            });
+        }
         let hidden = self.forward(token)?;
         let mut normed = hidden;
         ops::rmsnorm_inplace(&mut normed, &engine.output_norm, engine.config.rms_eps);
         engine.logits_from_hidden(&normed)
+    }
+
+    /// Reject a prompt that cannot run, before any state is mutated.
+    fn prevalidate(&self, tokens: &[u32]) -> Result<(), Qwen35Error> {
+        let limit = self.engine.config.context_length;
+        let end = self.pos.saturating_add(tokens.len());
+        if end > limit {
+            return Err(Qwen35Error::ContextOverflow {
+                position: end.saturating_sub(1),
+                limit,
+            });
+        }
+        for &token in tokens {
+            if token as usize >= self.engine.config.n_vocab {
+                return Err(Qwen35Error::InvalidToken(token));
+            }
+        }
+        Ok(())
     }
 
     fn forward(&mut self, token: u32) -> Result<Vec<f32>, Qwen35Error> {
@@ -1211,9 +1304,10 @@ impl<'a> Qwen35Session<'a> {
                 Ok(hidden)
             }
             Err(error) => {
-                // A failed step cannot be rolled back per token: the delta-net
-                // state is a running recurrence. Reset instead of resuming from
-                // a half-updated state, and say so.
+                // Only mid-forward failures reach here (callers pre-validate
+                // token id and position). The delta-net state is a running
+                // recurrence and cannot be rolled back per token, so reset
+                // instead of resuming from a half-updated state.
                 self.reset();
                 Err(error)
             }
@@ -1469,6 +1563,23 @@ mod tests {
         assert!(validate_config(&config).is_err());
         let mut config = base_config();
         config.recurrent = vec![false; 4];
+        assert!(validate_config(&config).is_err());
+        // Grouped heads (H_v > H_k) are valid: q/k index by head % groups.
+        let mut config = base_config();
+        config.ssm_v_heads = 4;
+        config.ssm_inner = 16;
+        assert!(validate_config(&config).is_ok());
+        // Oversized layer counts are rejected before allocation.
+        let mut config = base_config();
+        config.n_layer = MAX_LAYER_COUNT + 1;
+        config.recurrent = vec![true; MAX_LAYER_COUNT + 1];
+        assert!(validate_config(&config).is_err());
+        // Derived widths use checked arithmetic.
+        let mut config = base_config();
+        config.ssm_groups = usize::MAX / 2;
+        assert!(validate_config(&config).is_err());
+        let mut config = base_config();
+        config.context_length = 0;
         assert!(validate_config(&config).is_err());
     }
 

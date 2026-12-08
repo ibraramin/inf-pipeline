@@ -30,6 +30,13 @@ MIN_TOKENS="${MIN_TOKENS:-190}"
 MARGIN="${MARGIN:-0.05}"
 THREADS="${THREADS:-16}"
 SKIP_EMBED="${SKIP_EMBED:-0}"
+case "$SKIP_EMBED" in
+  0 | 1) ;;
+  *)
+    echo "modes-check: SKIP_EMBED must be 0 or 1, got '$SKIP_EMBED'" >&2
+    exit 2
+    ;;
+esac
 SKIP_BUILD=0
 
 for arg in "$@"; do

@@ -58,7 +58,9 @@
     "2026-12-09: Qwen3.5 parity PASS on BF16 (min cosine 0.999994, top-1 5/5, tokenizer 200/200) and top-1 PASS on Q4_K_M (5/5, min cosine 0.998932 \u2014 below the strict 0.999 roadmap floor by 0.00007, same compounded quantisation rounding as P2 Q4_K_M; chat case 0.998705). Gate report docs/parity/p3-gate.md.",
     "2026-12-09: Parallel delta-rule heads initially zipped 16 output heads against one 128-element delta scratch, silently skipping 15 heads (caught by a 50-token logits comparison: cosine 0.24). Fixed in 2118b8a by sizing the scratch to value_dim; earlier tok/s numbers from the buggy build are discarded.",
     "2026-12-09: Qwen3 and Qwen3.5 thinking templates differ (Qwen3 appends nothing; Qwen3.5 opens the reasoning block). Encoded as ChatTemplate::thinking_opens_block; applying Qwen3.5 behaviour to both broke the Qwen3 reranker prompt test, which is how the difference was caught.",
-    "2026-12-09: Qwen3.5-0.8B Q4_K_M decode: 1T 14.83, 4T 25.82, 8T 29.07, 12T 21.45, 16T 19.42 tok/s. The >=30 tok/s at 16 threads gate is NOT met (llama.cpp same file: 47.06 @8T, 10.95 @16T). Chunk-64 GDN prefill deferred (recurrent prefill ships; <=1e-4 equivalence item open); MTP blocked because the pinned GGUF has no nextn tensors."
+    "2026-12-09: Qwen3.5-0.8B Q4_K_M decode: 1T 14.83, 4T 25.82, 8T 29.07, 12T 21.45, 16T 19.42 tok/s. The >=30 tok/s at 16 threads gate is NOT met (llama.cpp same file: 47.06 @8T, 10.95 @16T). Chunk-64 GDN prefill deferred (recurrent prefill ships; <=1e-4 equivalence item open); MTP blocked because the pinned GGUF has no nextn tensors.",
+    "2026-12-09: Review panel round 1 (R1/R2/Q1/Q2) on P3: R1/R2 CHANGES_REQUESTED (grouped-head indexing panic path; malformed-GGUF overflow bounds; session error postconditions), Q2 CHANGES_REQUESTED (evidence provenance), Q1 BLOCKED on roadmap gate wording (chunk-64, strict Q4 0.999, perf, MTP unmet, no founder waiver). Code fixes landed: modulo q/k head indexing, pre-validation with documented postconditions, MAX_LAYER_COUNT + checked derived dims, parity.sh per-arch template, SKIP_EMBED validation, manifest tokenizer filename, THIRD-PARTY provenance sentence.",
+    "2026-12-09: Perf re-measurement with persisted logs (/var/tmp/opencode/p3/evidence/perf-series.txt): loaded series 16T 19.42 tok/s, idle repeats 16T median 32.84 tok/s (32.78-33.15); llama-bench idle 60.58 @8T / 36.50 @16T. The >=30 @16T gate is load-sensitive; earlier 'stop_token at 195' thinking claim came from the buggy build and is discarded (thinking runs are coherent but hit caps)."
   ],
   "open_risks": [
     "Gated DeltaNet correctness (fp32 gates/state, conv tap order, chunk vs recurrent equivalence) \u2014 mitigated by llama.cpp parity and an equivalence test; fallback to recurrent-only prefill if needed (P3).",
@@ -82,7 +84,8 @@
     "Q4_0 (3.25\u20134.19x) and Q8_0 (3.39x) are the tightest kernel-gate cases; both have thin headroom under load, which is why Q4_0 is documented as a 2.5x regression floor rather than a 3x target and the local perf tripwire is ratio-based with a 50% tolerance.",
     "Qwen3.5 CPU perf gate open: 19.42 tok/s at 16 threads (29.07 at 8T) vs the >=30 tok/s 16-thread target; llama.cpp hits 47.06 @8T but only 10.95 @16T on this laptop, so the 16-thread profile itself is suspect \u2014 kernel work and/or a founder decision on the north-star wording needed (P3 follow-up).",
     "Chunk-64 GDN prefill with triangular solve is not implemented; prefill is recurrent per token and the roadmap's recurrent-vs-chunked <=1e-4 gate item remains open (docs/parity/p3-gate.md).",
-    "MTP/speculative decoding cannot be implemented on the pinned Qwen3.5-0.8B GGUF (no nextn tensors in the file); manifest keeps the source pending-source."
+    "MTP/speculative decoding cannot be implemented on the pinned Qwen3.5-0.8B GGUF (no nextn tensors in the file); manifest keeps the source pending-source.",
+    "P3 roadmap gate as written is not passed (Q1 BLOCKED): chunk-64 <=1e-4 untested, Q4_K_M strict 0.999 missed by 0.00007, MTP absent; perf gate load-sensitive. Closing P3 verbatim needs kernel work and/or a founder rewording decision."
   ],
   "blocked_by": [],
   "next_actions": [
@@ -150,7 +153,8 @@
     "docs/parity/p3-gate.md (BF16/Q4_K_M parity, generation, perf table, deferred items)",
     "/var/tmp/opencode/parity/qwen3.5-0.8b-bf16-fixed/ + qwen3.5-0.8b-q4_k_m-fixed/",
     "/var/tmp/opencode/modes/qwen3.5-0.8b-q4_k_m-fixed2/ (coherent 200-token generation)",
-    "2118b8a per-head delta scratch + thinking_opens_block template flavor fix"
+    "2118b8a per-head delta scratch + thinking_opens_block template flavor fix",
+    "/var/tmp/opencode/p3/evidence/ (workspace-tests.txt 103 passed, perf-series.txt, llama-bench.txt, 50-token-compare.txt, thinking transcripts)"
   ],
   "last_updated": "2026-12-09"
 }

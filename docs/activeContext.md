@@ -4,7 +4,7 @@ Updated: 2026-12-09 (Session 8)
 
 ## Current task
 
-**P3 — Qwen3.5 hybrid: graph and parity DONE; perf gate OPEN.** Session 8
+**P3 — Qwen3.5 hybrid: graph done; BF16 parity pass, Q4_K_M top-1 pass (strict 0.999 floor missed by 0.00007); perf gate load-sensitive.** Session 8
 landed `arch/qwen35.rs` (gated delta net + full attention), architecture
 dispatch, and the Qwen3.5 chat template. Gate report:
 `docs/parity/p3-gate.md`. Two commits: `e6b0a97` (runtime) and `2118b8a`
@@ -21,10 +21,9 @@ dispatch, and the Qwen3.5 chat template. Gate report:
   fixed. Earlier tok/s numbers from that build are discarded.
 - Qwen3 vs Qwen3.5 thinking templates differ (Qwen3 appends nothing,
   Qwen3.5 opens the block) — encoded as `thinking_opens_block`.
-- Perf: 8T 29.07 tok/s, 16T 19.42 tok/s on Qwen3.5-0.8B Q4_K_M. The
-  ≥30 tok/s at 16 threads gate is **not met** (llama.cpp: 47.06 @ 8T,
-  10.95 @ 16T). Needs kernel work and possibly a founder decision on the
-  16-thread wording.
+- Perf (persisted `/var/tmp/opencode/p3/evidence/perf-series.txt`): loaded
+  8T 29.07 / 16T 19.42 tok/s; idle repeats 16T median 32.84 tok/s. The
+  ≥30 @16T gate is load-sensitive. llama.cpp idle: 60.58 @8T, 36.50 @16T.
 
 ## In progress
 

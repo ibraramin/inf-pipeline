@@ -25,7 +25,7 @@
       "id": "qwen3.5-0.8b-tokenizer",
       "role": "tokenizer",
       "repo": "Qwen/Qwen3.5-0.8B",
-      "file": "tokenizer.json",
+      "file": "Qwen3.5-0.8B-tokenizer.json",
       "url": "https://huggingface.co/Qwen/Qwen3.5-0.8B/resolve/main/tokenizer.json",
       "size_bytes": 12807982,
       "sha256": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",

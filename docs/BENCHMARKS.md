@@ -206,13 +206,17 @@ kernels keep the S6-gated two-chain, hardware-prefetch form.
 
 Gate report: `docs/parity/p3-gate.md`. Parity vs llama.cpp `5c28615`:
 BF16 min final cosine 0.999994 (top-1 5/5); Q4_K_M min final cosine
-0.998932 (top-1 5/5, tokenizer 200/200 exact on both files).
+0.998932 (top-1 5/5, tokenizer 200/200 exact on both files) — below the
+roadmap's strict 0.999 floor by 0.00007, disclosed in the gate report.
+Chunk-64 prefill and MTP are deferred (deferred items in `p3-gate.md`).
 
-Decode on Qwen3.5-0.8B Q4_K_M (128 tokens, seed 42): 1T 14.83, 4T 25.82,
-8T 29.07, 12T 21.45, 16T 19.42 tok/s. The ≥30 tok/s-at-16-threads gate is
-**not met**; llama.cpp on the identical file measures 47.06 tok/s at 8T
-and 10.95 tok/s at 16T (`llama-bench`, tg64), so 16 SMT threads are the
-worst profile on this laptop for hybrid decode in both engines. One
-pool entry per token plus parallel delta-rule heads are already in; the
-remaining gap is projection dispatch / delta-rule vectorisation.
+Decode on Qwen3.5-0.8B Q4_K_M (128 tokens, seed 42; persisted log
+`/var/tmp/opencode/p3/evidence/perf-series.txt`): loaded run 1T 14.83,
+4T 25.82, 8T 29.07, 12T 21.45, 16T 19.42 tok/s; idle repeats at 16T
+32.78–33.15 tok/s (median 32.84), so the ≥30 tok/s-at-16-threads gate is
+load-sensitive — missed under load, met idle. llama.cpp on the identical
+file (tg64, `llama-bench.txt`): 57.14 @4T, 60.58 @8T, 58.89 @12T,
+36.50 @16T idle; 10.95 @16T loaded. One pool entry per token plus
+parallel delta-rule heads are already in; the remaining gap is
+projection dispatch / delta-rule vectorisation.
 
