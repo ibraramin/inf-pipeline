@@ -6,6 +6,36 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 5, P1 completion)
+
+- Embedding and reranker modes on the Qwen3 runtime
+  (`arch/qwen3.rs`): last-token pooling with L2 normalization, the official
+  `Instruct: {task}\nQuery:{query}` prefix, Matryoshka truncation with
+  re-normalization, the model-card reranker prompt, and `P(yes)` from the
+  yes/no final-position logits (`sigmoid(yes - no)`), with unit tests.
+- CLI (`inf run`, `inf embed`): ChatML render → prefill → decode with the
+  pinned sampler, stop tokens, visible-answer extraction, deterministic seed;
+  instructed query embeddings, document embeddings, `--dims`, `--compare`.
+- `scripts/modes-check.sh`: 200-token coherent-generation gate on
+  Qwen3-0.6B Q4_K_M plus embedding sanity (paraphrase margin, unit norm).
+- Chat-template parity case in `scripts/parity.sh`: render ChatML in the
+  engine, tokenize the same bytes with llama.cpp, compare ids and logits.
+- Q4_K (144 B) and Q6_K (210 B) scalar dequantization and fused row dots,
+  with committed real-file fixtures and llama.cpp `to_float` goldens
+  (`scripts/fixtures.sh`, `tools/oracle/dequant.cpp`).
+- `docs/parity/p1-gate.md`; pinned `qwen3-0.6b-tokenizer` and
+  `qwen3-0.6b-q4_k_m` in `models/manifest.json`.
+
+### Verified (Session 5)
+
+- `cargo test --workspace` → 74 passed, 0 failed; `cargo fmt --check` clean.
+- `scripts/parity.sh` → tokenizer 200/200, min cosine 0.999161, top-1 5/5,
+  chat-template case 1/1 ids + cosine 0.999749 → PASS.
+- `scripts/modes-check.sh` → 200 tokens at 5.56 tok/s, diversity 0.56, guard
+  clean; paraphrase 0.8876 vs unrelated 0.7942; L2 norm 1.000000 → PASS.
+- Q4_K/Q6_K fixtures bit-exact vs llama.cpp `5c28615`; Q4_K_M forward pass
+  and generation load/run.
+
 ### Added (Session 4, engine foundation)
 
 - `inf-engine` now compiles: `tokenizer.rs` (tokenizers 0.23 adapter with

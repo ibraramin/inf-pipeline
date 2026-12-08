@@ -47,6 +47,11 @@ reviewers); bootstrap commit.
 
 ### P1 — Engine foundations + Qwen3 dense (S1–S2)
 
+**Status: complete (2026-12-08, Session 5).** Gate report:
+`docs/parity/p1-gate.md` — tokenizer 200/200, logits min cosine 0.999161 /
+top-1 5/5, chat-template case 0.999749, 200-token Q4_K_M generation, embedding
+sanity, Q4_K/Q6_K fixtures bit-exact vs llama.cpp.
+
 - Import tiny-infer seams with attribution: GGUF parser, sampling, SSE framing,
   parity harness.
 - Rewrite the dtype layer against the current `ggml_type` table (audit F1/F2);

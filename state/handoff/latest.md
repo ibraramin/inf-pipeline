@@ -1,63 +1,70 @@
-# Session handoff — 2026-12-08 (Session 4, engine foundation + parity gate)
+# Session handoff — 2026-12-08 (Session 5, P1 completion)
 
 ## Objective
 
-Land the four missing engine modules so `inf-engine` compiles, commit the
-Session 1 WIP, then build the llama.cpp oracle and run the P1 gate on
-Qwen3-0.6B Q8_0 (logits cosine ≥ 0.999, top-1 ≥ 4/5) plus the 200-string
-tokenizer differential.
+Finish P1 in the ordered burst: embedding and reranker modes on the Qwen3
+runtime, `inf run` / `inf embed` with a coherent 200-token generation check on
+Qwen3-0.6B Q4_K_M, a chat-template parity case in `scripts/parity.sh`, then pin
+the dense assets and sign off the phase gate.
 
 ## Phase
 
-P1 — Engine foundations + Qwen3 dense. **Partial**: the runtime and parity gate
-are done; embedding/reranker modes, the CLI and the generation gate remain.
+**P1 — Engine foundations + Qwen3 dense: DONE.** Signed off in
+`docs/parity/p1-gate.md`. Next phase: **P2 — fused quantized kernels**.
 
 ## Decisions made
 
-- **Engine foundation** (`0b9d3e4`): `tokenizer.rs` (tokenizers 0.23 adapter,
-  resolved ChatML ids, tokenizer.json NFC normalizer), `chat.rs` (native Qwen3
-  ChatML + `enable_thinking` soft switch), `parity.rs` (cosine/RMSE/top-k and
-  the gate report), `arch/qwen3.rs` (GGUF config, per-head QK-RMSNorm, GQA,
-  split-half RoPE, SwiGLU, tied output, prefill, incremental decode,
-  last-token embed). Weights stay in GGUF quantization; `ops::matvec`
-  dequantizes per row, so resident memory is the file size.
-- **Parity gate** (`118c74a`): oracle `tools/oracle/logits.cpp` linked against
-  llama.cpp `5c28615` (CPU-only, flash attention disabled); both sides consume
-  the same pre-tokenized ids so the logits gate isolates model math.
-- **NFC boundary**: the engine applies the `tokenizer.json` normalizer
-  (HF-faithful); llama.cpp does not implement BPE normalizers. The differential
-  corpus therefore excludes base+mark sequences that NFC would compose and
-  keeps combining marks on non-composing bases.
-- **GGUF test fixes**: IQ3_S `type_size` is 110 (`sizeof(block_iq3_s)`), the
-  tensor-data base must be alignment-padded, and the overlap case needs aligned
-  offsets. Parser and dtype table were already correct.
+- **Q4_K/Q6_K landed in P1** (`3664870`): the Q4_K_M gate needs them (168 Q4_K
+  + 29 Q6_K tensors; `token_embd` is Q6_K). Scalar dequant plus fused row dots,
+  bit-exact against llama.cpp `5c28615` `to_float` on committed real-file
+  fixtures (`scripts/fixtures.sh`, `tools/oracle/dequant.cpp`). P2 keeps SIMD,
+  GEMM and activation quantization.
+- **Embedding/reranker API** (`461f66e`): last-token pooling + L2 + official
+  `Instruct: {task}\nQuery:{query}` prefix, MRL truncation with re-normalization;
+  reranker model-card prompt (bare assistant header) and `P(yes) =
+  sigmoid(yes − no)`. Real-model reranker scoring waits for a pinned GGUF.
+- **CLI + mode gate** (`27dc71d`): `inf run` stops at `im_end`/`endoftext`,
+  strips only a leading reasoning block via `chat::visible_answer`; `inf embed`
+  prints a JSON vector or cosine lines. `scripts/modes-check.sh` gates 200-token
+  coherence and embedding sanity.
+- **Chat-template parity** (`0c9b863`): the engine renders ChatML, llama.cpp
+  tokenizes the same bytes (`--whole-file`), ids and logits are compared. This
+  couples template, tokenizer and model math in one case.
+- **Pins** (`09e93f7`): tokenizer `aeb13307…dae4` stored locally as
+  `Qwen3-0.6B-tokenizer.json` (no clash with the Qwen3.5 bundle tokenizer);
+  Q4_K_M `ac2d9771…524a`, 396,705,472 B. `fetch-models.sh` verified both.
 
 ## Verification
 
 | Claim | Command | Observed |
 |---|---|---|
-| Engine builds and tests pass | `cargo test -p inf-engine` | 57 passed, 0 failed; real `Qwen3-0.6B-Q8_0.gguf` load test passes |
-| Workspace is green and formatted | `cargo test --workspace`; `cargo fmt --all -- --check` | 2 + 57 passed; fmt clean |
-| Engine foundation committed | `git show --stat 0b9d3e4` | 14 files, +4637/−17 |
+| Workspace green | `cargo test --workspace` | 74 passed, 0 failed |
+| Formatting | `cargo fmt --all -- --check` | clean |
 | Tokenizer differential | `scripts/parity.sh` | `tokenizer differential: 200/200 exact` |
-| Logits gate | `scripts/parity.sh` | min cosine 0.999161 (≥ 0.999), top-1 5/5 (≥ 4/5) → PASS |
+| Logits parity | `scripts/parity.sh` | min cosine 0.999161 (≥ 0.999), top-1 5/5 → PASS |
+| Chat-template case | `scripts/parity.sh` | 44 tokens, ids 1/1 exact, cosine 0.999749, top-1 785 → PASS |
+| Q4_K/Q6_K kernels | `cargo test -p inf-engine --test quant_fixtures` | 4 + 4 blocks bit-exact vs llama.cpp |
+| 200-token generation | `scripts/modes-check.sh` | 200 tokens, 163 words, diversity 0.56, top 5-gram 1.97%, guard `clean (zlib 0.4563)`, 5.56 tok/s |
+| Embedding sanity | `scripts/modes-check.sh` | paraphrase 0.8876 > unrelated 0.7942 (margin 0.05); norm 1.000000 |
+| New pins verified | `scripts/fetch-models.sh --only qwen3-0.6b-{tokenizer,q4_k_m}` | `ok` (SHA-256 verified, no download) |
 | Oracle at the pinned commit | `git -C /var/tmp/opencode/llama.cpp rev-parse HEAD` | `5c28615b8266246ce5859320fad5ca622682e4aa` |
-| Parity work committed | `git log -1` | `118c74a` |
-| Guard restarted for this session | `pgrep -af repetition_guard` | watcher PID 2261808 on `ses_daa5ffd25ffe…` |
+| Guard restarted | `pgrep -af repetition_guard` | watcher 2522302 on this session |
 
-Artifacts: `/var/tmp/opencode/parity/qwen3-0.6b-q8_0/` (strings, token dumps,
-`oracle.bin`, `rust.bin`, `report.txt`); committed report at
-`docs/parity/qwen3-0.6b-q8_0.md`.
+Artifacts: `/var/tmp/opencode/parity/qwen3-0.6b-q8_0/` (report, ids, logit dumps)
+and `/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/` (generation transcript, embed
+scores). Committed gate report: `docs/parity/p1-gate.md`.
 
 ## Risks and blockers
 
-- No blockers. `inf-engine` is green and the P1 parity gate passes.
-- Early-position cosine dips to 0.9387 because llama.cpp re-quantizes
-  activations to Q8_0; the final-position gate passes, and P2 aligns the
-  activation path.
-- The differential corpus intentionally avoids NFC-composable base+mark pairs.
-- The 32k output cap is active this session; the watcher detects runaway output
-  after ~4 KiB and depends on the local opencode API for the interrupt.
+- No blockers; P1 is signed off.
+- Embedding sanity used the Qwen3-0.6B chat baseline; Qwen3-Embedding-0.6B is
+  pinned but not fetched, and the reranker has no pinned GGUF yet (Phase 6).
+- Q4_K/Q6_K kernels are scalar (5.56 tok/s). P2's SIMD/GEMM work owns the
+  ≥ 30 tok/s CPU target.
+- Early-position cosine dips to 0.9387 (llama.cpp Q8_0 activation quantization);
+  the final-position gate passes, P2 aligns the activation path.
+- Generation stopped at the token cap mid-sentence (expected for a 200-token
+  gate; the transcript is coherent).
 
 ## Uncommitted files
 
@@ -65,28 +72,27 @@ Artifacts: `/var/tmp/opencode/parity/qwen3-0.6b-q8_0/` (strings, token dumps,
 
 ## Next actions
 
-1. Finish P1: embedding mode (last-token pooling, L2, instruction prefix) and
-   reranker yes/no scoring on the Qwen3 runtime.
-2. Add `inf run` / `inf embed` to the CLI; run a coherent 200-token generation
-   check on `models/Qwen3-0.6B-Q4_K_M.gguf`.
-3. Add a chat-template parity case (render ChatML, encode, compare logits) and
-   sign off the P1 gate.
-4. Validate the dtype layer against the real Q8_0 file and extract the
-   committed Q4_K fixture; record attribution in `THIRD-PARTY.md`.
-5. Pin the Qwen3-0.6B tokenizer and dense parity models in
-   `models/manifest.json`.
-6. Optional maintenance: prune the opencode event table + VACUUM after a backup.
+1. P2: packed tensor registry (no dequantize-to-f32 per row), per-tensor dtype
+   handles, Q8_0 activation quantization.
+2. P2: fused `vec_dot` microkernels (AVX2+FMA first, AVX-512 dispatch, NEON
+   compile path), row/batch thread pool, blocked prefill GEMM; criterion benches
+   with a committed baseline.
+3. P2 gate: decode ≥ 3× the dequant-f32 baseline; Q4_K cosine ≥ 0.9995 vs f32;
+   llama.cpp Q4_K top-1 ≥ 4/5; update `docs/BENCHMARKS.md`.
+4. Fetch Qwen3-Embedding-0.6B and re-run the embedding sanity on real weights;
+   pin the reranker source before Phase 6.
+5. Optional maintenance: back up and prune the opencode DB, then VACUUM.
 
 ## Signposts for the next session
 
-- Plan: `docs/plans/0001-roadmap.md` → **P1 — Engine foundations + Qwen3 dense**
-- Spec: `docs/specs/0001-product-spec.md` §3.1, §4
-- Architecture: `docs/ARCHITECTURE.md` → engine pipeline, `qwen3` section
-- Last commit: use `git log -1` (EOL commit follows `118c74a`)
+- Plan: `docs/plans/0001-roadmap.md` → **P2 — Fused quantized kernels**
+- Spec: `docs/specs/0001-product-spec.md` §4; architecture engine pipeline
+- Gate report: `docs/parity/p1-gate.md`; parity: `scripts/parity.sh`;
+  modes: `scripts/modes-check.sh`; fixtures: `scripts/fixtures.sh`
+- Last commits: `3664870`, `461f66e`, `27dc71d`, `0c9b863`, `09e93f7`, plus the
+  EOL docs commit
 - Read first: `state/session-state.json`, this file, `docs/activeContext.md`,
   `docs/AGENT-SAFEGUARDS.md`
 - Oracle checkout: `/var/tmp/opencode/llama.cpp` at `5c28615` (CPU-only)
-- Assets: model weights and tokenizer JSON are symlinked under `models/`
-- Working tree: clean; `cargo test -p inf-engine` is the fast gate,
-  `scripts/parity.sh` is the parity gate
+- Assets: `models/` symlinks (Q8_0, Q4_K_M, tokenizer); all pinned in the manifest
 - Guard: restart the watcher at session start; output cap 32768 is active
