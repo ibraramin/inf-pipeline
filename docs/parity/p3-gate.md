@@ -8,7 +8,7 @@ Assets (SHA-256 verified by `scripts/fetch-models.sh`):
 
 ## Parity vs llama.cpp `qwen35`
 
-| File | Gate run | Tokenizer differential | Final-position cosine (min) | Top-1 | Chat case (44 tok) |
+| File | Gate run | Tokenizer differential | Final-position cosine (min) | Top-1 | Chat case (23 tok) |
 |---|---|---|---|---|---|
 | BF16 | `COSINE_FLOOR=0.999` | 200/200 exact | **0.999994** | 5/5 | 23 tok: final 0.999990, min-pos 0.999958 |
 | Q4_K_M | `COSINE_FLOOR=0.99` | 200/200 exact | **0.998932** | 5/5 | 23 tok: final 0.998750, min-pos 0.994078 |
