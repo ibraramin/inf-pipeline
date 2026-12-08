@@ -1,52 +1,49 @@
 # Active context
 
-Updated: 2026-12-08 (Session 1 closed, partial)
+Updated: 2026-12-08 (Session 3 closed)
 
 ## Current task
 
-**P1 — engine foundations + Qwen3 dense, in progress.** The numerical substrate
-landed in Session 1: GGUF reader rewrite (dtype table 0–43), scalar quant
-oracles, kernels, sampler, KV cache. The model runtime, tokenizer adapter, chat
-template and parity harness are **not written yet**, so `inf-engine` does not
-compile (four modules declared, not implemented).
-
-Session 1 was cut short by a model-side generation failure, not a code problem.
-The work-burst is re-based into Session 2.
+**P1 — engine foundations + Qwen3 dense, in progress.** Session 3 diagnosed and
+contained the 2026-12-07/08 output failure, added the live guard and output cap,
+and restored the working tree into `Inf-Pipeline-Fixed`. No engine code changed:
+`inf-engine` is still red (E0583 for `arch`, `chat`, `parity`, `tokenizer`).
 
 ## Recent decisions
 
-- GGUF dtype ids mirror llama.cpp `5c28615` exactly, including the 2026 additions
-  (NVFP4=40, Q1_0=41, Q2_0=42, F8_E4M3=43); removed ids 4/5/31–33/36–38 are
-  hard parse errors.
-- Weights stay packed; the P1 matvec calls `quant::dot_row` per row instead of
-  dequantizing the 639 MB file to ≈2.4 GB of f32.
-- Oracle KV cache will be pinned to f32 in the parity tool so the comparison
-  isolates model math.
-- Qwen3-0.6B tokenizer.json downloaded; SHA-256
-  `aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4`, not yet
-  pinned in `models/manifest.json`.
+- Root cause: the model's CoT quoted the Qwen3 reasoning sentinels; the serving
+  layer matched the sentinel as its reasoning delimiter and exposed the rest of
+  the CoT as the answer, which then collapsed into a repetition loop.
+- Live guard: `scripts/agent/repetition_guard.py`; default interrupt
+  `opencode api POST /api/session/<id>/interrupt`; 2 strikes; calibrated on the
+  real 566 KB / 110 KB artifacts.
+- Output cap: `opencode-go/deepseek-v4.1-flash` → `limit.output = 32768` in
+  `~/.config/opencode/opencode.json` (backup kept; next start).
+- Sentinel convention: no raw Qwen think sentinels in prose/docs/source; use
+  `concat!` fragments or escaped notation (`docs/AGENT-SAFEGUARDS.md`).
+- Restore: `../Inf-Pipeline` → `Inf-Pipeline-Fixed` with history, docs/state,
+  engine WIP; weights symlinked.
 
 ## In progress
 
-- Uncommitted engine WIP: `gguf.rs`, `quant.rs`, `ops.rs`, `sampling.rs`,
-  `kv_cache.rs`, plus `Cargo.toml`/`lib.rs`/`Cargo.lock`.
-- `cargo check -p inf-engine` fails on `arch`, `chat`, `parity`, `tokenizer`
-  (E0583). `kv_cache::reserve` borrow error already fixed.
+- Engine WIP uncommitted: `gguf.rs`, `quant.rs`, `ops.rs`, `sampling.rs`,
+  `kv_cache.rs`, plus modified `Cargo.toml` / `lib.rs` / `Cargo.lock`.
+- `cargo check -p inf-engine` fails on the four missing modules.
+- Guard stopped at EOL; the next session must restart it.
 
 ## Next
 
 1. Write `tokenizer.rs` (tokenizers 0.23), `chat.rs` (Qwen3 ChatML +
-   `enable_thinking`), `parity.rs`, `arch/qwen3.rs`; make
-   `cargo test -p inf-engine` green.
-2. Pin the tokenizer asset in the manifest; add the real-file GGUF test and the
-   committed Q4_K fixture (`models/Qwen3-0.6B-Q4_K_M.gguf` is the source,
-   SHA-256 `ac2d9771…`).
-3. Build `tools/oracle/logits.cpp` + `scripts/parity.sh`; run the P1 gate
-   (cosine ≥ 0.999, top-1 ≥ 4/5) and the 200-string tokenizer differential.
-4. Finish P1: embedding/reranker modes, `inf embed`, coherent 200-token
-   generation, gate sign-off.
+   `enable_thinking`), `parity.rs`, `arch/mod.rs`, `arch/qwen3.rs`; make
+   `cargo test -p inf-engine` green; commit.
+2. Add `tools/oracle/logits.cpp` + `scripts/parity.sh`; run Qwen3-0.6B Q8_0
+   parity (cosine ≥ 0.999, top-1 ≥ 4/5) and the 200-string tokenizer
+   differential.
+3. Finish P1: embedding/reranker modes, `inf run` / `inf embed`, coherent
+   200-token generation, gate sign-off.
 
 ## Blockers
 
-- Engine build red until the four missing modules land. Everything else is
-  staged: model, tokenizer, Q4_K_M fixture source, llama.cpp oracle build.
+- `inf-engine` build red until the four missing modules land.
+- Guard only watches; output cap applies on next start.
+- The 16 GB opencode DB is unpruned (optional maintenance).

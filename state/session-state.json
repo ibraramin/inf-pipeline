@@ -5,8 +5,8 @@
   "north_star_ref": "docs/NORTH-STAR.md",
   "current_phase": "P1 — engine foundations + Qwen3 dense",
   "phase_status": "in_progress",
-  "sessions_completed": 2,
-  "sessions_since_alignment_audit": 2,
+  "sessions_completed": 3,
+  "sessions_since_alignment_audit": 3,
   "last_alignment_audit": "2026-12-08",
   "decisions": [
     "2026-12-08: New monorepo Inf-Pipeline; engine crate derives from tiny-infer (MIT, attribution in THIRD-PARTY.md) — ADR 0001.",
@@ -21,7 +21,13 @@
     "2026-12-08: Founder approved docs/NORTH-STAR.md (goal, non-goals, success metrics, constraints).",
     "2026-12-08: Repository published at https://github.com/ibraramin/inf-pipeline (public, main).",
     "2026-12-08: GGUF dtype table mirrored to llama.cpp 5c28615 exactly (ids 0–43; this commit adds Q1_0=41, Q2_0=42, F8_E4M3=43, NVFP4=40; removed ids 4/5/31–33/36–38 are rejected at parse time).",
-    "2026-12-08: Session 1 partial — GGUF reader, quant oracles, kernels, sampler and KV cache written (uncommitted WIP); tokenizer/chat/qwen3/parity modules not yet written, so inf-engine does not compile."
+    "2026-12-08: Session 1 partial — GGUF reader, quant oracles, kernels, sampler and KV cache written (uncommitted WIP); tokenizer/chat/qwen3/parity modules not yet written, so inf-engine does not compile.",
+    "2026-12-08: Root cause of the 2026-12-07/08 runaway output: the model's CoT quoted the Qwen3 reasoning sentinels; the serving layer matched the sentinel as its reasoning delimiter, exposed the rest of the CoT as the visible answer, and the answer degenerated into a repetition loop (566,607-byte part, zlib 0.010, 'Emit.' x7,309).",
+    "2026-12-08: Live output guard added at scripts/agent/repetition_guard.py; interrupt route is POST /api/session/<id>/interrupt (the SDK calls it abort); verified on the real artifacts, a fake session and a closed session.",
+    "2026-12-08: opencode-go/deepseek-v4.1-flash output capped at 32,768 tokens in ~/.config/opencode/opencode.json (backup kept; applies on next start, no mid-session reload).",
+    "2026-12-08: Sentinel convention: never write the raw Qwen think-open/think-close sentinels in prose/docs/source; use concat! fragments in Rust or escaped notation in docs (docs/AGENT-SAFEGUARDS.md).",
+    "2026-12-08: Repo restored into Inf-Pipeline-Fixed from ../Inf-Pipeline (git history + docs/state + engine WIP; 1.3 GB weights symlinked), rather than re-deriving from the docs.",
+    "2026-12-08: 16 GB opencode DB (event table ~9.3 GB) left unpruned; optional maintenance task, not part of P1."
   ],
   "open_risks": [
     "Gated DeltaNet correctness (fp32 gates/state, conv tap order, chunk vs recurrent equivalence) — mitigated by llama.cpp parity and an equivalence test; fallback to recurrent-only prefill if needed.",
@@ -32,7 +38,10 @@
     "Installer size / antivirus friction — dual artifacts, signed executables, staged weights.",
     "Schedule: ≈18 sessions (S0–S17) estimated; cut-lines recorded in the roadmap. Session 1 was partially lost to a model-side generation failure; the P1 work-burst is re-based into S2.",
     "Two optional manifest assets remain unpinned by design: Qwen3.5-2B (pin in Phase 3) and reranker/MTP sources (Phase 3/6).",
-    "North star approved 2026-12-08; any change now requires the founder."
+    "North star approved 2026-12-08; any change now requires the founder.",
+    "The repetition guard detects after ~4 KiB of runaway output; the 32k output cap is the independent hard bound and applies on the next start.",
+    "The guard's default interrupt depends on the local opencode API; if the server is down the watcher alerts but cannot stop generation.",
+    "The 16 GB opencode DB (event-log amplification) can slow session load; prune + VACUUM is an optional maintenance task."
   ],
   "blocked_by": [
     "inf-engine does not compile: arch, chat, parity and tokenizer modules are declared in lib.rs but not yet implemented (session 1 WIP)."
@@ -43,7 +52,10 @@
     "Pin models/Qwen3-0.6B-tokenizer.json (sha256 aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4) in models/manifest.json.",
     "Build tools/oracle (llama.cpp-linked logits dumper) + scripts/parity.sh; run the P1 gate (cosine ≥ 0.999, top-1 ≥ 4/5) and the 200-string tokenizer differential.",
     "Extend the parity harness with backend/quant provenance before the P1 gate.",
-    "Pin the remaining asset hashes (Qwen3.5-2B, reranker, MTP) before any download is offered in the app."
+    "Pin the remaining asset hashes (Qwen3.5-2B, reranker, MTP) before any download is offered in the app.",
+    "S3->S4: start a fresh session in Inf-Pipeline-Fixed; restart the guard for the new session; write tokenizer.rs, chat.rs, parity.rs, arch/mod.rs, arch/qwen3.rs; cargo test -p inf-engine; commit.",
+    "S3->S4: build tools/oracle/logits.cpp + scripts/parity.sh; run the Qwen3-0.6B Q8_0 parity gate (cosine >= 0.999, top-1 >= 4/5) and the 200-string tokenizer differential.",
+    "S3->S4: optional maintenance — back up and prune the opencode DB, then VACUUM."
   ],
   "artifacts": [
     "docs/NORTH-STAR.md (founder-approved)",
@@ -64,7 +76,11 @@
     "crates/engine/src/{gguf,quant,ops,sampling,kv_cache}.rs (uncommitted WIP)",
     ".github/workflows/ci.yml",
     "state/handoff/TEMPLATE.md",
-    "state/handoff/latest.md"
+    "state/handoff/latest.md",
+    "scripts/agent/repetition_guard.py (detector + watcher; verified on the real 566 KB/110 KB artifacts and a fake session)",
+    "docs/AGENT-SAFEGUARDS.md (failure mode, thresholds, usage, sentinel convention)",
+    "~/.config/opencode/backups/opencode.pre-safeguard-20261208T181908.json (config backup; output cap 32768)",
+    "Inf-Pipeline-Fixed restored from ../Inf-Pipeline (history + docs/state + engine WIP; weights symlinked)"
   ],
   "last_updated": "2026-12-08"
 }

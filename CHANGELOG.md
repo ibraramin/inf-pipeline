@@ -6,6 +6,34 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 3, diagnosis + safeguards)
+
+- Live runaway-output guard (`scripts/agent/repetition_guard.py`): zlib +
+  line/chunk repetition detector, 2-strike watcher, interrupts through
+  `POST /api/session/<id>/interrupt`; calibrated on the real 566 KB / 110 KB
+  artifacts and verified on a fake session.
+- `docs/AGENT-SAFEGUARDS.md`: the 2026-12-07/08 root cause, thresholds, usage,
+  and the sentinel convention.
+- Output cap of 32,768 tokens on `opencode-go/deepseek-v4.1-flash`
+  (backup `opencode.pre-safeguard-20261208T181908.json`); applies on next start.
+- Restored the working tree into `Inf-Pipeline-Fixed` (git history, docs/state,
+  engine WIP; model weights and tokenizer JSON symlinked).
+
+### Verified (Session 3)
+
+- Guard: 566 KB artifact `RUNAWAY` (zlib 0.010, line-repeat 1489); 110 KB
+  artifact `RUNAWAY` (0.070 / 950); `gguf.rs` clean (0.267); `README.md` clean
+  (0.506); fake session aborted; `POST /api/session/<closed>/interrupt` →
+  `{"interrupted":false}`.
+- No raw Qwen think sentinels in the repository (0 hits).
+- Config JSON validates; `limit.output = 32768`.
+
+### Known (Session 3)
+
+- `inf-engine` still does not compile: `arch`, `chat`, `parity`, `tokenizer`
+  remain unimplemented (E0583). The Session 1 WIP stays uncommitted.
+- The 16 GB opencode DB is unpruned (event table ~9.3 GB); optional maintenance.
+
 ### Added (Session 1, WIP)
 
 - GGUF v3 reader rewrite (`crates/engine/src/gguf.rs`): dtype ids 0–43 mirrored
