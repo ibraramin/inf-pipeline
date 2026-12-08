@@ -29,7 +29,10 @@ pub mod quant;
 pub mod sampling;
 pub mod tokenizer;
 
-pub use arch::qwen3::{Qwen3Config, Qwen3Engine};
+pub use arch::qwen3::{
+    embed_query_text, l2_normalize, rerank_prompt, truncate_embedding, yes_no_score, Qwen3Config,
+    Qwen3Engine, RerankIds, RERANK_DEFAULT_INSTRUCTION,
+};
 pub use gguf::{DType, Gguf, GgufError, GgufMeta, MetaValue, TensorInfo, TensorView};
 pub use tokenizer::TokenizerAdapter;
 

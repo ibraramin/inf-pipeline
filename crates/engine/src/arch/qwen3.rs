@@ -12,10 +12,12 @@
 use std::fmt;
 use std::path::Path;
 
+use crate::chat::{ChatMessage, ChatTemplate};
 use crate::gguf::{Gguf, GgufError, GgufMeta, TensorInfo};
 use crate::kv_cache::KvCache;
 use crate::ops::{self, RopeTable};
 use crate::quant;
+use crate::tokenizer::{TokenizerAdapter, TokenizerError};
 
 /// ggml architecture name this runtime implements.
 pub const ARCHITECTURE: &str = "qwen3";
@@ -55,6 +57,10 @@ pub enum Qwen3Error {
         /// Supported positions.
         limit: usize,
     },
+    /// The tokenizer failed.
+    Tokenizer(TokenizerError),
+    /// The tokenizer lacks a token a mode requires.
+    MissingToken(String),
 }
 
 impl fmt::Display for Qwen3Error {
@@ -84,6 +90,13 @@ impl fmt::Display for Qwen3Error {
             Self::ContextOverflow { position, limit } => {
                 write!(f, "position {position} exceeds the RoPE table ({limit})")
             }
+            Self::Tokenizer(e) => write!(f, "tokenizer: {e}"),
+            Self::MissingToken(token) => {
+                write!(
+                    f,
+                    "tokenizer is missing the token {token:?} required by this mode"
+                )
+            }
         }
     }
 }
@@ -93,6 +106,12 @@ impl std::error::Error for Qwen3Error {}
 impl From<GgufError> for Qwen3Error {
     fn from(e: GgufError) -> Self {
         Self::Gguf(e)
+    }
+}
+
+impl From<TokenizerError> for Qwen3Error {
+    fn from(e: TokenizerError) -> Self {
+        Self::Tokenizer(e)
     }
 }
 
@@ -527,6 +546,148 @@ impl Qwen3Engine {
         }
         Ok(l2_normalize(&hidden))
     }
+
+    /// Embedding for raw text (no instruction prefix), L2-normalized.
+    pub fn embed_text(
+        &self,
+        tokenizer: &TokenizerAdapter,
+        text: &str,
+    ) -> Result<Vec<f32>, Qwen3Error> {
+        let tokens = tokenizer.encode(text, false)?;
+        self.embed(&tokens)
+    }
+
+    /// Query embedding using the official `Instruct: ...\nQuery:` format.
+    pub fn embed_query(
+        &self,
+        tokenizer: &TokenizerAdapter,
+        instruction: &str,
+        query: &str,
+    ) -> Result<Vec<f32>, Qwen3Error> {
+        let tokens = tokenizer.encode(&embed_query_text(instruction, query), false)?;
+        self.embed(&tokens)
+    }
+
+    /// Reranker relevance score `P(yes)` for `(query, document)`.
+    pub fn rerank(
+        &self,
+        tokenizer: &TokenizerAdapter,
+        instruction: &str,
+        query: &str,
+        document: &str,
+    ) -> Result<f32, Qwen3Error> {
+        let ids = RerankIds::from_tokenizer(tokenizer)?;
+        self.rerank_with_ids(tokenizer, &ids, instruction, query, document)
+    }
+
+    /// Reranker score with pre-resolved `yes`/`no` ids (batch scoring).
+    pub fn rerank_with_ids(
+        &self,
+        tokenizer: &TokenizerAdapter,
+        ids: &RerankIds,
+        instruction: &str,
+        query: &str,
+        document: &str,
+    ) -> Result<f32, Qwen3Error> {
+        let prompt = rerank_prompt(instruction, query, document);
+        let tokens = tokenizer.encode(&prompt, false)?;
+        let logits = self.prefill(&tokens)?;
+        let no_logit = *logits
+            .get(ids.no as usize)
+            .ok_or(Qwen3Error::InvalidToken(ids.no))?;
+        let yes_logit = *logits
+            .get(ids.yes as usize)
+            .ok_or(Qwen3Error::InvalidToken(ids.yes))?;
+        yes_no_score(no_logit, yes_logit)
+    }
+}
+
+/// Default task description for the Qwen3 reranker (model-card default).
+pub const RERANK_DEFAULT_INSTRUCTION: &str =
+    "Given a web search query, retrieve relevant passages that answer the query";
+
+/// System turn of the Qwen3-Reranker chat template (verbatim model card).
+pub const RERANK_SYSTEM_PROMPT: &str = concat!(
+    "Judge whether the Document meets the requirements based on the Query and ",
+    "the Instruct provided. Note that the answer can only be \"yes\" or \"no\"."
+);
+
+/// Query text for embedding mode: the official instruction format.
+///
+/// Documents are embedded without a prefix; only queries carry it
+/// (`docs/RESEARCH.md` §8).
+pub fn embed_query_text(instruction: &str, query: &str) -> String {
+    format!("Instruct: {instruction}\nQuery:{query}")
+}
+
+/// Render the Qwen3-Reranker prompt (system + user + assistant header).
+///
+/// The reranker suffix is the bare assistant header — no empty reasoning block
+/// — which is why this renders with `thinking(true)` and an explicit system
+/// turn instead of the chat default.
+pub fn rerank_prompt(instruction: &str, query: &str, document: &str) -> String {
+    let user = format!("<Instruct>: {instruction}\n<Query>: {query}\n<Document>: {document}");
+    ChatTemplate::new()
+        .thinking(true)
+        .with_system(None::<String>)
+        .render(
+            &[
+                ChatMessage::system(RERANK_SYSTEM_PROMPT),
+                ChatMessage::user(user),
+            ],
+            true,
+        )
+}
+
+/// Truncate an embedding to `dims` (Matryoshka) and re-normalize.
+///
+/// `dims == 0` or `dims >= embedding.len()` returns the full L2-normalized
+/// vector. The re-normalization is required: a truncated unit vector is no
+/// longer unit length (`docs/RESEARCH.md` §8).
+pub fn truncate_embedding(embedding: &[f32], dims: usize) -> Vec<f32> {
+    if dims == 0 || dims >= embedding.len() {
+        l2_normalize(embedding)
+    } else {
+        l2_normalize(&embedding[..dims])
+    }
+}
+
+/// Reranker score `P(yes)` from the two final-position logits.
+///
+/// This is the official formula: softmax over `[no, yes]`, taking the `yes`
+/// component, which reduces to the logistic function of their difference.
+pub fn yes_no_score(no_logit: f32, yes_logit: f32) -> Result<f32, Qwen3Error> {
+    let diff = yes_logit - no_logit;
+    if diff.is_nan() {
+        return Err(Qwen3Error::Kernel(
+            "reranker logits are not a number".to_string(),
+        ));
+    }
+    Ok(1.0 / (1.0 + (-diff).exp()))
+}
+
+/// The `yes` / `no` token ids the reranker scores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RerankIds {
+    /// Token id of `yes`.
+    pub yes: u32,
+    /// Token id of `no`.
+    pub no: u32,
+}
+
+impl RerankIds {
+    /// Resolve the ids from a Qwen tokenizer.
+    pub fn from_tokenizer(tokenizer: &TokenizerAdapter) -> Result<Self, Qwen3Error> {
+        let require = |token: &str| -> Result<u32, Qwen3Error> {
+            tokenizer
+                .token_to_id(token)
+                .ok_or_else(|| Qwen3Error::MissingToken(token.to_string()))
+        };
+        Ok(Self {
+            yes: require("yes")?,
+            no: require("no")?,
+        })
+    }
 }
 
 /// L2-normalize a vector; a zero vector is returned unchanged.
@@ -743,6 +904,67 @@ mod tests {
         let norm = normalized.iter().map(|x| x * x).sum::<f32>().sqrt();
         assert!((norm - 1.0).abs() < 1e-6);
         assert_eq!(l2_normalize(&[0.0, 0.0]), vec![0.0, 0.0]);
+    }
+
+    #[test]
+    fn embedding_query_text_uses_the_official_format() {
+        assert_eq!(
+            embed_query_text("retrieve relevant passages", "what is rust?"),
+            "Instruct: retrieve relevant passages\nQuery:what is rust?"
+        );
+    }
+
+    #[test]
+    fn truncate_embedding_renormalizes_slices() {
+        let embedding = l2_normalize(&[3.0, 4.0, 0.0]);
+        let sliced = truncate_embedding(&embedding, 2);
+        assert_eq!(sliced.len(), 2);
+        let norm = sliced.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-6);
+        assert!((sliced[0] - 0.6).abs() < 1e-6);
+        // Zero / oversized dimensions keep the full vector.
+        assert_eq!(truncate_embedding(&embedding, 0), embedding);
+        assert_eq!(truncate_embedding(&embedding, 99), embedding);
+    }
+
+    #[test]
+    fn yes_no_score_is_a_stable_logistic() {
+        assert!((yes_no_score(1.0, 1.0).unwrap() - 0.5).abs() < 1e-6);
+        assert!(yes_no_score(0.0, 10.0).unwrap() > 0.999);
+        assert!(yes_no_score(10.0, 0.0).unwrap() < 1e-3);
+        // Extreme differences saturate instead of producing NaN/inf.
+        assert_eq!(yes_no_score(-1e30, 1e30).unwrap(), 1.0);
+        assert_eq!(yes_no_score(1e30, -1e30).unwrap(), 0.0);
+        assert!(yes_no_score(f32::NAN, 0.0).is_err());
+    }
+
+    #[test]
+    fn rerank_prompt_matches_the_model_card() {
+        use crate::chat::{IM_END, IM_START};
+        let prompt = rerank_prompt(RERANK_DEFAULT_INSTRUCTION, "q", "d");
+        let expected = format!(
+            "{IM_START}system\n{RERANK_SYSTEM_PROMPT}{IM_END}\n\
+             {IM_START}user\n<Instruct>: {RERANK_DEFAULT_INSTRUCTION}\n\
+             <Query>: q\n<Document>: d{IM_END}\n\
+             {IM_START}assistant\n"
+        );
+        assert_eq!(prompt, expected);
+        // The reranker suffix carries no empty reasoning block.
+        assert!(!prompt.contains(crate::chat::THINK_OPEN));
+        assert!(!prompt.contains(crate::chat::THINK_CLOSE));
+    }
+
+    #[test]
+    fn rerank_ids_fail_cleanly_without_yes_no_tokens() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/tiny-tokenizer.json"
+        );
+        let tokenizer = TokenizerAdapter::from_file(path).expect("tiny tokenizer loads");
+        match RerankIds::from_tokenizer(&tokenizer) {
+            Err(Qwen3Error::MissingToken(token)) => assert_eq!(token, "yes"),
+            other => panic!("expected MissingToken, got {other:?}"),
+        }
     }
 
     #[test]
