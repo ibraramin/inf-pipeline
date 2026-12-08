@@ -49,6 +49,7 @@ the dense assets and sign off the phase gate.
 | New pins verified | `scripts/fetch-models.sh --only qwen3-0.6b-tokenizer` and `--only qwen3-0.6b-q4_k_m` (run separately; a repeated `--only` is now rejected) | `ok` ×2 (SHA-256 verified, no download) |
 | Oracle at the pinned commit | `git -C /var/tmp/opencode/llama.cpp rev-parse HEAD` | `5c28615b8266246ce5859320fad5ca622682e4aa` |
 | Guard restarted | `pgrep -af repetition_guard` | watcher 2522302 on this session |
+| Parallel review panel | 2 reviewers + 2 requirements lanes + fresh confirmation; fixes `a0abd8d`..`9c7d5a0` | R1 APPROVE, R2 APPROVE, Q1 APPROVED, Q2 APPROVED, R3-retry APPROVE; no unresolved blocking findings |
 
 Artifacts: `/var/tmp/opencode/parity/qwen3-0.6b-q8_0/` (report, ids, logit dumps),
 `/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/` (generation transcript, embedding
@@ -70,7 +71,7 @@ scores, persisted `modes-report.txt`) and `/var/tmp/opencode/test-report.txt`
 
 ## Uncommitted files
 
-- None; the tree is clean at `ceff0bc` plus this evidence-correction commit.
+- None; the tree is clean at `9c7d5a0`.
 
 ## Next actions
 

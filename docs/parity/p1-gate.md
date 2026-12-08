@@ -73,6 +73,18 @@ L2 norm are in `modes-report.txt` next to it.
   P4's wgpu path own the throughput targets. Throughput is not a P1 gate, so the
   number is recorded from the persisted run, not treated as a threshold.
 
+## Review panel
+
+Parallel panel at `9c7d5a0`: two reviewers (R1 correctness, R2 contracts/security)
+and two requirements lanes (Q1 verbatim scope, Q2 evidence), plus a fresh
+confirmation lane (R3). Round 1: R1 **APPROVE**, Q1 **APPROVED**; R2 and Q2
+blocked on real findings — repeated `--only` silently ignored, a stale
+throughput number, an inert `<4 KiB` repetition-guard claim, unpersisted mode
+verdicts, and a warning-only oracle pin. After fixes `a0abd8d`..`9c7d5a0`:
+R2 **APPROVE**, Q2 **APPROVED**, R3 retry **APPROVE**. The first R3 run
+degenerated into a repetition loop and was discarded; the retried lane is the
+one counted. No unresolved blocking findings.
+
 ## Reproduce
 
 ```bash
