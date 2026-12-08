@@ -75,11 +75,25 @@ def argmax(values):
 
 
 def main():
-    if len(sys.argv) != 3:
-        print("usage: compare_logits.py ORACLE_BIN ENGINE_BIN", file=sys.stderr)
+    argv = sys.argv[1:]
+    min_cases = MIN_CASES
+    top1_min = TOP1_MIN
+    if "--min-cases" in argv:
+        index = argv.index("--min-cases")
+        min_cases = int(argv[index + 1])
+        del argv[index : index + 2]
+    if "--top1-min" in argv:
+        index = argv.index("--top1-min")
+        top1_min = int(argv[index + 1])
+        del argv[index : index + 2]
+    if len(argv) != 2:
+        print(
+            "usage: compare_logits.py [--min-cases N] [--top1-min N] ORACLE_BIN ENGINE_BIN",
+            file=sys.stderr,
+        )
         return 2
-    oracle = read_dump(sys.argv[1])
-    engine = read_dump(sys.argv[2])
+    oracle = read_dump(argv[0])
+    engine = read_dump(argv[1])
     if len(oracle) != len(engine):
         print(f"FAIL: case count oracle {len(oracle)} vs engine {len(engine)}")
         return 1
@@ -116,12 +130,12 @@ def main():
 
     passed = (
         failures == 0
-        and matches >= TOP1_MIN
-        and len(oracle) >= MIN_CASES
+        and matches >= top1_min
+        and len(oracle) >= min_cases
     )
     print(
         f"min cosine {min_cosine:.6f} (>= {COSINE_FLOOR}), "
-        f"top-1 {matches}/{len(oracle)} (>= {TOP1_MIN}) -> "
+        f"top-1 {matches}/{len(oracle)} (>= {top1_min}) -> "
         f"{'PASS' if passed else 'FAIL'}"
     )
     return 0 if passed else 1

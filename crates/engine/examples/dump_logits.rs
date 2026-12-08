@@ -1,4 +1,5 @@
-//! Dev binary: dump logits or token ids for the llama.cpp parity gate.
+//! Dev binary: dump logits, token ids or a rendered ChatML prompt for the
+//! llama.cpp parity gate.
 //!
 //! Logits mode writes the binary format read by
 //! `scripts/parity/compare_logits.py`:
@@ -9,12 +10,15 @@
 //! ```
 //!
 //! Tokenize mode writes one line of space-separated ids per input line, using
-//! the engine's `tokenizer.json` adapter.
+//! the engine's `tokenizer.json` adapter. Render mode renders the native Qwen3
+//! ChatML template, optionally writes the rendered text, and writes the encoded
+//! prompt ids (one line) so the oracle can score the identical ids.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process::ExitCode;
 
+use inf_engine::chat::ChatTemplate;
 use inf_engine::parity::argmax;
 use inf_engine::{Qwen3Engine, TokenizerAdapter};
 
@@ -27,6 +31,11 @@ struct Args {
     strings_file: Option<String>,
     out: Option<String>,
     tokenize: bool,
+    render_chat: bool,
+    prompt: Option<String>,
+    system: Option<String>,
+    thinking: bool,
+    text_out: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -42,7 +51,9 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let args = parse_args()?;
     let out = args.out.clone().ok_or("--out is required")?;
-    if args.tokenize {
+    if args.render_chat {
+        render_chat(&args, &out)
+    } else if args.tokenize {
         tokenize(&args, &out)
     } else {
         dump_logits(&args, &out)
@@ -64,7 +75,12 @@ fn parse_args() -> Result<Args, String> {
             "--ids-file" => args.ids_file = Some(value("--ids-file", &mut it)?),
             "--strings-file" => args.strings_file = Some(value("--strings-file", &mut it)?),
             "--out" => args.out = Some(value("--out", &mut it)?),
+            "--prompt" => args.prompt = Some(value("--prompt", &mut it)?),
+            "--system" => args.system = Some(value("--system", &mut it)?),
+            "--text-out" => args.text_out = Some(value("--text-out", &mut it)?),
             "--tokenize" => args.tokenize = true,
+            "--render-chat" => args.render_chat = true,
+            "--thinking" => args.thinking = true,
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -115,6 +131,40 @@ fn tokenize(args: &Args, out: &str) -> Result<(), String> {
     }
     writer.flush().map_err(|e| e.to_string())?;
     eprintln!("rust: tokenized {} strings -> {out}", lines.len());
+    Ok(())
+}
+
+/// Render the native Qwen3 ChatML template and encode it.
+///
+/// The rendered text is written verbatim (when `--text-out` is set) so the
+/// oracle can tokenize exactly the same bytes, and the engine ids are written
+/// for the logits comparison.
+fn render_chat(args: &Args, out: &str) -> Result<(), String> {
+    let tokenizer_path = args
+        .tokenizer
+        .as_deref()
+        .ok_or("--render-chat needs --tokenizer")?;
+    let prompt = args
+        .prompt
+        .as_deref()
+        .ok_or("--render-chat needs --prompt")?;
+    let tokenizer = TokenizerAdapter::from_file(tokenizer_path).map_err(|e| e.to_string())?;
+
+    let mut template = ChatTemplate::new().thinking(args.thinking);
+    if let Some(system) = &args.system {
+        template = template.with_system(Some(system.clone()));
+    }
+    let rendered = template.render_prompt(prompt);
+    if let Some(path) = &args.text_out {
+        std::fs::write(path, &rendered).map_err(|e| format!("cannot write {path}: {e}"))?;
+    }
+    let ids = tokenizer
+        .encode_prompt(&rendered)
+        .map_err(|e| e.to_string())?;
+    let joined: Vec<String> = ids.iter().map(u32::to_string).collect();
+    std::fs::write(out, format!("{}\n", joined.join(" ")))
+        .map_err(|e| format!("cannot write {out}: {e}"))?;
+    eprintln!("rust: rendered chat prompt, {} tokens -> {out}", ids.len());
     Ok(())
 }
 

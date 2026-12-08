@@ -89,4 +89,33 @@ target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/prompt-ids
 python3 scripts/parity/compare_logits.py "$OUT/oracle.bin" "$OUT/rust.bin" \
   | tee -a "$OUT/report.txt"
 
+# 3. Chat-template parity: the engine renders ChatML and encodes it; llama.cpp
+#    tokenizes the same rendered bytes (special tokens parsed) and both runtimes
+#    are scored on the engine's ids. This couples the template, the tokenizer
+#    and the model math in one case.
+CHAT_PROMPT="Explain in one sentence why the sky is blue."
+target/release/examples/dump_logits --tokenizer "$TOKENIZER" --render-chat \
+  --prompt "$CHAT_PROMPT" --text-out "$OUT/chat-rendered.txt" \
+  --out "$OUT/chat-ids-rust.txt"
+"$ORACLE_BIN" --model "$MODEL" --strings-file "$OUT/chat-rendered.txt" --whole-file \
+  --tokenize --out "$OUT/chat-ids-oracle.txt"
+python3 scripts/parity/compare_tokens.py "$OUT/chat-ids-oracle.txt" "$OUT/chat-ids-rust.txt" \
+  --min-strings 1 > "$OUT/chat-template-report.txt"
+"$ORACLE_BIN" --model "$MODEL" --ids-file "$OUT/chat-ids-rust.txt" \
+  --out "$OUT/chat-oracle.bin" --threads "$THREADS" --n-ctx 256
+target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/chat-ids-rust.txt" \
+  --out "$OUT/chat-rust.bin"
+python3 scripts/parity/compare_logits.py "$OUT/chat-oracle.bin" "$OUT/chat-rust.bin" \
+  --min-cases 1 --top1-min 1 >> "$OUT/chat-template-report.txt"
+
+{
+  echo
+  echo "## Chat-template case (render ChatML, encode, score)"
+  echo
+  echo '```'
+  cat "$OUT/chat-template-report.txt"
+  echo '```'
+} >> "$OUT/report.txt"
+cat "$OUT/chat-template-report.txt"
+
 echo "parity: PASS - artifacts under $OUT"

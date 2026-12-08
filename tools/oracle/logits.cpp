@@ -31,6 +31,7 @@ struct Args {
     std::string strings_file;
     std::string out;
     bool tokenize = false;
+    bool whole_file = false;
     int threads = 8;
     int n_ctx = 512;
     int n_batch = 64;
@@ -41,7 +42,7 @@ void usage() {
                  "usage:\n"
                  "  logits --model M --ids 1,2,3 --out F [--threads N] [--n-ctx N]\n"
                  "  logits --model M --ids-file F --out F [--threads N] [--n-ctx N]\n"
-                 "  logits --model M --strings-file F --tokenize --out F\n");
+                 "  logits --model M --strings-file F --tokenize --out F [--whole-file]\n");
 }
 
 bool parse(int argc, char ** argv, Args & args, std::string & error) {
@@ -76,6 +77,8 @@ bool parse(int argc, char ** argv, Args & args, std::string & error) {
             args.out = v;
         } else if (arg == "--tokenize") {
             args.tokenize = true;
+        } else if (arg == "--whole-file") {
+            args.whole_file = true;
         } else if (arg == "--threads") {
             const char * v = next("--threads");
             if (!v) return false;
@@ -149,8 +152,20 @@ void log_quiet(enum ggml_log_level level, const char * text, void *) {
 }
 
 int run_tokenize(const Args & args, const llama_vocab * vocab, std::string & error) {
-    const auto lines = read_lines(args.strings_file, error);
-    if (!error.empty()) return 1;
+    std::vector<std::string> lines;
+    if (args.whole_file) {
+        // One string: the whole file, bytes verbatim (used for rendered ChatML,
+        // which contains newlines that a line format would lose).
+        std::ifstream in(args.strings_file, std::ios::binary);
+        if (!in) {
+            error = "cannot read " + args.strings_file;
+            return 1;
+        }
+        lines.emplace_back(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    } else {
+        lines = read_lines(args.strings_file, error);
+        if (!error.empty()) return 1;
+    }
     if (lines.empty()) {
         error = "no input strings";
         return 1;
