@@ -69,7 +69,7 @@ set -e
   cat "$OUT/generation.stderr" >&2
   fail "inf run exited $GEN_STATUS"
 }
-grep -E "^inf run: " "$OUT/generation.stderr" | tail -1 || fail "missing generation stats"
+grep -E "^inf run: " "$OUT/generation.stderr" | tail -1 | tee -a "$REPORT" || fail "missing generation stats"
 
 python3 - "$OUT" "$MIN_TOKENS" <<'PY' | tee -a "$REPORT"
 import re

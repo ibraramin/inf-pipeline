@@ -44,22 +44,24 @@ the dense assets and sign off the phase gate.
 | Logits parity | `scripts/parity.sh` | min cosine 0.999161 (≥ 0.999), top-1 5/5 → PASS |
 | Chat-template case | `scripts/parity.sh` | 44 tokens, ids 1/1 exact, cosine 0.999749, top-1 785 → PASS |
 | Q4_K/Q6_K kernels | `cargo test -p inf-engine --test quant_fixtures` | 4 + 4 blocks bit-exact vs llama.cpp |
-| 200-token generation | `scripts/modes-check.sh` | 200 tokens, 163 words, diversity 0.56, top 5-gram 1.89%, 6.82 tok/s; guard not applicable at 973 B (diversity/5-gram carry the gate); verdicts persisted in `modes-report.txt` |
+| 200-token generation | `scripts/modes-check.sh` | 200 tokens, 163 words, diversity 0.56, top 5-gram 1.89%, 5.80 tok/s (in `generation.stderr`); guard not applicable at 973 B (diversity/5-gram carry the gate); verdicts persisted in `modes-report.txt` |
 | Embedding sanity | `scripts/modes-check.sh` | paraphrase 0.8876 > unrelated 0.7942 (margin 0.05); norm 1.000000 |
 | New pins verified | `scripts/fetch-models.sh --only qwen3-0.6b-tokenizer` and `--only qwen3-0.6b-q4_k_m` (run separately; a repeated `--only` is now rejected) | `ok` ×2 (SHA-256 verified, no download) |
 | Oracle at the pinned commit | `git -C /var/tmp/opencode/llama.cpp rev-parse HEAD` | `5c28615b8266246ce5859320fad5ca622682e4aa` |
 | Guard restarted | `pgrep -af repetition_guard` | watcher 2522302 on this session |
 
-Artifacts: `/var/tmp/opencode/parity/qwen3-0.6b-q8_0/` (report, ids, logit dumps)
-and `/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/` (generation transcript, embed
-scores). Committed gate report: `docs/parity/p1-gate.md`.
+Artifacts: `/var/tmp/opencode/parity/qwen3-0.6b-q8_0/` (report, ids, logit dumps),
+`/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/` (generation transcript, embedding
+scores, persisted `modes-report.txt`) and `/var/tmp/opencode/test-report.txt`
+(the `cargo test --workspace` log). Committed gate report:
+`docs/parity/p1-gate.md`.
 
 ## Risks and blockers
 
 - No blockers; P1 is signed off.
 - Embedding sanity used the Qwen3-0.6B chat baseline; Qwen3-Embedding-0.6B is
   pinned but not fetched, and the reranker has no pinned GGUF yet (Phase 6).
-- Q4_K/Q6_K kernels are scalar (6.82 tok/s). P2's SIMD/GEMM work owns the
+- Q4_K/Q6_K kernels are scalar (5.80 tok/s). P2's SIMD/GEMM work owns the
   ≥ 30 tok/s CPU target.
 - Early-position cosine dips to 0.9387 (llama.cpp Q8_0 activation quantization);
   the final-position gate passes, P2 aligns the activation path.
@@ -68,7 +70,7 @@ scores). Committed gate report: `docs/parity/p1-gate.md`.
 
 ## Uncommitted files
 
-- None after the EOL commit.
+- None; the tree is clean at `ceff0bc` plus this evidence-correction commit.
 
 ## Next actions
 

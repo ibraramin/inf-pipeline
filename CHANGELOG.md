@@ -31,7 +31,7 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 - `cargo test --workspace` → 74 passed, 0 failed; `cargo fmt --check` clean.
 - `scripts/parity.sh` → tokenizer 200/200, min cosine 0.999161, top-1 5/5,
   chat-template case 1/1 ids + cosine 0.999749 → PASS.
-- `scripts/modes-check.sh` → 200 tokens at 6.82 tok/s, diversity 0.56, top
+- `scripts/modes-check.sh` → 200 tokens at 5.80 tok/s, diversity 0.56, top
   5-gram 1.89%, persisted `modes-report.txt`; paraphrase 0.8876 vs unrelated
   0.7942; L2 norm 1.000000 → PASS.
 - Q4_K/Q6_K fixtures bit-exact vs llama.cpp `5c28615`; Q4_K_M forward pass

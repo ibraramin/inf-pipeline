@@ -14,7 +14,7 @@ dev baseline. Every claim below is a command in this repository.
 | 1 | Tokenizer differential, 200 strings | `scripts/parity.sh` | **200/200 exact** |
 | 2 | Logits parity, 5 prompts, Qwen3-0.6B Q8_0 | `scripts/parity.sh` | min cosine **0.999161** (floor 0.999); top-1 **5/5** |
 | 3 | Chat-template case (render ChatML → encode → score) | `scripts/parity.sh` | 44 tokens; ids **1/1 exact** vs llama.cpp; cosine **0.999749**, top-1 match (785) |
-| 4 | Coherent 200-token generation, Qwen3-0.6B Q4_K_M | `scripts/modes-check.sh` | **200 tokens**, 163 words, unique ratio 0.56, top 5-gram 1.89%, **6.82 tok/s**; repetition guard not applicable at 973 B (< 4096 B floor) — diversity/5-gram checks carry the gate |
+| 4 | Coherent 200-token generation, Qwen3-0.6B Q4_K_M | `scripts/modes-check.sh` | **200 tokens**, 163 words, unique ratio 0.56, top 5-gram 1.89%, **5.80 tok/s**; repetition guard not applicable at 973 B (< 4096 B floor) — diversity/5-gram checks carry the gate |
 | 5 | Embedding sanity | `scripts/modes-check.sh` | paraphrase **0.8876** > unrelated **0.7942** (margin 0.05); 1024 dims, L2 norm **1.000000** |
 | 6 | Q4_K/Q6_K scalar kernels vs llama.cpp | `cargo test -p inf-engine --test quant_fixtures` | 4 + 4 real super-blocks **bit-exact** vs `to_float` |
 | 7 | Workspace | `cargo test --workspace` | **74 passed, 0 failed** (66 engine lib, 3 quant fixtures, 3 CLI, 2 manifest) |
@@ -30,7 +30,7 @@ CPU fetches an instruction, decodes it, and produces output. Keep it under two
 hundred words and do not use lists."*
 
 Deterministic sampler (`--seed 42`, temperature 0.7, top-k 20, top-p 0.9),
-non-thinking template, 6.82 tok/s, stopped at the 200-token cap:
+non-thinking template, 5.80 tok/s, stopped at the 200-token cap:
 
 > When a computer executes a program, the process involves several key steps.
 > First, the **CPU** reads the program from memory, which is stored in a memory
@@ -46,9 +46,10 @@ non-thinking template, 6.82 tok/s, stopped at the 200-token cap:
 > and stores the result in a register or in memory. This results in the
 > **output**.
 
-Full transcript: `/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/generation.txt`; the
-persisted verdicts for both mode checks (throughput, diversity, 5-gram share,
-guard applicability, cosine margins, norm) are in `modes-report.txt` next to it.
+Full transcript: `/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/generation.txt`;
+throughput is the `inf run:` line in `generation.stderr`, and the persisted
+verdicts for diversity, 5-gram share, guard applicability, cosine margins and
+L2 norm are in `modes-report.txt` next to it.
 
 ## Scope and honest limits
 
@@ -68,7 +69,7 @@ guard applicability, cosine margins, norm) are in `modes-report.txt` next to it.
   Qwen3-Embedding-0.6B (pinned in the manifest but not fetched in this
   workspace). It proves pooling/normalization/instruction plumbing and ranking
   direction; Phase 6 re-runs it on the embedding weights.
-- **Generation is scalar CPU** by design in P1 (6.82 tok/s). P2's kernels and
+- **Generation is scalar CPU** by design in P1 (5.80 tok/s). P2's kernels and
   P4's wgpu path own the throughput targets. Throughput is not a P1 gate, so the
   number is recorded from the persisted run, not treated as a threshold.
 
