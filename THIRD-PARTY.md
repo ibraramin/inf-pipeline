@@ -20,9 +20,9 @@ The 2026-12 audit of tiny-infer is published as
 
 ## Code ported from llama.cpp
 
-The P2 fused quantized dot kernels in `crates/engine/src/simd.rs` (AVX2 paths
-for Q8_0×Q8_0, Q4_K×Q8_K and Q6_K×Q8_K, plus the scale-shuffle tables and the
-Q8_K convention) are ports of **llama.cpp** at the pinned parity commit
+The P2/S7 fused quantized dot kernels in `crates/engine/src/simd.rs` (AVX2
+paths for Q8_0×Q8_0, Q4_0×Q8_0, Q4_K×Q8_K, Q5_K×Q8_K and Q6_K×Q8_K, plus the
+scale-shuffle tables and the Q8_K convention) are ports of **llama.cpp** at the pinned parity commit
 `5c28615b8266246ce5859320fad5ca622682e4aa`, MIT License,
 Copyright (c) 2023-2024 The ggml authors. The corresponding scalar references
 in `crates/engine/src/quant.rs` follow llama.cpp's generic

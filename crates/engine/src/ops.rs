@@ -14,6 +14,13 @@ use crate::simd;
 /// Worker threads for row-parallel matvec (`INF_THREADS` overrides, capped at
 /// 64). The pool reads this value once when it is first created; changing the
 /// environment afterwards does not resize it.
+///
+/// The default is the number of **physical** cores when the OS exposes it
+/// (Linux `/proc/cpuinfo`), otherwise half the logical count when that exceeds
+/// 8. Decode is memory-bandwidth bound, so SMT siblings mostly contend: on the
+/// 6800HS (8C/16T) the recorded 128-token series is 29.90 / 32.41 / 22.60 tok/s
+/// for 4 / 8 / 16 threads. Gates that compare against the 16-thread profile set
+/// `INF_THREADS=16` explicitly.
 pub fn thread_count() -> usize {
     if let Ok(raw) = std::env::var("INF_THREADS") {
         if let Ok(n) = raw.parse::<usize>() {
@@ -22,10 +29,39 @@ pub fn thread_count() -> usize {
             }
         }
     }
-    std::thread::available_parallelism()
+    if let Some(physical) = physical_core_count() {
+        return physical.clamp(1, 16);
+    }
+    let logical = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(1)
-        .min(16)
+        .unwrap_or(1);
+    if logical > 8 {
+        (logical / 2).max(1)
+    } else {
+        logical
+    }
+}
+
+/// Count physical cores via `/proc/cpuinfo` (`physical id` + `core id`).
+///
+/// Returns `None` off Linux or when the file does not carry both fields.
+fn physical_core_count() -> Option<usize> {
+    let text = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    let mut observed: Vec<(String, String)> = Vec::new();
+    let mut physical: Option<String> = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("physical id") {
+            physical = Some(rest.trim_start_matches([':', ' ', '\t']).to_string());
+        } else if let Some(rest) = line.strip_prefix("core id") {
+            if let Some(p) = physical.take() {
+                let pair = (p, rest.trim_start_matches([':', ' ', '\t']).to_string());
+                if !observed.contains(&pair) {
+                    observed.push(pair);
+                }
+            }
+        }
+    }
+    (!observed.is_empty()).then_some(observed.len())
 }
 
 /// Process-wide rayon pool sized by [`thread_count`].
@@ -234,6 +270,103 @@ pub fn matvec(
     })
 }
 
+/// Batched matvec for prefill: `out[t][r] = dot(row(r), xs[t])`.
+///
+/// `xs` is row-major (`n_tokens × n_cols`) and `out` is row-major
+/// (`n_tokens × n_rows`), matching the per-token callers' layouts. Work is
+/// partitioned by weight rows and every worker walks all tokens for its rows,
+/// so a weight row is decoded once per row block and then stays hot in L1
+/// instead of being re-streamed from DRAM for every prompt token — the
+/// difference between per-token matvec (the P1 prefill) and a blocked prefill
+/// GEMM.
+///
+/// The activation for each token is quantized once up front. Dtypes without a
+/// fused activation layout fall back to the scalar row dot.
+pub fn matvec_multi(
+    dtype: DType,
+    data: &[u8],
+    n_rows: usize,
+    xs: &[f32],
+    n_tokens: usize,
+    out: &mut [f32],
+) -> Result<(), String> {
+    if n_tokens == 0 {
+        return if xs.is_empty() && out.is_empty() {
+            Ok(())
+        } else {
+            Err("matvec_multi: zero tokens with non-empty buffers".to_string())
+        };
+    }
+    if !xs.len().is_multiple_of(n_tokens) {
+        return Err(format!(
+            "matvec_multi: {} activation values do not split into {n_tokens} tokens",
+            xs.len()
+        ));
+    }
+    let n_cols = xs.len() / n_tokens;
+    let expected_out = n_tokens
+        .checked_mul(n_rows)
+        .ok_or_else(|| "matvec_multi: output length overflow".to_string())?;
+    if out.len() != expected_out {
+        return Err(format!(
+            "matvec_multi: out has {} values, expected {expected_out} ({n_tokens}x{n_rows})",
+            out.len()
+        ));
+    }
+    if n_rows == 0 {
+        return Ok(());
+    }
+    let row_bytes = check_matvec(dtype, data, n_rows, &xs[..n_cols], &out[..n_rows])?;
+
+    let activations: Option<Vec<quant::Activation>> = (0..n_tokens)
+        .map(|t| quant::quantize_activation(dtype, &xs[t * n_cols..(t + 1) * n_cols]))
+        .collect();
+
+    // Split the token-major output into one row-chunk per worker: chunk `c`
+    // owns rows `[c*chunk, (c+1)*chunk)` of every token. The pieces are
+    // disjoint mutable slices, so this stays inside safe Rust.
+    let threads = pool().current_num_threads().min(n_rows).max(1);
+    let chunk = n_rows.div_ceil(threads);
+    let mut by_chunk: Vec<Vec<&mut [f32]>> = (0..n_rows.div_ceil(chunk))
+        .map(|_| Vec::with_capacity(n_tokens))
+        .collect();
+    for tok_out in out.chunks_mut(n_rows) {
+        for (c, piece) in tok_out.chunks_mut(chunk).enumerate() {
+            by_chunk[c].push(piece);
+        }
+    }
+
+    pool().install(|| {
+        by_chunk
+            .par_iter_mut()
+            .enumerate()
+            .try_for_each(|(c, pieces)| -> Result<(), String> {
+                let start_row = c * chunk;
+                let rows = pieces.first().map_or(0, |p| p.len());
+                for j in 0..rows {
+                    let r = start_row + j;
+                    let row = &data[r * row_bytes..(r + 1) * row_bytes];
+                    if let Some(activations) = &activations {
+                        for (t, piece) in pieces.iter_mut().enumerate() {
+                            piece[j] = simd::dot(dtype, row, &activations[t]).ok_or_else(|| {
+                                format!(
+                                    "matvec_multi: no fused kernel for {} (unsupported pair or bad lengths)",
+                                    dtype.name()
+                                )
+                            })?;
+                        }
+                    } else {
+                        for (t, piece) in pieces.iter_mut().enumerate() {
+                            piece[j] =
+                                quant::dot_row(dtype, row, &xs[t * n_cols..(t + 1) * n_cols])?;
+                        }
+                    }
+                }
+                Ok(())
+            })
+    })
+}
+
 /// Quantized-activation row loop; the activation was quantized by the caller.
 fn matvec_quantized(
     dtype: DType,
@@ -400,6 +533,75 @@ mod tests {
         for (a, b) in x.iter().zip(&before) {
             assert!((a - b).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn matvec_multi_matches_per_token_matvec() {
+        use crate::bench_support::{synthetic_activation, synthetic_weights};
+
+        for &(dtype, n_rows, n_cols) in &[
+            (DType::Q4K, 16, 512),
+            (DType::Q5K, 16, 512),
+            (DType::Q6K, 16, 512),
+            (DType::Q8_0, 16, 256),
+            (DType::Q4_0, 16, 256),
+        ] {
+            let weights = synthetic_weights(dtype, n_rows, n_cols, 31);
+            let n_tokens = 4;
+            let xs = synthetic_activation(n_tokens * n_cols, 32);
+            let mut multi = vec![0.0f32; n_tokens * n_rows];
+            matvec_multi(dtype, &weights, n_rows, &xs, n_tokens, &mut multi).unwrap();
+
+            let mut single = vec![0.0f32; n_tokens * n_rows];
+            for t in 0..n_tokens {
+                matvec(
+                    dtype,
+                    &weights,
+                    n_rows,
+                    &xs[t * n_cols..(t + 1) * n_cols],
+                    &mut single[t * n_rows..(t + 1) * n_rows],
+                )
+                .unwrap();
+            }
+            assert_eq!(multi, single, "{dtype:?}: batched and per-token differ");
+        }
+    }
+
+    #[test]
+    fn matvec_multi_matches_per_token_on_f32_fallback() {
+        let n_rows = 3;
+        let n_cols = 6;
+        let n_tokens = 2;
+        let data: Vec<u8> = (0..n_rows * n_cols)
+            .flat_map(|i| (i as f32 * 0.5 - 4.0).to_le_bytes())
+            .collect();
+        let xs: Vec<f32> = (0..n_tokens * n_cols)
+            .map(|i| (i as f32) * 0.25 - 1.0)
+            .collect();
+        let mut multi = vec![0.0f32; n_tokens * n_rows];
+        matvec_multi(DType::F32, &data, n_rows, &xs, n_tokens, &mut multi).unwrap();
+        let mut single = vec![0.0f32; n_tokens * n_rows];
+        for t in 0..n_tokens {
+            matvec(
+                DType::F32,
+                &data,
+                n_rows,
+                &xs[t * n_cols..(t + 1) * n_cols],
+                &mut single[t * n_rows..(t + 1) * n_rows],
+            )
+            .unwrap();
+        }
+        assert_eq!(multi, single);
+    }
+
+    #[test]
+    fn matvec_multi_rejects_bad_shapes() {
+        let weights = vec![0u8; 144];
+        let mut out = vec![0.0f32; 2];
+        assert!(matvec_multi(DType::Q4K, &weights, 1, &[0.0; 300], 2, &mut out).is_err());
+        assert!(matvec_multi(DType::Q4K, &weights, 1, &[0.0; 512], 1, &mut out).is_err());
+        assert!(matvec_multi(DType::Q4K, &weights, 1, &[0.0; 512], 1, &mut []).is_err());
+        assert!(matvec_multi(DType::Q4K, &[], 0, &[], 0, &mut []).is_ok());
     }
 
     #[test]

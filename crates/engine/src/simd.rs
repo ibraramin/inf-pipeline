@@ -15,8 +15,9 @@
 //! read out of bounds and callers such as [`crate::ops::matvec`] can surface a
 //! recoverable error.
 //!
-//! AVX-512 and NEON kernels are P2 follow-ups (S7); until then the runtime
-//! dispatch below is the complete, portable path.
+//! AVX-512 and NEON kernels remain deferred until validating hardware exists
+//! (the dev laptop is AVX2-only); the runtime dispatch below is the complete,
+//! portable path.
 #![allow(unsafe_code)] // `std::arch` intrinsics; unmatched lengths are rejected before any pointer access.
 
 use crate::gguf::DType;
@@ -35,6 +36,15 @@ pub fn dot(dtype: DType, weights: &[u8], activation: &Activation) -> Option<f32>
             }
             Some(dot_q8_0_q8_0(weights, x))
         }
+        (DType::Q4_0, Activation::Q8_0(x)) => {
+            if !weights.len().is_multiple_of(quant::Q4_0_BLOCK_BYTES)
+                || !x.len().is_multiple_of(quant::Q8_0_BLOCK_BYTES)
+                || weights.len() / quant::Q4_0_BLOCK_BYTES != x.len() / quant::Q8_0_BLOCK_BYTES
+            {
+                return None;
+            }
+            Some(dot_q4_0_q8_0(weights, x))
+        }
         (DType::Q4K, Activation::Q8K(x)) => {
             if !weights.len().is_multiple_of(144)
                 || !x.len().is_multiple_of(quant::Q8_K_BLOCK_BYTES)
@@ -43,6 +53,15 @@ pub fn dot(dtype: DType, weights: &[u8], activation: &Activation) -> Option<f32>
                 return None;
             }
             Some(dot_q4_k_q8_k(weights, x))
+        }
+        (DType::Q5K, Activation::Q8K(x)) => {
+            if !weights.len().is_multiple_of(quant::Q5_K_BLOCK_BYTES)
+                || !x.len().is_multiple_of(quant::Q8_K_BLOCK_BYTES)
+                || weights.len() / quant::Q5_K_BLOCK_BYTES != x.len() / quant::Q8_K_BLOCK_BYTES
+            {
+                return None;
+            }
+            Some(dot_q5_k_q8_k(weights, x))
         }
         (DType::Q6K, Activation::Q8K(x)) => {
             if !weights.len().is_multiple_of(210)
@@ -80,6 +99,25 @@ pub(crate) fn dot_q8_0_q8_0(weights: &[u8], x: &[u8]) -> f32 {
     quant::dot_q8_0_q8_0_scalar(weights, x)
 }
 
+/// Q4_0 × Q8_0 row dot.
+pub(crate) fn dot_q4_0_q8_0(weights: &[u8], x: &[u8]) -> f32 {
+    assert!(
+        weights.len().is_multiple_of(quant::Q4_0_BLOCK_BYTES)
+            && x.len().is_multiple_of(quant::Q8_0_BLOCK_BYTES)
+            && weights.len() / quant::Q4_0_BLOCK_BYTES == x.len() / quant::Q8_0_BLOCK_BYTES,
+        "q4_0 dot: {} weight bytes do not match {} activation bytes",
+        weights.len(),
+        x.len()
+    );
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2_fma() {
+        // SAFETY: the real length checks above reject any mismatched or
+        // partial block, so the kernel's in-block reads are in bounds.
+        return unsafe { avx2::dot_q4_0_q8_0(weights, x) };
+    }
+    quant::dot_q4_0_q8_0_scalar(weights, x)
+}
+
 /// Q4_K × Q8_K row dot.
 pub(crate) fn dot_q4_k_q8_k(weights: &[u8], x: &[u8]) -> f32 {
     assert!(
@@ -96,6 +134,24 @@ pub(crate) fn dot_q4_k_q8_k(weights: &[u8], x: &[u8]) -> f32 {
         return unsafe { avx2::dot_q4_k_q8_k(weights, x) };
     }
     quant::dot_q4_k_q8_k_scalar(weights, x)
+}
+
+/// Q5_K × Q8_K row dot.
+pub(crate) fn dot_q5_k_q8_k(weights: &[u8], x: &[u8]) -> f32 {
+    assert!(
+        weights.len().is_multiple_of(quant::Q5_K_BLOCK_BYTES)
+            && x.len().is_multiple_of(quant::Q8_K_BLOCK_BYTES)
+            && weights.len() / quant::Q5_K_BLOCK_BYTES == x.len() / quant::Q8_K_BLOCK_BYTES,
+        "q5_k dot: {} weight bytes do not match {} activation bytes",
+        weights.len(),
+        x.len()
+    );
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2_fma() {
+        // SAFETY: see [`dot_q4_0_q8_0`].
+        return unsafe { avx2::dot_q5_k_q8_k(weights, x) };
+    }
+    quant::dot_q5_k_q8_k_scalar(weights, x)
 }
 
 /// Q6_K × Q8_K row dot.
@@ -278,6 +334,180 @@ mod avx2 {
 
     #[inline]
     #[target_feature(enable = "avx2,fma")]
+    unsafe fn q4_0_block(w: *const u8, xp: *const u8) -> __m256 {
+        let d = _mm256_set1_ps(f16_at(w) * f16_at(xp));
+        // q4_0 stores element j in the low nibble and j+16 in the high nibble
+        // of byte j; llama.cpp's `bytes_from_nibbles_32` does the same.
+        let q4bits = _mm_loadu_si128(w.add(2) as *const __m128i);
+        let bytes = join128(q4bits, _mm_srli_epi16::<4>(q4bits));
+        let qw = _mm256_sub_epi8(
+            _mm256_and_si256(bytes, _mm256_set1_epi8(0x0F)),
+            _mm256_set1_epi8(8),
+        );
+        let qx = _mm256_loadu_si256(xp.add(2) as *const __m256i);
+        let ax = _mm256_sign_epi8(qw, qw);
+        let sy = _mm256_sign_epi8(qx, qw);
+        let dot = _mm256_madd_epi16(_mm256_maddubs_epi16(ax, sy), _mm256_set1_epi16(1));
+        _mm256_mul_ps(d, _mm256_cvtepi32_ps(dot))
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) unsafe fn dot_q4_0_q8_0(weights: &[u8], x: &[u8]) -> f32 {
+        const B: usize = quant::Q4_0_BLOCK_BYTES;
+        const XB: usize = quant::Q8_0_BLOCK_BYTES;
+        let nb = weights.len() / B;
+        let w = weights.as_ptr();
+        let xp = x.as_ptr();
+        let mut acc0 = _mm256_setzero_ps();
+        let mut acc1 = _mm256_setzero_ps();
+        let mut acc2 = _mm256_setzero_ps();
+        let mut acc3 = _mm256_setzero_ps();
+        let mut i = 0;
+        while i + 4 <= nb {
+            acc0 = _mm256_add_ps(acc0, q4_0_block(w.add(i * B), xp.add(i * XB)));
+            acc1 = _mm256_add_ps(acc1, q4_0_block(w.add((i + 1) * B), xp.add((i + 1) * XB)));
+            acc2 = _mm256_add_ps(acc2, q4_0_block(w.add((i + 2) * B), xp.add((i + 2) * XB)));
+            acc3 = _mm256_add_ps(acc3, q4_0_block(w.add((i + 3) * B), xp.add((i + 3) * XB)));
+            i += 4;
+        }
+        while i < nb {
+            acc0 = _mm256_add_ps(acc0, q4_0_block(w.add(i * B), xp.add(i * XB)));
+            i += 1;
+        }
+        hsum_float_8(_mm256_add_ps(
+            _mm256_add_ps(acc0, acc1),
+            _mm256_add_ps(acc2, acc3),
+        ))
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn q5_k_block(w: *const u8, xb: *const u8) -> (__m256, __m128) {
+        const KMASK1: u32 = 0x3f3f_3f3f;
+        const KMASK2: u32 = 0x0f0f_0f0f;
+        const KMASK3: u32 = 0x0303_0303;
+
+        let d = f32_at(xb) * f16_at(w);
+        let dmin = -f32_at(xb) * f16_at(w.add(2));
+
+        let s = w.add(4);
+        let mut utmp = [0u32; 4];
+        utmp[0] = u32_at(s);
+        utmp[1] = u32_at(s.add(4));
+        utmp[2] = u32_at(s.add(8));
+        utmp[3] = ((utmp[2] >> 4) & KMASK2) | (((utmp[1] >> 6) & KMASK3) << 4);
+        let aux = utmp[1] & KMASK1;
+        utmp[1] = (utmp[2] & KMASK2) | (((utmp[0] >> 6) & KMASK3) << 4);
+        utmp[2] = aux;
+        utmp[0] &= KMASK1;
+
+        let mins_and_scales = _mm256_cvtepu8_epi16(_mm_set_epi32(
+            utmp[3] as i32,
+            utmp[2] as i32,
+            utmp[1] as i32,
+            utmp[0] as i32,
+        ));
+
+        let q8sums = _mm256_loadu_si256(xb.add(4 + quant::QK8_K) as *const __m256i);
+        let q8s = _mm_hadd_epi16(
+            _mm256_extracti128_si256::<0>(q8sums),
+            _mm256_extracti128_si256::<1>(q8sums),
+        );
+        let prod = _mm_madd_epi16(_mm256_extracti128_si256::<1>(mins_and_scales), q8s);
+        let contrib_m = _mm_fmadd_ps(_mm_set1_ps(dmin), _mm_cvtepi32_ps(prod), _mm_setzero_ps());
+
+        let sc128 = _mm256_extracti128_si256::<0>(mins_and_scales);
+        let scales = join128(sc128, sc128);
+
+        let m4 = _mm256_set1_epi8(0x0F);
+        let hbits = _mm256_loadu_si256(w.add(16) as *const __m256i);
+        let q5 = w.add(48);
+        let q8 = xb.add(4);
+        let mut hmask_l = _mm256_set1_epi8(1);
+        let mut hmask_h = _mm256_set1_epi8(2);
+        let sixteen = _mm256_set1_epi8(16);
+        let mut sumi = _mm256_setzero_si256();
+        for j in 0..4 {
+            let scale_l = _mm256_shuffle_epi8(scales, k4_mask(2 * j));
+            let scale_h = _mm256_shuffle_epi8(scales, k4_mask(2 * j + 1));
+
+            let q5bits = _mm256_loadu_si256(q5.add(j * 32) as *const __m256i);
+
+            // The fifth bit of each quant is one `qh` bit per 64-value group;
+            // `hmask` doubles per plane (same bits as llama.cpp's shifting mask,
+            // without the const-generic immediate).
+            let add_l = _mm256_and_si256(
+                _mm256_cmpeq_epi8(_mm256_and_si256(hbits, hmask_l), hmask_l),
+                sixteen,
+            );
+            let add_h = _mm256_and_si256(
+                _mm256_cmpeq_epi8(_mm256_and_si256(hbits, hmask_h), hmask_h),
+                sixteen,
+            );
+            hmask_l = _mm256_add_epi8(hmask_l, hmask_l);
+            hmask_l = _mm256_add_epi8(hmask_l, hmask_l);
+            hmask_h = _mm256_add_epi8(hmask_h, hmask_h);
+            hmask_h = _mm256_add_epi8(hmask_h, hmask_h);
+
+            let q5l = _mm256_add_epi8(_mm256_and_si256(q5bits, m4), add_l);
+            let q5h = _mm256_add_epi8(_mm256_and_si256(_mm256_srli_epi16::<4>(q5bits), m4), add_h);
+
+            let q8l = _mm256_loadu_si256(q8.add(j * 64) as *const __m256i);
+            let mut p16l = _mm256_maddubs_epi16(q5l, q8l);
+            p16l = _mm256_madd_epi16(scale_l, p16l);
+
+            let q8h = _mm256_loadu_si256(q8.add(j * 64 + 32) as *const __m256i);
+            let mut p16h = _mm256_maddubs_epi16(q5h, q8h);
+            p16h = _mm256_madd_epi16(scale_h, p16h);
+
+            sumi = _mm256_add_epi32(sumi, _mm256_add_epi32(p16l, p16h));
+        }
+
+        (
+            _mm256_fmadd_ps(
+                _mm256_set1_ps(d),
+                _mm256_cvtepi32_ps(sumi),
+                _mm256_setzero_ps(),
+            ),
+            contrib_m,
+        )
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) unsafe fn dot_q5_k_q8_k(weights: &[u8], x: &[u8]) -> f32 {
+        const B: usize = quant::Q5_K_BLOCK_BYTES;
+        let nb = weights.len() / B;
+        let w = weights.as_ptr();
+        let xp = x.as_ptr();
+        let mut acc0 = _mm256_setzero_ps();
+        let mut acc1 = _mm256_setzero_ps();
+        let mut acc_m = _mm_setzero_ps();
+        let mut i = 0;
+        while i + 2 <= nb {
+            let (a, b) = q5_k_block(w.add(i * B), xp.add(i * quant::Q8_K_BLOCK_BYTES));
+            acc0 = _mm256_add_ps(acc0, a);
+            acc_m = _mm_add_ps(acc_m, b);
+            let (a, b) = q5_k_block(
+                w.add((i + 1) * B),
+                xp.add((i + 1) * quant::Q8_K_BLOCK_BYTES),
+            );
+            acc1 = _mm256_add_ps(acc1, a);
+            acc_m = _mm_add_ps(acc_m, b);
+            i += 2;
+        }
+        if i < nb {
+            let (a, b) = q5_k_block(w.add(i * B), xp.add(i * quant::Q8_K_BLOCK_BYTES));
+            acc0 = _mm256_add_ps(acc0, a);
+            acc_m = _mm_add_ps(acc_m, b);
+        }
+
+        acc_m = _mm_add_ps(acc_m, _mm_movehl_ps(acc_m, acc_m));
+        acc_m = _mm_add_ss(acc_m, _mm_movehdup_ps(acc_m));
+        hsum_float_8(_mm256_add_ps(acc0, acc1)) + _mm_cvtss_f32(acc_m)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2,fma")]
     unsafe fn q4_k_block(w: *const u8, xb: *const u8) -> (__m256, __m128) {
         const KMASK1: u32 = 0x3f3f_3f3f;
         const KMASK2: u32 = 0x0f0f_0f0f;
@@ -351,34 +581,35 @@ mod avx2 {
 
     #[target_feature(enable = "avx2,fma")]
     pub(super) unsafe fn dot_q4_k_q8_k(weights: &[u8], x: &[u8]) -> f32 {
-        let nb = weights.len() / 144;
+        const B: usize = 144;
+        let nb = weights.len() / B;
         let w_base = weights.as_ptr();
         let x_base = x.as_ptr();
-        // Two independent block chains hide the unpack/fma latency.
+        // Two independent block chains hide the unpack/fma latency. A four-chain
+        // variant measured within run-to-run noise on the 6800HS and increases
+        // register pressure, so the gated two-chain form stays.
         let mut acc0 = _mm256_setzero_ps();
         let mut acc1 = _mm256_setzero_ps();
-        let mut acc_m0 = _mm_setzero_ps();
-        let mut acc_m1 = _mm_setzero_ps();
+        let mut acc_m = _mm_setzero_ps();
         let mut i = 0;
         while i + 2 <= nb {
-            let (a, b) = q4_k_block(w_base.add(i * 144), x_base.add(i * quant::Q8_K_BLOCK_BYTES));
+            let (a, b) = q4_k_block(w_base.add(i * B), x_base.add(i * quant::Q8_K_BLOCK_BYTES));
             acc0 = _mm256_add_ps(acc0, a);
-            acc_m0 = _mm_add_ps(acc_m0, b);
+            acc_m = _mm_add_ps(acc_m, b);
             let (a, b) = q4_k_block(
-                w_base.add((i + 1) * 144),
+                w_base.add((i + 1) * B),
                 x_base.add((i + 1) * quant::Q8_K_BLOCK_BYTES),
             );
             acc1 = _mm256_add_ps(acc1, a);
-            acc_m1 = _mm_add_ps(acc_m1, b);
+            acc_m = _mm_add_ps(acc_m, b);
             i += 2;
         }
         if i < nb {
-            let (a, b) = q4_k_block(w_base.add(i * 144), x_base.add(i * quant::Q8_K_BLOCK_BYTES));
+            let (a, b) = q4_k_block(w_base.add(i * B), x_base.add(i * quant::Q8_K_BLOCK_BYTES));
             acc0 = _mm256_add_ps(acc0, a);
-            acc_m0 = _mm_add_ps(acc_m0, b);
+            acc_m = _mm_add_ps(acc_m, b);
         }
 
-        let mut acc_m = _mm_add_ps(acc_m0, acc_m1);
         acc_m = _mm_add_ps(acc_m, _mm_movehl_ps(acc_m, acc_m));
         acc_m = _mm_add_ss(acc_m, _mm_movehdup_ps(acc_m));
         hsum_float_8(_mm256_add_ps(acc0, acc1)) + _mm_cvtss_f32(acc_m)
@@ -447,22 +678,24 @@ mod avx2 {
 
     #[target_feature(enable = "avx2,fma")]
     pub(super) unsafe fn dot_q6_k_q8_k(weights: &[u8], x: &[u8]) -> f32 {
-        let nb = weights.len() / 210;
+        const B: usize = 210;
+        let nb = weights.len() / B;
         let w_base = weights.as_ptr();
         let x_base = x.as_ptr();
-        // Two independent super-block chains hide the unpack latency.
+        // Two super-block chains hide the unpack latency; four chains showed no
+        // reproducible gain on the 6800HS (register pressure).
         let mut acc0 = _mm256_setzero_ps();
         let mut acc1 = _mm256_setzero_ps();
         let mut i = 0;
         while i + 2 <= nb {
             acc0 = _mm256_add_ps(
                 acc0,
-                q6_k_block(w_base.add(i * 210), x_base.add(i * quant::Q8_K_BLOCK_BYTES)),
+                q6_k_block(w_base.add(i * B), x_base.add(i * quant::Q8_K_BLOCK_BYTES)),
             );
             acc1 = _mm256_add_ps(
                 acc1,
                 q6_k_block(
-                    w_base.add((i + 1) * 210),
+                    w_base.add((i + 1) * B),
                     x_base.add((i + 1) * quant::Q8_K_BLOCK_BYTES),
                 ),
             );
@@ -471,7 +704,7 @@ mod avx2 {
         if i < nb {
             acc0 = _mm256_add_ps(
                 acc0,
-                q6_k_block(w_base.add(i * 210), x_base.add(i * quant::Q8_K_BLOCK_BYTES)),
+                q6_k_block(w_base.add(i * B), x_base.add(i * quant::Q8_K_BLOCK_BYTES)),
             );
         }
         hsum_float_8(_mm256_add_ps(acc0, acc1))
@@ -534,6 +767,40 @@ mod tests {
     }
 
     #[test]
+    fn q4_0_fused_matches_scalar_reference() {
+        let weights = synthetic_weights(DType::Q4_0, 8, 256, 13);
+        let x = synthetic_activation(256, 14);
+        let act = quant::quantize_q8_0(&x);
+        let row = 256 / quant::QK8_0 * quant::Q4_0_BLOCK_BYTES;
+        for r in 0..8 {
+            let w = &weights[r * row..(r + 1) * row];
+            assert_close(
+                dot_q4_0_q8_0(w, &act),
+                quant::dot_q4_0_q8_0_scalar(w, &act),
+                1e-5,
+                "Q4_0 row dot",
+            );
+        }
+    }
+
+    #[test]
+    fn q5_k_fused_matches_scalar_reference() {
+        let weights = synthetic_weights(DType::Q5K, 4, 512, 23);
+        let x = synthetic_activation(512, 24);
+        let act = quant::quantize_q8_k(&x);
+        let row = 512 / quant::QK8_K * quant::Q5_K_BLOCK_BYTES;
+        for r in 0..4 {
+            let w = &weights[r * row..(r + 1) * row];
+            assert_close(
+                dot_q5_k_q8_k(w, &act),
+                quant::dot_q5_k_q8_k_scalar(w, &act),
+                1e-5,
+                "Q5_K row dot",
+            );
+        }
+    }
+
+    #[test]
     fn dispatch_rejects_mismatched_pairs() {
         let x = synthetic_activation(256, 41);
         let q8_0 = Activation::Q8_0(quant::quantize_q8_0(&x));
@@ -541,14 +808,22 @@ mod tests {
         let w8 = synthetic_weights(DType::Q8_0, 1, 256, 51);
         let w4 = synthetic_weights(DType::Q4K, 1, 256, 52);
         let w6 = synthetic_weights(DType::Q6K, 1, 256, 53);
+        let w40 = synthetic_weights(DType::Q4_0, 1, 256, 54);
+        let w5 = synthetic_weights(DType::Q5K, 1, 256, 55);
         assert!(dot(DType::Q8_0, &w8, &q8_0).is_some());
         assert!(dot(DType::Q8_0, &w8, &q8_k).is_none());
+        assert!(dot(DType::Q4_0, &w40, &q8_0).is_some());
+        assert!(dot(DType::Q4_0, &w40, &q8_k).is_none());
         assert!(dot(DType::Q4K, &w4, &q8_0).is_none());
         assert!(dot(DType::Q4K, &w4, &q8_k).is_some());
+        assert!(dot(DType::Q5K, &w5, &q8_k).is_some());
+        assert!(dot(DType::Q5K, &w5, &q8_0).is_none());
         assert!(dot(DType::Q6K, &w6, &q8_k).is_some());
         // Length mismatch is a recoverable `None`, never an OOB read.
         assert!(dot(DType::Q8_0, &w8[..quant::Q8_0_BLOCK_BYTES], &q8_0).is_none());
+        assert!(dot(DType::Q4_0, &w40[..quant::Q4_0_BLOCK_BYTES], &q8_0).is_none());
         assert!(dot(DType::Q4K, &[0u8; 288], &q8_k).is_none());
+        assert!(dot(DType::Q5K, &[0u8; 352], &q8_k).is_none());
         assert!(dot(DType::Q6K, &[0u8; 420], &q8_k).is_none());
     }
 
@@ -564,6 +839,18 @@ mod tests {
             1e-5,
             "q8_0 tail",
         );
+        // Q4_0: one and three blocks exercise the 4-way unroll tail.
+        for cols in [32usize, 96] {
+            let x = synthetic_activation(cols, 76);
+            let act = quant::quantize_q8_0(&x);
+            let w = synthetic_weights(DType::Q4_0, 1, cols, 77);
+            assert_close(
+                dot_q4_0_q8_0(&w, &act),
+                quant::dot_q4_0_q8_0_scalar(&w, &act),
+                1e-5,
+                "q4_0 tail",
+            );
+        }
         for cols in [256usize, 768] {
             let x = synthetic_activation(cols, 73);
             let act = quant::quantize_q8_k(&x);
@@ -573,6 +860,14 @@ mod tests {
                 quant::dot_q4_k_q8_k_scalar(&w4, &act),
                 1e-5,
                 "q4_k tail",
+            );
+            // Q5_K: one and three super-blocks; one is the 2-way unroll tail.
+            let w5 = synthetic_weights(DType::Q5K, 1, cols, 78);
+            assert_close(
+                dot_q5_k_q8_k(&w5, &act),
+                quant::dot_q5_k_q8_k_scalar(&w5, &act),
+                1e-5,
+                "q5_k tail",
             );
             let w6 = synthetic_weights(DType::Q6K, 1, cols, 75);
             assert_close(
@@ -591,9 +886,21 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "q4_0 dot")]
+    fn q4_0_rejects_length_mismatch() {
+        dot_q4_0_q8_0(&[0u8; quant::Q4_0_BLOCK_BYTES], &[]);
+    }
+
+    #[test]
     #[should_panic(expected = "q4_k dot")]
     fn q4_k_rejects_block_count_mismatch() {
         dot_q4_k_q8_k(&[0u8; 144], &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "q5_k dot")]
+    fn q5_k_rejects_block_count_mismatch() {
+        dot_q5_k_q8_k(&[0u8; quant::Q5_K_BLOCK_BYTES], &[]);
     }
 
     #[test]

@@ -1,0 +1,58 @@
+{
+  "cases": {
+    "dequant_f32/q4_0_1024x3072": {
+      "median_ns": 429475.75
+    },
+    "dequant_f32/q4k_1024x3072": {
+      "median_ns": 410541.96875
+    },
+    "dequant_f32/q4k_3072x1024": {
+      "median_ns": 385694.5810546875
+    },
+    "dequant_f32/q5k_3072x1024": {
+      "median_ns": 470038.767578125
+    },
+    "dequant_f32/q6k_1024x3072": {
+      "median_ns": 667569.2678222656
+    },
+    "dequant_f32/q8_0_3072x1024": {
+      "median_ns": 523283.27734375
+    },
+    "fused/q4_0_1024x3072": {
+      "median_ns": 145558.501953125
+    },
+    "fused/q4k_1024x3072": {
+      "median_ns": 65897.84717559814
+    },
+    "fused/q4k_3072x1024": {
+      "median_ns": 58440.1089553833
+    },
+    "fused/q5k_3072x1024": {
+      "median_ns": 53028.6650390625
+    },
+    "fused/q6k_1024x3072": {
+      "median_ns": 55935.790771484375
+    },
+    "fused/q8_0_3072x1024": {
+      "median_ns": 159895.7529296875
+    }
+  },
+  "command": "cargo bench -p inf-engine --bench decode -- --quick (INF_THREADS=16)",
+  "commit": "45f0b11 (dirty tree)",
+  "created": "2026-12-08T22:24:57Z",
+  "criterion_args": "--quick",
+  "host": {
+    "cpu": "AMD Ryzen 7 6800HS Creator Edition",
+    "os": "Linux-7.3.8-1-cachyos-x86_64-with-glibc2.44",
+    "threads": 16
+  },
+  "ratios": {
+    "q4_0_1024x3072": 2.9505,
+    "q4k_1024x3072": 6.23,
+    "q4k_3072x1024": 6.5998,
+    "q5k_3072x1024": 8.8639,
+    "q6k_1024x3072": 11.9346,
+    "q8_0_3072x1024": 3.2727
+  },
+  "schema_version": 1
+}

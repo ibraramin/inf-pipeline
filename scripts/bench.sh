@@ -87,7 +87,7 @@ fi
   echo
 } | tee -a "$REPORT"
 
-echo "== kernel gate: fused matvec vs dequantize-f32 (floor 3x, equal threads)" \
+echo "== kernel gate: fused matvec vs dequantize-f32 (floor 3x; Q4_0 2.5x, equal threads)" \
   | tee -a "$REPORT"
 run_gate kernel-gate \
   cargo test --release -p inf-engine --test kernel_gate -- --ignored --nocapture

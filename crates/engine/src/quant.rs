@@ -80,6 +80,7 @@ pub fn dequantize(dtype: DType, src: &[u8], dst: &mut [f32]) -> Result<(), Strin
         DType::Q8_0 => dequant_q8_0(src, dst),
         DType::Q8_1 => dequant_q8_1(src, dst),
         DType::Q4K => dequant_q4_k(src, dst),
+        DType::Q5K => dequant_q5_k(src, dst),
         DType::Q6K => dequant_q6_k(src, dst),
         other => {
             return Err(format!(
@@ -211,6 +212,39 @@ fn dequant_q4_k(src: &[u8], dst: &mut [f32]) {
                 chunk[l] = d0 * f32::from(q[l] & 0x0F) - m0;
                 chunk[l + 32] = d1 * f32::from(q[l] >> 4) - m1;
             }
+        }
+    }
+}
+
+fn dequant_q5_k(src: &[u8], dst: &mut [f32]) {
+    for (i, block) in src.chunks_exact(176).enumerate() {
+        let d = block_scale(block, 0);
+        let dmin = block_scale(block, 2);
+        let scales = &block[4..16];
+        let qh = &block[16..48];
+        let qs = &block[48..176];
+        let out = &mut dst[i * QK_K..(i + 1) * QK_K];
+        // 256 values = four groups of 64 (32 low nibbles, 32 high nibbles);
+        // the fifth bit of each quant comes from bit `2*group` / `2*group+1`
+        // of the shared 32-byte `qh` field.
+        let mut u1 = 1u8;
+        let mut u2 = 2u8;
+        for (group, chunk) in out.chunks_exact_mut(64).enumerate() {
+            let (sc0, m0) = scale_min_k4(2 * group, scales);
+            let (sc1, m1) = scale_min_k4(2 * group + 1, scales);
+            let d0 = d * f32::from(sc0);
+            let m0 = dmin * f32::from(m0);
+            let d1 = d * f32::from(sc1);
+            let m1 = dmin * f32::from(m1);
+            let q = &qs[group * 32..group * 32 + 32];
+            for l in 0..32 {
+                let lo = u32::from(q[l] & 0x0F) + if qh[l] & u1 != 0 { 16 } else { 0 };
+                let hi = u32::from(q[l] >> 4) + if qh[l] & u2 != 0 { 16 } else { 0 };
+                chunk[l] = d0 * lo as f32 - m0;
+                chunk[l + 32] = d1 * hi as f32 - m1;
+            }
+            u1 <<= 2;
+            u2 <<= 2;
         }
     }
 }
@@ -403,6 +437,13 @@ pub const QK8_K: usize = 256;
 /// Bytes per Q8_0 block: one `f16` scale plus 32 `i8` quants.
 pub const Q8_0_BLOCK_BYTES: usize = 34;
 
+/// Bytes per Q4_0 block: one `f16` scale plus 16 nibble bytes.
+pub const Q4_0_BLOCK_BYTES: usize = 18;
+
+/// Bytes per Q5_K super-block: two `f16` scales, 12 scale/min bytes, a 32-byte
+/// high-bit plane and 128 nibble bytes.
+pub const Q5_K_BLOCK_BYTES: usize = 176;
+
 /// Bytes per Q8_K super-block: `f32` delta, 256 `i8` quants, 16 `i16` bsums.
 pub const Q8_K_BLOCK_BYTES: usize = 292;
 
@@ -432,12 +473,12 @@ impl Activation {
 
 /// Quantize activations to the layout the fused kernel for `dtype` expects.
 ///
-/// Q8_0 weights take Q8_0 activations; Q4_K/Q6_K weights take Q8_K
+/// Q8_0/Q4_0 weights take Q8_0 activations; Q4_K/Q5_K/Q6_K weights take Q8_K
 /// activations. Other weight types keep the f32 path and return `None`.
 pub fn quantize_activation(dtype: DType, x: &[f32]) -> Option<Activation> {
     match dtype {
-        DType::Q8_0 => Some(Activation::Q8_0(quantize_q8_0(x))),
-        DType::Q4K | DType::Q6K => Some(Activation::Q8K(quantize_q8_k(x))),
+        DType::Q8_0 | DType::Q4_0 => Some(Activation::Q8_0(quantize_q8_0(x))),
+        DType::Q4K | DType::Q5K | DType::Q6K => Some(Activation::Q8K(quantize_q8_k(x))),
         _ => None,
     }
 }
@@ -672,6 +713,82 @@ pub fn dot_q6_k_q8_k_scalar(weights: &[u8], x: &[u8]) -> f32 {
     sum
 }
 
+/// Scalar Q4_0 × Q8_0 row dot; reference for the fused kernel.
+pub fn dot_q4_0_q8_0_scalar(weights: &[u8], x: &[u8]) -> f32 {
+    assert!(
+        weights.len().is_multiple_of(18)
+            && x.len().is_multiple_of(Q8_0_BLOCK_BYTES)
+            && weights.len() / 18 == x.len() / Q8_0_BLOCK_BYTES,
+        "q4_0 scalar dot: {} weight bytes do not match {} activation bytes",
+        weights.len(),
+        x.len()
+    );
+    let mut sum = 0.0f32;
+    for (wb, xb) in weights
+        .chunks_exact(18)
+        .zip(x.chunks_exact(Q8_0_BLOCK_BYTES))
+    {
+        let d = block_scale(wb, 0) * block_scale(xb, 0);
+        let qs = &wb[2..18];
+        let mut dot = 0i32;
+        for j in 0..16 {
+            dot += i32::from((qs[j] & 0x0F) as i8 - 8) * i32::from(xb[2 + j] as i8);
+            dot += i32::from((qs[j] >> 4) as i8 - 8) * i32::from(xb[2 + 16 + j] as i8);
+        }
+        sum += d * dot as f32;
+    }
+    sum
+}
+
+/// Scalar Q5_K × Q8_K row dot; reference for the fused kernel.
+pub fn dot_q5_k_q8_k_scalar(weights: &[u8], x: &[u8]) -> f32 {
+    assert!(
+        weights.len().is_multiple_of(176)
+            && x.len().is_multiple_of(Q8_K_BLOCK_BYTES)
+            && weights.len() / 176 == x.len() / Q8_K_BLOCK_BYTES,
+        "q5_k scalar dot: {} weight bytes do not match {} activation bytes",
+        weights.len(),
+        x.len()
+    );
+    let mut sum = 0.0f32;
+    for (block, wb) in weights.chunks_exact(176).enumerate() {
+        let d = block_scale(wb, 0);
+        let dmin = block_scale(wb, 2);
+        let scales = &wb[4..16];
+        let qh = &wb[16..48];
+        let qs = &wb[48..176];
+        let xb = &x[block * Q8_K_BLOCK_BYTES..(block + 1) * Q8_K_BLOCK_BYTES];
+        let yd = f32::from_le_bytes(xb[0..4].try_into().unwrap());
+        let q8 = &xb[4..4 + QK8_K];
+        let bsums = block_q8_k_bsums(x, block);
+
+        let mut acc = 0.0f32;
+        let mut u1 = 1u8;
+        let mut u2 = 2u8;
+        for group in 0..4 {
+            let (sc0, m0) = scale_min_k4(2 * group, scales);
+            let (sc1, m1) = scale_min_k4(2 * group + 1, scales);
+            let q = &qs[group * 32..group * 32 + 32];
+            let base = group * 64;
+            let (mut low, mut high) = (0i32, 0i32);
+            for l in 0..32 {
+                let lo = i32::from(q[l] & 0x0F) + if qh[l] & u1 != 0 { 16 } else { 0 };
+                let hi = i32::from(q[l] >> 4) + if qh[l] & u2 != 0 { 16 } else { 0 };
+                low += lo * i32::from(q8[base + l] as i8);
+                high += hi * i32::from(q8[base + 32 + l] as i8);
+            }
+            let bsum0 = i32::from(bsums[4 * group]) + i32::from(bsums[4 * group + 1]);
+            let bsum1 = i32::from(bsums[4 * group + 2]) + i32::from(bsums[4 * group + 3]);
+            acc += d * yd * (f32::from(sc0) * low as f32 + f32::from(sc1) * high as f32);
+            acc -= dmin * yd * (f32::from(m0) * bsum0 as f32 + f32::from(m1) * bsum1 as f32);
+            u1 <<= 2;
+            u2 <<= 2;
+        }
+        sum += acc;
+    }
+    sum
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -747,8 +864,45 @@ mod tests {
         assert!(dequantize(DType::Q4_0, &b, &mut [0.0; 31]).is_err());
         assert!(dequantize(DType::Q4_0, &b[..17], &mut [0.0; 32]).is_err());
         assert!(dot_row(DType::Q4_0, &b, &[0.0; 16]).is_err());
-        // Q5_K is still outside the scalar reference (Q4_K_M needs Q4_K/Q6_K only).
-        assert!(dequantize(DType::Q5K, &[0u8; 176], &mut [0.0; 256]).is_err());
+        assert!(dequantize(DType::Q5K, &[0u8; 175], &mut [0.0; 256]).is_err());
+    }
+
+    #[test]
+    fn q4_0_and_q5_k_scalar_dots_match_dequantized_dots() {
+        // Q4_0 × Q8_0: compare the integer dot against f32 dequantization.
+        let weights = q4_0_block(0x3800, [0x98; 16]);
+        let x: Vec<f32> = (0..32).map(|i| (i as f32) * 0.25 - 3.0).collect();
+        let act = quantize_q8_0(&x);
+        let mut row = [0.0f32; 32];
+        dequantize(DType::Q4_0, &weights, &mut row).unwrap();
+        let mut deq_act = [0.0f32; 32];
+        dequantize(DType::Q8_0, &act, &mut deq_act).unwrap();
+        let expected: f32 = row.iter().zip(&deq_act).map(|(a, b)| a * b).sum();
+        let got = dot_q4_0_q8_0_scalar(&weights, &act);
+        assert!(
+            (got - expected).abs() <= 1e-4 * expected.abs().max(1.0),
+            "{got} vs {expected}"
+        );
+
+        // Q5_K × Q8_K: same check, exercising both high-bit planes.
+        let mut block = Vec::new();
+        block.extend_from_slice(&0x3800u16.to_le_bytes()); // d
+        block.extend_from_slice(&0x3000u16.to_le_bytes()); // dmin = 0.125
+        block.extend_from_slice(&[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 6, 5, 4, 3]);
+        block.extend_from_slice(&[0xAA; 32]); // qh
+        block.extend_from_slice(&[0x5A; 128]); // qs
+        let x: Vec<f32> = (0..256).map(|i| (i as f32) * 0.01 - 1.2).collect();
+        let act = quantize_q8_k(&x);
+        let mut row = [0.0f32; 256];
+        dequantize(DType::Q5K, &block, &mut row).unwrap();
+        let mut deq_act = [0.0f32; 256];
+        dequantize_q8_k(&act, &mut deq_act);
+        let expected: f32 = row.iter().zip(&deq_act).map(|(a, b)| a * b).sum();
+        let got = dot_q5_k_q8_k_scalar(&block, &act);
+        assert!(
+            (got - expected).abs() <= 1e-4 * expected.abs().max(1.0),
+            "{got} vs {expected}"
+        );
     }
 
     #[test]
@@ -800,7 +954,7 @@ mod tests {
         let x = synthetic_activation(n_cols, seed + 1);
         let row = weights.len() / n_rows;
         let q8 = match dtype {
-            DType::Q8_0 => Activation::Q8_0(quantize_q8_0(&x)),
+            DType::Q8_0 | DType::Q4_0 => Activation::Q8_0(quantize_q8_0(&x)),
             _ => Activation::Q8K(quantize_q8_k(&x)),
         };
         let mut deq = vec![0.0f32; n_cols];
@@ -808,9 +962,13 @@ mod tests {
             let w = &weights[r * row..(r + 1) * row];
             let f32_dot = dot_row(dtype, w, &x).unwrap();
             let q8_dot = match &q8 {
-                Activation::Q8_0(a) => dot_q8_0_q8_0_scalar(w, a),
+                Activation::Q8_0(a) => match dtype {
+                    DType::Q4_0 => dot_q4_0_q8_0_scalar(w, a),
+                    _ => dot_q8_0_q8_0_scalar(w, a),
+                },
                 Activation::Q8K(a) => match dtype {
                     DType::Q4K => dot_q4_k_q8_k_scalar(w, a),
+                    DType::Q5K => dot_q5_k_q8_k_scalar(w, a),
                     DType::Q6K => dot_q6_k_q8_k_scalar(w, a),
                     _ => unreachable!(),
                 },
@@ -831,7 +989,9 @@ mod tests {
     #[test]
     fn quantized_reference_kernels_match_f32_dot() {
         q8_reference_matches_f32_dot(DType::Q8_0, 51);
+        q8_reference_matches_f32_dot(DType::Q4_0, 54);
         q8_reference_matches_f32_dot(DType::Q4K, 52);
+        q8_reference_matches_f32_dot(DType::Q5K, 55);
         q8_reference_matches_f32_dot(DType::Q6K, 53);
     }
 

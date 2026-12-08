@@ -1,45 +1,50 @@
 # Active context
 
-Updated: 2026-12-09 (Session 6 closed)
+Updated: 2026-12-09 (Session 7)
 
 ## Current task
 
-**P2 — fused quantized kernels: gate-critical path landed (S3).** P1 is signed
-off (`docs/parity/p1-gate.md`); the P2 gate report is
-`docs/parity/p2-gate.md`. S7 remainders: blocked prefill GEMM (also batch
-parallelism), software prefetch and wider register blocking, Q4_0/Q5_K fused
-kernels, AVX-512/NEON, CI perf threshold, worker-count tuning.
+**P2 — fused quantized kernels: DONE for everything testable here.** Session 7
+landed the S7 remainders: blocked prefill with bit-identical logits, Q4_0/Q5_K
+fused kernels, the criterion baseline + perf gate, and worker-count tuning.
+AVX-512/NEON still need hardware. Gate report: `docs/parity/p2-gate.md`.
 
 ## Recent decisions
 
-- Q8_0/Q8_K activation quantization now feeds fused AVX2 kernels for Q8_0,
-  Q4_K and Q6_K weights; scalar fallback stays portable.
-- A persistent rayon pool replaces spawn-per-matvec threading (ADR 0008);
-  spawn overhead made 16 threads slower than 1 before the change.
-- The Q4_K-vs-f32 self-parity error grows with position (f32 rounding through
-  28 layers); the gate is measured on the first step, with multi-token top-1
-  and the llama.cpp parity run as external evidence.
-- `scripts/parity.sh` gained `COSINE_FLOOR`/`TOP1_MIN`; the Q4_K oracle run
-  gates on top-1 (P2) with a 0.99 cosine sanity floor.
+- Blocked prefill = `ops::matvec_multi` (row-block parallel, prompt tokens
+  inner) + `Qwen3Engine::block_forward`; projections batched, per-token
+  attention/KV order unchanged, so logits are bit-identical (gate: cosine
+  1.000000000 and exact equality). Prefill 3.21× at 39 tokens, 2.67× at 282
+  (attention stays O(N²)).
+- Q4_0×Q8_0 and Q5_K×Q8_K kernels landed; Q5_K dequantization/dot_row added.
+  Q4_0's kernel-gate floor is 2.5× because its dequant baseline is cheap.
+- Software prefetch and four-chain accumulator blocking were A/B-benchmarked;
+  the result is inconclusive (unchanged dequant baselines drifted −25%…+28%),
+  so the simpler S6 form ships. The experiment is recorded, not claimed.
+- `ops::thread_count()` defaults to physical cores (8 on the 6800HS); every gate
+  script pins `INF_THREADS=16` so the north-star profile is unchanged.
+- Perf policy: committed criterion baseline + fused/dequant ratio tripwire
+  (`scripts/perf-check.sh`, 50% — cross-run noise is 30–70%); the precise ratio
+  floors are the in-process kernel gate that CI enforces.
 
 ## In progress
 
-- Nothing; the S6 burst is closed pending the commit described below.
+- Nothing; the S7 burst is complete pending the review re-check and commit.
 
 ## Next
 
-1. S7: blocked prefill GEMM, AVX-512 runtime dispatch (needs hardware),
-   NEON compile path (needs an ARM host), Q5_K loader.
-2. S7: criterion baseline committed + CI regression threshold; tune the
-   default worker count (8 threads beats 16 on the 6800HS under load).
-3. P3: Qwen3.5 hybrid (GDN, partial RoPE, zero-centered norms, thinking, MTP)
-   per the roadmap, starting with the qwen35 graph and parity assets.
-4. Fetch Qwen3-Embedding-0.6B; re-run embedding sanity on real weights; pin
-   the reranker GGUF before Phase 6.
+1. P3: Qwen3.5 hybrid graph (GDN, partial RoPE, zero-centered QK-norm, thinking,
+   MTP) and qwen35 parity assets; gate ≥30 tok/s CPU Q4_K_M on the 0.8B flagship.
+   Qwen3.5 weights are not fetched yet (`scripts/fetch-models.sh`).
+2. P3 parity needs the Qwen3.5 tokenizer differential (the Qwen3 one is 200/200).
+3. Optional: token-blocked prefill micro-kernel (reuse decoded weights across
+   2–4 tokens) to lift long-prompt prefill beyond 2.67×.
+4. Fetch Qwen3-Embedding-0.6B, re-run embedding sanity on real weights, pin the
+   reranker GGUF before Phase 6.
 
 ## Blockers
 
-- None. Artifacts: `/var/tmp/opencode/bench/p2/`,
-  `/var/tmp/opencode/parity/qwen3-0.6b-q4_k_m/`,
-  `/var/tmp/opencode/parity/qwen3-0.6b-q8_0-p2/`,
+- None. AVX-512/NEON kernels are blocked on validating hardware only.
+  Artifacts: `/var/tmp/opencode/bench/p2-s7c/`,
+  `/var/tmp/opencode/parity/qwen3-0.6b-{q4_k_m,q8_0}-s7/`,
   `/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/`.

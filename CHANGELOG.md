@@ -6,6 +6,56 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 7, P2 S7 remainders)
+
+- Blocked prefill: `ops::matvec_multi` projects all prompt tokens per weight-row
+  block (weights stay L1-hot) and `Qwen3Engine::block_forward` runs a batched
+  per-layer forward with unchanged per-token QK-norm/RoPE/KV/attention.
+  `Qwen3Session::prefill` uses it; logits are bit-identical to per-token decode
+  (new `crates/engine/tests/prefill_batch.rs`, exact equality) and prefill is
+  3.21× faster on a 39-token prompt (2.67× at 282 tokens; a second run measured
+  2.70×/2.32×).
+- Fused Q4_0×Q8_0 and Q5_K×Q8_K AVX2 kernels with scalar references, Q5_K
+  dequantization and `dot_row` support, `Q4_0_BLOCK_BYTES`/`Q5_K_BLOCK_BYTES`,
+  synthetic tensor generators, tail tests, and dispatch coverage.
+- `ops::thread_count()` defaults to physical cores (`/proc/cpuinfo`) instead of
+  all logical CPUs — decode is memory-bound and 16 SMT threads were slower than
+  8 on the 6800HS; gate scripts still pin `INF_THREADS=16`.
+- Perf regression workflow: `scripts/bench-baseline.sh` writes
+  `benchmarks/criterion-baseline.json` (12 cases, fused/dequant ratios, host,
+  commit, criterion args); `scripts/perf-check.sh` rejects host/args mismatches
+  and stale or incomplete case sets and fails when a fused/dequant ratio drops
+  more than 50% (a coarse tripwire — cross-run noise on this laptop is 30–70%,
+  so the precise floors are the in-process kernel gate). CI runs the
+  machine-independent kernel ratio gate (`INF_THREADS=2`, per-dtype floors) plus
+  baseline schema validation.
+- Per-dtype kernel-gate floors: Q4_0 is held to 2.5× because its dequant-f32
+  baseline is much cheaper per byte; the K-quants and Q8_0 keep the 3× floor.
+
+### Changed (Session 7)
+
+- `scripts/bench.sh` reports the Q4_0 floor and keeps the 16-thread default;
+  `kernel_gate` cases now include Q5_K and Q4_0.
+- Measured, no reproducible effect: explicit `_mm_prefetch` of the next weight
+  block and four accumulator chains for Q4_K/Q6_K. The A/B re-run is
+  inconclusive because the unchanged dequant baselines drifted −25%…+28% between
+  runs; the shipped kernels keep the S6-gated two-chain form. Logged in
+  `docs/parity/p2-gate.md`.
+
+### Verified (Session 7)
+
+- `cargo test --workspace`: 92 passed, 0 failed; fmt + clippy clean.
+- Kernel gate (16T): Q4_K 10.70×/12.56×, Q6_K 9.27×, Q8_0 3.39×, Q5_K 9.74×,
+  Q4_0 4.19×; single-thread 21.28–28.91× for the K-quants, Q8_0 6.42×, Q4_0
+  7.39×.
+- Q4_K self-parity first-step cosine 0.99996769, top-1 5/5.
+- llama.cpp parity: Q4_K_M 0.997574 / top-1 5/5 / chat 0.998166; Q8_0 min
+  0.999505, top-1 5/5, chat 0.999768.
+- `scripts/modes-check.sh`: 200 tokens at 29.21 tok/s, diversity 0.57, top
+  5-gram 0.65%; embedding 0.8902 > 0.7973.
+- `scripts/perf-check.sh`: all 6 fused/dequant ratios within the 50% tripwire
+  (12-case baseline; drift +5.3%…+67.1% on a loaded laptop).
+
 ### Added (Session 6, P2 fused kernels)
 
 - Q8_0 and Q8_K activation quantization (`quant.rs`) with llama.cpp's

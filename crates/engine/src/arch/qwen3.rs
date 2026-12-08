@@ -416,6 +416,45 @@ impl Qwen3Engine {
         }
     }
 
+    /// Batched projection for prefill: `n_tokens` activation rows at once.
+    fn matvec_multi(
+        &self,
+        info: &TensorInfo,
+        xs: &[f32],
+        n_tokens: usize,
+        out: &mut [f32],
+    ) -> Result<(), Qwen3Error> {
+        if xs.len() != n_tokens * info.n_cols || out.len() != n_tokens * info.n_rows {
+            return Err(Qwen3Error::Shape {
+                tensor: info.name.clone(),
+                expected: format!("{} rows of {}", n_tokens, info.n_rows * info.n_cols),
+                got: format!("input {} / output {}", xs.len(), out.len()),
+            });
+        }
+        if self.reference_f32 {
+            for t in 0..n_tokens {
+                ops::matvec_dequant_weights(
+                    info.dtype,
+                    self.tensor_bytes(info),
+                    info.n_rows,
+                    &xs[t * info.n_cols..(t + 1) * info.n_cols],
+                    &mut out[t * info.n_rows..(t + 1) * info.n_rows],
+                )
+                .map_err(Qwen3Error::Kernel)?;
+            }
+            return Ok(());
+        }
+        ops::matvec_multi(
+            info.dtype,
+            self.tensor_bytes(info),
+            info.n_rows,
+            xs,
+            n_tokens,
+            out,
+        )
+        .map_err(Qwen3Error::Kernel)
+    }
+
     fn embedding_row(&self, token: u32) -> Result<Vec<f32>, Qwen3Error> {
         let info = &self.token_embd;
         let row = token as usize;
@@ -438,6 +477,131 @@ impl Qwen3Engine {
         let output = self.output.as_ref().unwrap_or(&self.token_embd);
         self.matvec(output, hidden, &mut logits)?;
         Ok(logits)
+    }
+
+    /// Blocked prefill: run `n_tokens` positions through every layer with
+    /// batched projections.
+    ///
+    /// `x` holds `n_tokens` row-major hidden states, filled with the token
+    /// embeddings on entry and overwritten in place. Each projection processes
+    /// all prompt tokens together, so a weight row is decoded once per row block
+    /// and reused across the prompt instead of being re-streamed per token.
+    /// Per-token work (QK-norm, RoPE, KV append, causal attention) is unchanged
+    /// and runs in position order, which keeps the logits identical to the
+    /// decode loop.
+    fn block_forward(
+        &self,
+        tokens: &[u32],
+        start_pos: usize,
+        cache: &mut KvCache,
+        x: &mut [f32],
+    ) -> Result<(), Qwen3Error> {
+        let cfg = &self.config;
+        let n_tokens = tokens.len();
+        let n_embd = cfg.n_embd;
+        let head_dim = cfg.head_dim;
+        let group = cfg.head_groups();
+        let scale = 1.0 / (head_dim as f32).sqrt();
+        let q_dim = cfg.q_dim();
+        let kv_dim = cfg.kv_dim();
+        let n_ff = cfg.n_ff;
+        let end_pos = start_pos + n_tokens;
+        if end_pos > self.rope.max_positions() {
+            return Err(Qwen3Error::ContextOverflow {
+                position: end_pos - 1,
+                limit: self.rope.max_positions(),
+            });
+        }
+        if x.len() != n_tokens * n_embd {
+            return Err(Qwen3Error::Shape {
+                tensor: "hidden_state".to_string(),
+                expected: format!("{}x{n_embd}", n_tokens),
+                got: format!("{} values", x.len()),
+            });
+        }
+
+        let mut xn = vec![0.0f32; n_tokens * n_embd];
+        let mut q = vec![0.0f32; n_tokens * q_dim];
+        let mut k = vec![0.0f32; n_tokens * kv_dim];
+        let mut v = vec![0.0f32; n_tokens * kv_dim];
+        let mut attn = vec![0.0f32; n_tokens * q_dim];
+        let mut proj = vec![0.0f32; n_tokens * n_embd];
+        let mut gate = vec![0.0f32; n_tokens * n_ff];
+        let mut up = vec![0.0f32; n_tokens * n_ff];
+        let mut act = vec![0.0f32; n_tokens * n_ff];
+        let mut scores = vec![0.0f32; end_pos];
+
+        for layer in 0..cfg.n_layer {
+            let lw = &self.layers[layer];
+
+            for t in 0..n_tokens {
+                let r = t * n_embd;
+                xn[r..r + n_embd].copy_from_slice(&x[r..r + n_embd]);
+                ops::rmsnorm_inplace(&mut xn[r..r + n_embd], &lw.attn_norm, cfg.rms_eps);
+            }
+            self.matvec_multi(&lw.q, &xn, n_tokens, &mut q)?;
+            self.matvec_multi(&lw.k, &xn, n_tokens, &mut k)?;
+            self.matvec_multi(&lw.v, &xn, n_tokens, &mut v)?;
+
+            for t in 0..n_tokens {
+                let pos = start_pos + t;
+                let qr = t * q_dim;
+                let kr = t * kv_dim;
+                for head in 0..cfg.n_head {
+                    let base = qr + head * head_dim;
+                    ops::rmsnorm_inplace(&mut q[base..base + head_dim], &lw.q_norm, cfg.rms_eps);
+                }
+                for head in 0..cfg.n_head_kv {
+                    let base = kr + head * head_dim;
+                    ops::rmsnorm_inplace(&mut k[base..base + head_dim], &lw.k_norm, cfg.rms_eps);
+                }
+                self.rope.apply(&mut q[qr..qr + q_dim], cfg.n_head, pos);
+                self.rope.apply(&mut k[kr..kr + kv_dim], cfg.n_head_kv, pos);
+                cache.append(layer, &k[kr..kr + kv_dim], &v[kr..kr + kv_dim]);
+
+                let attn_row = &mut attn[qr..qr + q_dim];
+                attn_row.fill(0.0);
+                for head in 0..cfg.n_head {
+                    let kv_head = head / group;
+                    let q_head = &q[qr + head * head_dim..qr + (head + 1) * head_dim];
+                    for (s, score) in scores[..=pos].iter_mut().enumerate() {
+                        let key = cache.key(layer, s);
+                        *score =
+                            ops::dot(q_head, &key[kv_head * head_dim..(kv_head + 1) * head_dim])
+                                * scale;
+                    }
+                    ops::softmax_inplace(&mut scores[..=pos]);
+                    let out_head = &mut attn_row[head * head_dim..(head + 1) * head_dim];
+                    for (s, &p) in scores[..=pos].iter().enumerate() {
+                        let value = cache.value(layer, s);
+                        let v_head = &value[kv_head * head_dim..(kv_head + 1) * head_dim];
+                        for (o, vv) in out_head.iter_mut().zip(v_head) {
+                            *o += p * vv;
+                        }
+                    }
+                }
+            }
+            self.matvec_multi(&lw.o, &attn, n_tokens, &mut proj)?;
+            for (xi, p) in x.iter_mut().zip(&proj) {
+                *xi += p;
+            }
+
+            for t in 0..n_tokens {
+                let r = t * n_embd;
+                xn[r..r + n_embd].copy_from_slice(&x[r..r + n_embd]);
+                ops::rmsnorm_inplace(&mut xn[r..r + n_embd], &lw.ffn_norm, cfg.rms_eps);
+            }
+            self.matvec_multi(&lw.gate, &xn, n_tokens, &mut gate)?;
+            self.matvec_multi(&lw.up, &xn, n_tokens, &mut up)?;
+            for i in 0..n_tokens * n_ff {
+                act[i] = ops::silu(gate[i]) * up[i];
+            }
+            self.matvec_multi(&lw.down, &act, n_tokens, &mut proj)?;
+            for (xi, p) in x.iter_mut().zip(&proj) {
+                *xi += p;
+            }
+        }
+        Ok(())
     }
 
     fn step_hidden(
@@ -736,22 +900,51 @@ impl<'a> Qwen3Session<'a> {
     }
 
     /// Feed a prompt and return the final position's logits.
+    ///
+    /// Prompts run through the blocked prefill path: all positions are
+    /// projected in one batched sweep per layer, and only the final position
+    /// costs a vocabulary projection. The logits are identical to feeding the
+    /// tokens one at a time ([`Self::decode`]) because every dot keeps the same
+    /// kernel and accumulation order per `(row, token)` pair.
     pub fn prefill(&mut self, tokens: &[u32]) -> Result<Vec<f32>, Qwen3Error> {
         if tokens.is_empty() {
             return Err(Qwen3Error::EmptyPrompt);
         }
-        let mut logits = Vec::new();
-        for &token in tokens {
-            logits = self.decode(token)?;
+        let engine = self.engine;
+        let n_embd = engine.config.n_embd;
+        let mut x = vec![0.0f32; tokens.len() * n_embd];
+        for (t, &token) in tokens.iter().enumerate() {
+            let row = engine.embedding_row(token)?;
+            x[t * n_embd..(t + 1) * n_embd].copy_from_slice(&row);
         }
-        Ok(logits)
+        // A failed block forward can leave per-layer KV appends behind without
+        // advancing `pos`; roll the cache back so the session stays usable.
+        if let Err(error) = engine.block_forward(tokens, self.pos, &mut self.cache, &mut x) {
+            self.cache.truncate(self.pos);
+            return Err(error);
+        }
+        self.pos += tokens.len();
+
+        let last = &mut x[(tokens.len() - 1) * n_embd..tokens.len() * n_embd];
+        ops::rmsnorm_inplace(last, &engine.output_norm, engine.config.rms_eps);
+        engine.logits_from_hidden(last)
     }
 
     /// Feed one token at the next position.
+    ///
+    /// On error the KV cache is rolled back to the last good position, so a
+    /// failed step does not poison the session.
     pub fn decode(&mut self, token: u32) -> Result<Vec<f32>, Qwen3Error> {
-        let logits = self.engine.step(token, self.pos, &mut self.cache)?;
-        self.pos += 1;
-        Ok(logits)
+        match self.engine.step(token, self.pos, &mut self.cache) {
+            Ok(logits) => {
+                self.pos += 1;
+                Ok(logits)
+            }
+            Err(error) => {
+                self.cache.truncate(self.pos);
+                Err(error)
+            }
+        }
     }
 
     /// Next absolute position.

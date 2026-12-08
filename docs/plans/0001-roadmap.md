@@ -22,7 +22,7 @@ Estimated total: **≈18 sessions (S0–S17), 1–2 months**.
 |---|---|---|---|
 | **P0** | S0 (bootstrap) | Research, spec, ADRs, roadmap, scaffold | `cargo test --workspace` + JSON/script checks + review panel |
 | **P1** | S1–S2 | Engine foundations; Qwen3 dense end-to-end; tokenizer parity; embedding mode | `parity.sh` (CPU, Qwen3-0.6B Q8_0): cosine ≥ 0.999, top-1 ≥ 4/5; tokenizer fuzz 100% |
-| **P2** | S3–S4 | Fused Q4_K/Q6_K/Q8_0 kernels, Q8 activations, AVX2 + threading (AVX-512 deferred to S7) | `bench --bench quant`: ≥ 3× decode vs dequant-f32; Q4_K logits cosine ≥ 0.9995 vs f32 ref |
+| **P2** | S3–S4 | Fused Q4_K/Q6_K/Q8_0/Q5_K/Q4_0 kernels, Q8 activations, blocked prefill, AVX2 + threading (AVX-512/NEON deferred until validating hardware) | `scripts/bench.sh`: ≥ 3× decode vs dequant-f32 (Q4_0 2.5×); Q4_K logits cosine ≥ 0.9995 vs f32 ref |
 | **P3** | S5–S6 | Qwen3.5 hybrid: GDN, partial RoPE, zero-centered norms, thinking, MTP | `parity.sh` (Qwen3.5-0.8B, CPU): top-1 ≥ 4/5, cosine ≥ 0.999; GDN recurrent vs chunked ≤ 1e-4 |
 | **P4** | S7–S8 | wgpu backend: quant GEMM/GEMV, attention, GDN, KV, parity + perf | `parity.sh --backend wgpu`; `bench.sh`: ≥ 100 tok/s on 3050M, VRAM < 2 GB at 8k |
 | **P5** | S9 | OpenAI-compatible server, embeddings, cancellation, Tauri bridge spike | `api-smoke.sh`: streaming chat + embeddings via an OpenAI client; `cargo test -p inf-server` |
@@ -70,37 +70,42 @@ by margin); coherent 200-token generation.
 
 ### P2 — Fused quantized kernels (S3–S4)
 
-**Status (2026-12-09, Session 6): gate-critical path landed; S7 remainders
-listed below.** Gate report: `docs/parity/p2-gate.md`.
+**Status (2026-12-09, Session 7): gate-critical path and S7 remainders landed
+except the untestable SIMD paths.** Gate report: `docs/parity/p2-gate.md`.
 
 Landed: Q8_0/Q8_K activation quantization with llama.cpp conventions; fused
-AVX2+FMA kernels for Q8_0×Q8_0, Q4_K×Q8_K and Q6_K×Q8_K (2–4 accumulators,
-runtime dispatch, scalar fallback); `ops::matvec` on the fused path with the
-dequantize-to-f32 baseline behind `matvec_dequant_f32`; a persistent rayon
-worker pool (ADR 0008); criterion benches (`crates/engine/benches/decode.rs`);
-`crates/engine/tests/kernel_gate.rs` (≥3× floor) and
-`crates/engine/tests/q4k_self_parity.rs` (first-step cosine floor); Q4_K_M
-self-parity + llama.cpp top-1 5/5; Q8_0 parity re-run improved to 0.999505;
-`scripts/bench.sh` (kernel gate 4.01–12.28× at 16 threads); 200-token decode
-at 26.30 tok/s (4.5× over P1's 5.80) and 128-token decode at 28.59 tok/s at 16
-threads on the recorded loaded run.
+AVX2+FMA kernels for Q8_0×Q8_0, Q4_K×Q8_K and Q6_K×Q8_K (runtime dispatch,
+scalar fallback); `ops::matvec` on the fused path with the dequantize-to-f32
+baseline behind `matvec_dequant_f32`; a persistent rayon pool (ADR 0008);
+criterion benches; `crates/engine/tests/kernel_gate.rs` and
+`crates/engine/tests/q4k_self_parity.rs`; Q4_K_M self-parity + llama.cpp
+top-1 5/5; Q8_0 parity min 0.999505 (P2 and S7 re-run), chat 0.999768.
 
-Remaining (S7): blocked prefill GEMM (also the roadmap's batch parallelism),
-software prefetch, wider register blocking (Q4_K/Q6_K use two accumulator
-chains, Q8_0 four), Q4_0/Q5_K fused kernels, AVX-512 dispatch and NEON compile
-path (no hardware in this workspace to validate), CI perf-regression threshold
-against a committed criterion baseline, and worker-count/SMT tuning.
+S7 additions: blocked prefill (`ops::matvec_multi` + `Qwen3Engine::block_forward`)
+with a bit-identical logits gate (`tests/prefill_batch.rs`) and 3.21× faster
+prefill at 39 tokens (2.67× at 282); fused Q4_0×Q8_0 and Q5_K×Q8_K kernels with
+scalar references and Q5_K dequantization; per-dtype kernel-gate floors; a
+committed criterion baseline (`benchmarks/criterion-baseline.json`) with
+`scripts/bench-baseline.sh` / `scripts/perf-check.sh` (ratio tripwire) and the
+machine-independent ratio gate in CI; the default worker count now follows
+physical cores (8 on the 6800HS) while gates pin `INF_THREADS=16`.
+
+Measured with no reproducible effect (recorded in the gate report): software
+prefetch and four accumulator chains for Q4_K/Q6_K; the A/B is inconclusive
+because unchanged dequant baselines drifted −25%…+28% between runs, so the
+simpler two-chain form ships. Deferred with reasons: AVX-512 dispatch and NEON
+kernels (no validating hardware in this workspace).
 
 - Packed tensor registry (no dequantize-to-f32), per-tensor dtypes.
-- Q4_K/Q6_K/Q8_0/Q4_0/Q5_K loaders; Q8_0 activation quantization.
-- Fused `vec_dot` microkernels: AVX2+FMA first, AVX-512 dispatch, NEON compile
-  path; 4–6 accumulators, register blocking, prefetch; thread pool over rows and
-  batches; blocked prefill GEMM.
+- Q4_K/Q6_K/Q8_0/Q4_0/Q5_K loaders; Q8_0/Q8_K activation quantization.
+- Fused `vec_dot` microkernels: AVX2+FMA; thread pool over rows; blocked
+  prefill over rows × prompt tokens.
 - Criterion benches with a committed baseline; regression threshold in CI.
 
-**Gate:** decode ≥ 3× the dequant-f32 baseline at equal threads; Q4_K logits
-cosine ≥ 0.9995 vs the f32 reference; llama.cpp Q4_K parity top-1 ≥ 4/5;
-memory reduction documented in `docs/BENCHMARKS.md`.
+**Gate:** decode ≥ 3× the dequant-f32 baseline at equal threads (Q4_0, whose
+dequant baseline is much cheaper, at 2.5×); Q4_K logits cosine ≥ 0.9995 vs the
+f32 reference; llama.cpp Q4_K parity top-1 ≥ 4/5; memory reduction documented
+in `docs/BENCHMARKS.md`.
 
 ### P3 — Qwen3.5 hybrid (S5–S6)
 

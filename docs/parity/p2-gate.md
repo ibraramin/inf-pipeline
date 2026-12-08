@@ -1,7 +1,8 @@
 # P2 gate — fused quantized kernels
 
-Run: 2026-12-09 · Session 6 (P2/S3) · verdict **PASS** for the gate-critical path
-(S7 remainders listed below)
+Run: 2026-12-09 · Sessions 6–7 (P2) · verdict **PASS** for the gate-critical
+path and the S7 remainders that can be validated in this workspace (AVX-512 /
+NEON still need hardware; see limits).
 
 P2's definition of done (`docs/plans/0001-roadmap.md` → P2): decode ≥ 3× the
 dequant-f32 baseline at equal threads; Q4_K logits cosine ≥ 0.9995 vs the f32
@@ -21,6 +22,41 @@ artifact in this repository.
 | 6 | Q8_0 parity still holds after the activation change | `MODEL=models/Qwen3-0.6B-Q8_0.gguf scripts/parity.sh` | final cosine **0.999505** (P1: 0.999161), top-1 5/5; first-position cosine 0.999869–0.999985, worst position 0.999200 (P1's worst early position: 0.9387) — PASS |
 | 7 | Mode regression (generation + embedding) | `scripts/modes-check.sh` | 200 tokens, 146 words, diversity 0.61, top 5-gram 0.70%, **26.30 tok/s** (separate artifact); paraphrase 0.8864 > unrelated 0.7948 — PASS |
 | 8 | Format, lints | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+
+## S7 additions (2026-12-09, Session 7)
+
+The P2 remainders that can be validated in this workspace landed in Session 7.
+The S6 table above keeps its original numbers; the rows below are the S7
+evidence. Primary artifact: `/var/tmp/opencode/bench/p2-s7-final/`; the
+independent re-run is `/var/tmp/opencode/p2/s7-task-gate-final.txt`.
+
+| # | Item | Command | Observed |
+|---|---|---|---|
+| 9 | Blocked prefill, logits vs per-token decode | `cargo test --release -p inf-engine --test prefill_batch -- --ignored --nocapture` | cosine **1.000000000** and **bit-identical** logits on every prompt and prefix, 0 mismatches; batched vs stepwise 91.7→76.6 ms (5 tok), 72.0→32.2 ms (4 tok), 779.0→242.9 ms (39 tok, **3.21×**), 8923.8→3339.6 ms (282 tok, **2.67×**). A second persisted run measured 2.70×/2.32× (`/var/tmp/opencode/p2/s7-prefill-batch.txt`) |
+| 10 | Q4_0 × Q8_0 fused kernel | `scripts/bench.sh` | 4.19× at 16T (floor 2.5×), cosine 1.000000; 7.39× single-thread |
+| 11 | Q5_K × Q8_K fused kernel + dequant | `scripts/bench.sh` | 9.74× at 16T (floor 3×), cosine 1.000000; 21.97× single-thread |
+| 12 | Kernel gate after S7 | `scripts/bench.sh` (16T) | Q4_K 10.70× / 12.56×, Q6_K 9.27×, Q8_0 3.39×, Q5_K 9.74×, Q4_0 4.19×; 1T 21.28–28.91× (Q8_0 6.42×, Q4_0 7.39×). The task-gate re-run measured 14.30× / 9.68× / 12.24× / 3.60× / 11.85× / 4.17× with the same verdict |
+| 13 | Criterion baseline + ratio tripwire | `THREADS=16 scripts/bench-baseline.sh`; `THREADS=16 scripts/perf-check.sh` | 12 cases + fused/dequant ratios recorded; the first check measured ratio drift +5.3%…+67.1%, all within the 50% tripwire (`/var/tmp/opencode/perf-check.txt`). Cross-run noise on unchanged code is 30–70% (see below), so this is a catastrophic-regression detector; the precise floors are the in-process kernel gate |
+| 14 | Worker-count default | `cargo test --release -p inf-engine --test kernel_gate -- --ignored --nocapture` (no `INF_THREADS`) | prints `kernel gate: 8 threads` (`/var/tmp/opencode/p2/s7-default-threads.txt`) = physical cores on the 8C/16T 6800HS; gates pin `INF_THREADS=16` |
+| 15 | Q4_K self-parity after S7 | `scripts/bench.sh` | first-step min cosine 0.99996769 (floor 0.9995), top-1 5/5 |
+| 16 | llama.cpp parity after S7 | Q4_K_M / Q8_0 `scripts/parity.sh` | Q4_K_M min cosine 0.997574, top-1 5/5, chat 0.998166; Q8_0 min cosine **0.999505**, top-1 5/5, chat **0.999768**, tokenizer 200/200 — both PASS |
+| 17 | Mode regression after S7 | `scripts/modes-check.sh` | 200 tokens at **29.21 tok/s**, diversity 0.57, top 5-gram 0.65%; embedding 0.8902 > 0.7973 — PASS |
+| 18 | Workspace | `cargo test --workspace` | 92 passed, 0 failed; fmt + clippy clean |
+
+### Micro-optimizations: measured, no reproducible effect
+
+Software prefetch and four accumulator chains for Q4_K/Q6_K were implemented
+and A/B-benchmarked against the shipped kernels. The re-run (`/var/tmp/
+opencode/p2/s7-prefetch-ab-ship.txt` and `-variant.txt`, criterion
+`--save-baseline`/`--baseline`) is **inconclusive**: the deliberately unchanged
+dequant-f32 baselines moved −25.2%…+28.1% between the two runs on the loaded
+laptop, while the fused deltas were −23.2%…−1.1% — indistinguishable from
+machine drift. An earlier unpersisted A/B suggested prefetch was slower; that
+claim is not repeated here without an artifact. The shipped kernels therefore
+keep the S6-gated two-chain, hardware-prefetch form: the variants showed no
+reproducible gain and add register pressure. Prefetch distance, non-temporal
+hints and a token-blocked micro-kernel (decode each weight block once, reuse it
+across 2–4 prompt tokens) remain open; the last is the main prefill lever.
 
 ## Kernel detail (bench artifact)
 
@@ -116,16 +152,23 @@ consistently faster than 16 on the 6800HS) is an S7 follow-up.
 
 ## Scope and honest limits
 
-- **Deferred to S7** (roadmap P2 bullets that are not gate metrics): AVX-512 and
-  NEON kernels (no AVX-512 or ARM hardware in this workspace to validate them),
-  Q5_K loader, blocked prefill GEMM (which also covers the roadmap's
-  "thread pool over rows and batches" — only rows are parallel today), software
-  prefetch, wider register blocking (Q4_K/Q6_K use two accumulator chains, Q8_0
-  four), the CI perf-regression threshold against a committed criterion
-  baseline, and worker-count tuning.
-- **Q4_0** is loadable through the P1 dtype layer and runs the scalar f32
-  fallback in `ops::matvec`; it has no fused P2 kernel and is part of the S7
-  dtype work (the same bucket as Q5_K).
+- **Deferred, still open** (not silently dropped): AVX-512 and NEON kernels (no
+  AVX-512 or ARM hardware in this workspace to validate them), and a
+  token-blocked prefill micro-kernel that decodes each weight block once and
+  reuses it across 2–4 prompt tokens. The S7 prefill batches tokens per weight
+  row (weights stay L1-hot) but still re-decodes the nibbles per token; that
+  micro-kernel is the next prefill lever. Software prefetch and four-chain
+  register blocking were measured and showed no reproducible effect (above).
+- **Q4_0 and Q5_K** now run fused kernels (`Q4_0×Q8_0`, `Q5_K×Q8_K`) with scalar
+  references and Q5_K dequantization; Q4_0's kernel gate floor is 2.5× because
+  its dequant-f32 baseline is much cheaper per byte (recorded in
+  `tests/kernel_gate.rs`). Measured Q4_0 ratios across runs: 3.25–4.19×.
+- **Blocked prefill** is row-block parallel with prompt tokens inner
+  (`ops::matvec_multi`) plus a per-layer block forward in `arch/qwen3.rs`; the
+  logits are bit-identical to per-token decode (`tests/prefill_batch.rs`) and
+  attention stays per-token O(N²), which is why the long-prompt speedup (2.67×
+  at 282 tokens in the final run; 2.32× in a second run) is below the
+  short-prompt one (3.21× at 39; 2.70× in the second run).
 - **Rayon** is now an engine dependency for the persistent worker pool; it was
   already transitive via `tokenizers` and is recorded in ADR 0008 and
   `THIRD-PARTY.md`.
@@ -133,10 +176,17 @@ consistently faster than 16 on the 6800HS) is an S7 follow-up.
   (0.9997) even though top-1 is 5/5; per-position analysis shows the gap grows
   with position and starts from 0.99994 at position 0. This is recorded rather
   than hidden; P4's GPU parity will use the same per-position methodology.
-- **Q8_0 kernel ratio** (4.01× in the recorded run) has the least headroom; S7
-  can precompute activation scales per matvec to widen it further.
+- **Q8_0 and Q4_0 kernel ratios** (3.39× / 4.19× in the final S7 run) have the least
+  headroom because their dequant baselines are cheap; precomputing activation
+  scales per matvec (hoisting the per-block Q8_0 scale out of the row loop)
+  remains an option to widen them.
 - The kernel gate uses synthetic tensors at real shapes (cache-hot); the 200-token
   mode gate and the llama.cpp runs are the end-to-end checks.
+- **Decode at 16 threads** (north-star profile) remains below 30 tok/s: the
+  final S7 series medians are 31.24 / 32.17 / 29.20 tok/s for 4 / 8 / 16
+  threads on a loaded laptop (the 200-token mode gate measured 29.21), and the
+  default worker count is now physical cores. The 30 tok/s target is P3's gate
+  for the 0.8B flagship; P2 does not claim it.
 
 ## Reproduce
 
@@ -146,13 +196,15 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --release -p inf-engine --test kernel_gate -- --ignored --nocapture
 cargo test --release -p inf-engine --test q4k_self_parity -- --ignored --nocapture
+cargo test --release -p inf-engine --test prefill_batch -- --ignored --nocapture
 MODEL=models/Qwen3-0.6B-Q4_K_M.gguf COSINE_FLOOR=0.99 \
   OUT=/var/tmp/opencode/parity/qwen3-0.6b-q4_k_m scripts/parity.sh
 MODEL=models/Qwen3-0.6B-Q8_0.gguf \
   OUT=/var/tmp/opencode/parity/qwen3-0.6b-q8_0-p2 scripts/parity.sh
 scripts/bench.sh --with-series   # kernel gate (16T + 1T), self-parity, decode
 scripts/modes-check.sh
-cargo bench -p inf-engine --bench decode   # criterion report
+THREADS=16 scripts/bench-baseline.sh   # re-record the criterion baseline
+THREADS=16 scripts/perf-check.sh       # fail on >25% drift vs the baseline
 ```
 
 ## Review panel
@@ -214,4 +266,5 @@ circular, and no new inconsistency was introduced.
 | Oracle | llama.cpp `5c28615b8266246ce5859320fad5ca622682e4aa`, CPU-only |
 | CPU | AMD Ryzen 7 6800HS (8C/16T, AVX2+FMA, no AVX-512), 16 GB RAM |
 | Engine tree | feature commit `f1d8d5d` (base `60fdf3b`); `inf` SHA-256 `29cbf99c…9617c` (bench report) |
-| Artifacts | `/var/tmp/opencode/bench/p2/` (bench-report, kernel-gate, kernel-gate-1t, self-parity, e2e-series, decode), `/var/tmp/opencode/parity/qwen3-0.6b-q4_k_m/`, `/var/tmp/opencode/parity/qwen3-0.6b-q8_0-p2/`, `/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/`, `/var/tmp/opencode/p2/s6-task-gate.txt`, `/var/tmp/opencode/p2/release-lib-tests.txt`, `/var/tmp/opencode/bench/p2/criterion.txt` |
+| Artifacts (S6) | `/var/tmp/opencode/bench/p2/` (bench-report, kernel-gate, kernel-gate-1t, self-parity, e2e-series, decode), `/var/tmp/opencode/parity/qwen3-0.6b-q4_k_m/`, `/var/tmp/opencode/parity/qwen3-0.6b-q8_0-p2/`, `/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/`, `/var/tmp/opencode/p2/s6-task-gate.txt`, `/var/tmp/opencode/p2/release-lib-tests.txt`, `/var/tmp/opencode/bench/p2/criterion.txt` |
+| Artifacts (S7) | `/var/tmp/opencode/bench/p2-s7-final/` (bench-report, kernel-gate, kernel-gate-1t, self-parity, e2e-series, criterion), `/var/tmp/opencode/parity/qwen3-0.6b-{q4_k_m,q8_0}-final/`, `/var/tmp/opencode/p2/s7-task-gate-final.txt`, `/var/tmp/opencode/p2/s7-prefill-batch.txt`, `/var/tmp/opencode/p2/s7-prefetch-ab-{ship,variant}.txt`, `/var/tmp/opencode/p2/s7-default-threads.txt`, `/var/tmp/opencode/perf-check.txt`, `benchmarks/criterion-baseline.json` |

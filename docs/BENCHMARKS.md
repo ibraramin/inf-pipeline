@@ -133,3 +133,69 @@ first-position cosines are 0.999937–0.999982 (`first_pos_cos` in
 rounding as documented in the gate report. The Q4_K_M oracle run is gated on
 top-1 with a 0.99 cosine sanity floor; the ≥0.999 threshold in the table above
 remains the Q8_0/BF16 parity target.
+
+### S7 additions (2026-12-09, Session 7)
+
+Artifacts: `/var/tmp/opencode/bench/p2-s7-final/`, parity re-runs under
+`/var/tmp/opencode/parity/*-final/`, modes report
+`/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/modes-report.txt`, evidence logs
+`/var/tmp/opencode/p2/s7-task-gate-final.txt`, `/var/tmp/opencode/perf-check.txt`.
+
+**Kernel gate after the S7 kernels** (`scripts/bench.sh`, 16 threads):
+
+| Case | Fused | Dequant-f32 | Ratio | Floor | Cosine |
+|---|---|---|---|---|---|
+| Q4_K 3072×1024 | 0.030 ms | 0.326 ms | 10.70× | 3× | 1.000000 |
+| Q6_K 1024×3072 | 0.039 ms | 0.360 ms | 9.27× | 3× | 0.999992 |
+| Q8_0 3072×1024 | 0.117 ms | 0.396 ms | 3.39× | 3× | 0.999994 |
+| Q4_K 1024×3072 | 0.036 ms | 0.451 ms | 12.56× | 3× | 1.000000 |
+| Q5_K 3072×1024 | 0.034 ms | 0.335 ms | 9.74× | 3× | 1.000000 |
+| Q4_0 1024×3072 | 0.079 ms | 0.329 ms | 4.19× | 2.5× | 1.000000 |
+
+Single-thread ratios: 21.28–28.91× for the K-quants, Q8_0 6.42×, Q4_0 7.39×.
+Q4_0's floor is 2.5× because its dequant-f32 baseline is much cheaper per byte
+(18 B per 32 values); measured 3.25–4.19× across runs, so it is a regression
+tripwire rather than a 3× target. The independent task-gate re-run measured
+14.30× / 9.68× / 12.24× / 3.60× / 11.85× / 4.17× with the same verdict.
+
+**Prefill** (`tests/prefill_batch.rs`, Q4_K_M, 16 threads): batched prefill is
+**bit-identical** to token-by-token prefill (cosine 1.000000000 and exact
+equality, 0 mismatches) and 3.21× faster on a 39-token prompt (779.0→242.9 ms),
+2.67× on a 282-token prompt (8923.8→3339.6 ms); a second run measured 2.70× and
+2.32×. The long-prompt ratio is lower because attention stays per-token O(N²)
+and the projection kernels re-decode weights per token; a token-blocked
+micro-kernel is the remaining lever.
+
+**Decode** (128-token series, final run): 4T 31.24/31.96/28.90 (median 31.24),
+8T 32.17/31.03/33.96 (median 32.17), 16T 29.20/26.66/30.17 (median 29.20); the
+recorded bench run is 27.82 tok/s and the 200-token mode gate 29.21. The
+north-star ≥30 tok/s CPU target at 16 threads is **not met** on the recorded
+series; it is P3's gate for the 0.8B flagship. `ops::thread_count()` now
+defaults to physical cores (`/proc/cpuinfo`, 8 on the 6800HS; verified by
+`kernel gate: 8 threads` with `INF_THREADS` unset) so an unpinned run uses the
+measured sweet spot; every gate script pins `INF_THREADS=16` for the
+north-star comparison.
+
+**Perf regression workflow**: `scripts/bench-baseline.sh` records the criterion
+`decode_matvec` medians and fused/dequant ratios (12 cases, host, commit,
+criterion args) to `benchmarks/criterion-baseline.json`; `scripts/perf-check.sh`
+reruns the bench, refuses a host/args mismatch, rejects stale or incomplete case
+sets, and fails when a fused/dequant ratio drops more than 50%. The gate is
+ratio-based because absolute times move with machine load: unchanged dequant
+baselines drifted −25%…+28% between two A/B runs and unchanged kernel ratios
+swung +5%…+67% across check runs on this loaded laptop. A failure therefore
+means "investigate", not necessarily "regression"; the precise, load-immune
+floors are the in-process kernel gate (≥3×/2.5×), which is what CI enforces
+(machine-independent, `INF_THREADS=2`, plus baseline-schema validation).
+Absolute-time trends live in the committed baseline JSON. The committed
+baseline was recorded on the S7 working tree before its sign-off commit; the
+JSON records that as `commit: "<parent> (dirty tree)"`, and re-record with
+`scripts/bench-baseline.sh` after any kernel change.
+
+**Micro-optimizations measured, no reproducible effect**: explicit
+`_mm_prefetch` of the next weight block and four accumulator chains for
+Q4_K/Q6_K were A/B-benchmarked against the shipped kernels; the fused deltas
+(−23%…−1%) were indistinguishable from the drift in the deliberately unchanged
+dequant baselines (−25%…+28%) between the two runs. Logs:
+`/var/tmp/opencode/p2/s7-prefetch-ab-ship.txt` and `-variant.txt`. The shipped
+kernels keep the S6-gated two-chain, hardware-prefetch form.

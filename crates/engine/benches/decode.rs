@@ -14,6 +14,8 @@ const CASES: &[(&str, DType, usize, usize)] = &[
     ("q6k_1024x3072", DType::Q6K, 1024, 3072),
     ("q8_0_3072x1024", DType::Q8_0, 3072, 1024),
     ("q4k_1024x3072", DType::Q4K, 1024, 3072),
+    ("q5k_3072x1024", DType::Q5K, 3072, 1024),
+    ("q4_0_1024x3072", DType::Q4_0, 1024, 3072),
 ];
 
 fn bench_matvec(c: &mut Criterion) {

@@ -8,7 +8,7 @@
 use half::f16;
 
 use crate::gguf::DType;
-use crate::quant::{Q8_0_BLOCK_BYTES, QK8_0, QK8_K};
+use crate::quant::{Q4_0_BLOCK_BYTES, Q5_K_BLOCK_BYTES, Q8_0_BLOCK_BYTES, QK8_0, QK8_K};
 
 /// Small deterministic LCG (no external dependency, reproducible across runs).
 struct Lcg(u64);
@@ -43,10 +43,26 @@ pub fn synthetic_activation(n_cols: usize, seed: u64) -> Vec<f32> {
 
 /// Deterministic quantized weight tensor with a valid block layout.
 ///
-/// Only the dtypes used by the kernel gate are supported: `Q8_0`, `Q4K`, `Q6K`.
+/// Only the dtypes used by the kernel gate are supported: `Q8_0`, `Q4_0`,
+/// `Q4K`, `Q5K`, `Q6K`.
 pub fn synthetic_weights(dtype: DType, n_rows: usize, n_cols: usize, seed: u64) -> Vec<u8> {
     let mut rng = Lcg::new(seed);
     match dtype {
+        DType::Q4_0 => {
+            assert!(
+                n_cols.is_multiple_of(QK8_0),
+                "Q4_0 columns must be a multiple of {QK8_0}"
+            );
+            let blocks = n_rows * n_cols / QK8_0;
+            let mut out = Vec::with_capacity(blocks * Q4_0_BLOCK_BYTES);
+            for _ in 0..blocks {
+                out.extend_from_slice(&f16::from_f32(0.02).to_bits().to_le_bytes());
+                for _ in 0..16 {
+                    out.push(rng.next_u32() as u8);
+                }
+            }
+            out
+        }
         DType::Q8_0 => {
             assert!(
                 n_cols.is_multiple_of(QK8_0),
@@ -73,6 +89,28 @@ pub fn synthetic_weights(dtype: DType, n_rows: usize, n_cols: usize, seed: u64) 
                 out.extend_from_slice(&f16::from_f32(0.02).to_bits().to_le_bytes());
                 out.extend_from_slice(&f16::from_f32(0.01).to_bits().to_le_bytes());
                 for _ in 0..12 {
+                    out.push(rng.next_u32() as u8);
+                }
+                for _ in 0..128 {
+                    out.push(rng.next_u32() as u8);
+                }
+            }
+            out
+        }
+        DType::Q5K => {
+            assert!(
+                n_cols.is_multiple_of(QK8_K),
+                "K-quant columns must be a multiple of {QK8_K}"
+            );
+            let blocks = n_rows * n_cols / QK8_K;
+            let mut out = Vec::with_capacity(blocks * Q5_K_BLOCK_BYTES);
+            for _ in 0..blocks {
+                out.extend_from_slice(&f16::from_f32(0.02).to_bits().to_le_bytes());
+                out.extend_from_slice(&f16::from_f32(0.01).to_bits().to_le_bytes());
+                for _ in 0..12 {
+                    out.push(rng.next_u32() as u8);
+                }
+                for _ in 0..32 {
                     out.push(rng.next_u32() as u8);
                 }
                 for _ in 0..128 {

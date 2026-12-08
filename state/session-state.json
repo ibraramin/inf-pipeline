@@ -3,10 +3,10 @@
   "project": "Inf-Pipeline",
   "goal": "A fully local AI workspace proving the whole LLM pipeline: from-scratch Rust inference engine (CPU + wgpu GPU) for Qwen3.5-0.8B, citation-grounded RAG, Tauri desktop app, Windows/Linux installers, config-first customization — every claim backed by a runnable parity, benchmark or evaluation gate.",
   "north_star_ref": "docs/NORTH-STAR.md",
-  "current_phase": "P2 — fused quantized kernels",
-  "phase_status": "p2_gate_critical_landed",
-  "sessions_completed": 6,
-  "sessions_since_alignment_audit": 6,
+  "current_phase": "P2 complete — P3 (Qwen3.5 hybrid) next",
+  "phase_status": "p2_s7_landed_p3_next",
+  "sessions_completed": 7,
+  "sessions_since_alignment_audit": 7,
   "last_alignment_audit": "2026-12-08",
   "decisions": [
     "2026-12-08: New monorepo Inf-Pipeline; engine crate derives from tiny-infer (MIT, attribution in THIRD-PARTY.md) — ADR 0001.",
@@ -45,7 +45,15 @@
     "2026-12-09: Q8_0 parity re-run after activation quantization improved to 0.999505 (P1: 0.999161); the first-position cosines are 0.999869–0.999985 and the worst position is 0.999200 (P1's worst early position was 0.9387), closing the P1 activation-quantization gap.",
     "2026-12-09: 200-token Q4_K_M generation now 26.30 tok/s (P1: 5.80, 4.5×) with diversity 0.61 and top 5-gram 0.70%; embedding sanity unchanged (0.8864 > 0.7948, L2 1.000001). The 128-token bench records 28.59 tok/s at 16T in the recorded loaded run; the persisted series medians are 29.90/32.41/22.60 for 4/8/16 threads (e2e-series.txt). The 16T number is load-sensitive.",
     "2026-12-09: Deferred to S7 (no silent drop): blocked prefill GEMM (also covers batch parallelism), software prefetch, wider register blocking (Q4_K/Q6_K use two accumulator chains, Q8_0 four), Q4_0/Q5_K fused kernels (Q4_0 runs the scalar f32 fallback today), AVX-512 dispatch and NEON compile path (no validating hardware here), CI perf-regression threshold against a committed criterion baseline, worker-count/SMT tuning.",
-    "2026-12-09: Review panel (R1/R2/Q1/Q2) found a release-only OOB in the safe public simd wrappers (debug_assert-only length checks). Fixed with real length assertions, simd::dot returning None on bad pairs/lengths, matvec surfacing Err instead of panicking, a zero-row matvec guard, and tail/zero-block/length-mismatch tests; bench/parity scripts now persist logs, assert the test actually ran, and export INF_THREADS."
+    "2026-12-09: Review panel (R1/R2/Q1/Q2) found a release-only OOB in the safe public simd wrappers (debug_assert-only length checks). Fixed with real length assertions, simd::dot returning None on bad pairs/lengths, matvec surfacing Err instead of panicking, a zero-row matvec guard, and tail/zero-block/length-mismatch tests; bench/parity scripts now persist logs, assert the test actually ran, and export INF_THREADS.",
+    "2026-12-09: S7 blocked prefill landed — ops::matvec_multi (row-block parallel, prompt tokens inner so a weight row stays L1-hot) plus Qwen3Engine::block_forward (batched per-layer projections; per-token QK-norm/RoPE/KV/attention unchanged). Gate crates/engine/tests/prefill_batch.rs asserts exact (bit-identical) logits vs per-token decode and does the same for every prefix; prefill 779.0→242.9 ms at 39 tokens (3.21x), 8923.8→3339.6 ms at 282 tokens (2.67x; a second run measured 2.70x/2.32x, and attention stays per-token O(N^2)).",
+    "2026-12-09: Q4_0×Q8_0 and Q5_K×Q8_K fused AVX2 kernels landed with scalar references, Q5_K dequantization/dot_row support, synthetic tensors and tail tests; kernel-gate cases now include them. Q4_0 is gated at 2.5x (not 3x) because its dequant-f32 baseline is much cheaper per byte; measured 3.25–4.19x across the recorded runs.",
+    "2026-12-09: Software prefetch and four-accumulator-chain blocking were implemented and A/B-benchmarked against the shipped kernels; the result is INCONCLUSIVE — the deliberately unchanged dequant-f32 baselines drifted -25.2%..+28.1% between the two runs (logs /var/tmp/opencode/p2/s7-prefetch-ab-{ship,variant}.txt), so the fused deltas (-23.2%..-1.1%) cannot be attributed to the variant. The simpler S6-gated two-chain, hardware-prefetch form ships; no rejection percentage is claimed.",
+    "2026-12-09: ops::thread_count() now defaults to physical cores via /proc/cpuinfo (8 on the 6800HS) instead of all logical CPUs; decode is memory-bandwidth bound and 16 SMT threads measured slower than 8. Every gate script pins INF_THREADS=16, so the north-star 16-thread profile is unchanged.",
+    "2026-12-09: Perf-regression policy — scripts/bench-baseline.sh records 12 criterion decode_matvec medians plus fused/dequant ratios (host, commit, criterion args) to benchmarks/criterion-baseline.json; scripts/perf-check.sh rejects host/args mismatches and stale or incomplete case sets and fails when a ratio drops >50%. The gate is ratio-based because absolute times move with machine load (unchanged dequant baselines drifted -25%..+28%, unchanged ratios swung +5%..+67%); it is a catastrophic-regression tripwire, while the precise load-immune floors are the in-process kernel gate that CI runs (INF_THREADS=2).",
+    "2026-12-09: S7 re-ran the full evidence set after review fixes: kernel gate 16T Q4_K 10.70x/12.56x, Q6_K 9.27x, Q8_0 3.39x, Q5_K 9.74x, Q4_0 4.19x (single-thread 21.28–28.91x for K-quants, Q8_0 6.42x, Q4_0 7.39x); Q4_K self-parity first-step 0.99996769 top-1 5/5; llama.cpp Q4_K_M 0.997574 top-1 5/5 (chat 0.998166) and Q8_0 min 0.999505 / chat 0.999768; modes 200 tokens at 29.21 tok/s, diversity 0.57, top 5-gram 0.65%, embedding 0.8902 vs 0.7973; workspace 92 tests green.",
+    "2026-12-09: Decode series after S7 (loaded laptop, final run): 4T median 31.24, 8T 32.17, 16T 29.20 tok/s (200-token mode gate 29.21, 128-token bench run 27.82); the 30 tok/s 16-thread north-star target is still not met on the recorded series and remains P3's gate on the 0.8B flagship.",
+    "2026-12-09: Parallel review panel (R1/R2 reviewers, Q1/Q2 requirements lanes) round 1: R1/Q1 APPROVE, R2/Q2 CHANGES_REQUESTED. Fixes landed: perf-check now rejects stale/incomplete result sets, host/args mismatches and empty baselines (R2), persists its decision table, and gates the fused/dequant ratio; the prefill gate asserts exact logits and the KV cache rolls back on a failed prefill/decode; Q4_0/Q5_K gained tail and length-mismatch tests; Q8_0 parity numbers corrected to min 0.999505 / chat 0.999768; Q1's stale AVX-512 labels and the CI '>=3x' label fixed; THIRD-PARTY lists the Q4_0/Q5_K ports."
   ],
   "open_risks": [
     "Gated DeltaNet correctness (fp32 gates/state, conv tap order, chunk vs recurrent equivalence) — mitigated by llama.cpp parity and an equivalence test; fallback to recurrent-only prefill if needed (P3).",
@@ -57,21 +65,23 @@
     "Installer size / antivirus friction — dual artifacts, signed executables, staged weights.",
     "Schedule: ≈18 sessions (S0–S17) estimated; P1 closed in Session 5. P2 (fused kernels) is next; the Q4_K/Q6_K scalar reference and real-file fixtures it must beat are committed.",
     "Embedding sanity currently runs on the Qwen3-0.6B chat baseline; Qwen3-Embedding-0.6B weights (pinned, 639 MB) must be fetched and re-checked in Phase 6, and the reranker needs a pinned GGUF before real-model scoring.",
-    "Q4_K/Q6_K SIMD kernels are landed and gated; remaining P2 (S7): blocked prefill GEMM, AVX-512/NEON paths (untestable in this workspace), Q5_K loader, CI perf-regression baseline.",
-    "16-thread decode on the 6800HS is 22.21–25.42 tok/s on the recorded loaded series (median 22.60) and 8 threads is faster (31.23–35.55); the north-star 30 tok/s CPU target is not met on the recorded series and P3's 0.8B gate still needs headroom — worker-count tuning is an S7 follow-up.",
     "llama.cpp Q4_K_M final-position cosine (0.9970) is below Q8_0's 0.9995 while top-1 is 5/5; first-position cosines are 0.99994–0.99999, so the gap is compounded f32 rounding, not a kernel defect. GPU parity (P4) will use the same per-position methodology.",
     "Two optional manifest assets remain unpinned by design: Qwen3.5-2B (pin in Phase 3) and reranker/MTP sources (Phase 3/6).",
     "North star approved 2026-12-08; any change now requires the founder.",
     "The repetition guard detects after ~4 KiB of runaway output; the 32k output cap is the independent hard bound and is active this session.",
     "The guard's default interrupt depends on the local opencode API; if the server is down the watcher alerts but cannot stop generation.",
-    "The 16 GB opencode DB (event-log amplification) can slow session load; prune + VACUUM is an optional maintenance task."
+    "The 16 GB opencode DB (event-log amplification) can slow session load; prune + VACUUM is an optional maintenance task.",
+    "Decode at the 16-thread north-star profile is 29.20 tok/s median on the final recorded loaded series (4T/8T medians 31.24/32.17); the 30 tok/s CPU target is not met and P3's 0.8B gate still needs headroom. The token-blocked prefill micro-kernel (reuse decoded weights across 2–4 tokens) and activation-scale hoisting are the identified levers.",
+    "AVX-512 dispatch and NEON kernels remain unimplemented because no validating hardware exists in this workspace; they must not be claimed until a machine can run their tests.",
+    "Blocked prefill batches tokens per weight row but re-decodes weights per token; long-prompt prefill is 2.67x over the per-token path at 282 tokens because attention stays O(N^2) and the projections are unpack-bound.",
+    "Q4_0 (3.25–4.19x) and Q8_0 (3.39x) are the tightest kernel-gate cases; both have thin headroom under load, which is why Q4_0 is documented as a 2.5x regression floor rather than a 3x target and the local perf tripwire is ratio-based with a 50% tolerance."
   ],
   "blocked_by": [],
   "next_actions": [
-    "S7: blocked prefill GEMM (batch tokens through the fused kernels instead of per-token matvec).",
-    "S7: AVX-512 runtime dispatch and NEON compile path once validating hardware is available; add Q5_K loader; commit a criterion baseline and add the CI regression threshold.",
-    "S7: tune the default worker count / SMT policy (8 threads beats 16 on the 6800HS under load) and consider batching q/k/v + gate/up dispatches.",
-    "P3 start: Qwen3.5 hybrid graph (GDN, partial RoPE, zero-centered QK-norm, thinking, MTP) plus qwen35 parity assets; gate ≥30 tok/s CPU on the 0.8B Q4_K_M.",
+    "P3 start: fetch Qwen3.5-0.8B Q4_K_M + tokenizer (scripts/fetch-models.sh), then the qwen35 graph (GDN, partial RoPE, zero-centered QK-norm, thinking, MTP) and qwen35 parity assets; gate ≥30 tok/s CPU Q4_K_M on the 0.8B flagship.",
+    "P3: Qwen3.5 tokenizer differential vs llama.cpp (the Qwen3 corpus is already 200/200 exact) and BOS/chat-template handling for qwen35.",
+    "P3: add the Qwen3.5 asset to the manifest parity matrix (BF16 oracle + Q4_K_M) and record per-position cosines like P2.",
+    "Optional P3/P4 enabler: token-blocked prefill micro-kernel (decode each weight block once, reuse across 2–4 tokens) and hoisting Q8_0/Q4_0 activation scales per matvec.",
     "Fetch Qwen3-Embedding-0.6B and re-run scripts/modes-check.sh embedding sanity on the real embedding model; pin Qwen3-Reranker source before Phase 6.",
     "Optional maintenance — back up and prune the opencode DB, then VACUUM."
   ],
@@ -114,7 +124,16 @@
     "scripts/agent/repetition_guard.py (detector + watcher; verified on the real 566 KB/110 KB artifacts and a fake session)",
     "docs/AGENT-SAFEGUARDS.md (failure mode, thresholds, usage, sentinel convention)",
     "~/.config/opencode/backups/opencode.pre-safeguard-20261208T181908.json (config backup; output cap 32768)",
-    "Inf-Pipeline-Fixed restored from ../Inf-Pipeline (history + docs/state + engine WIP; weights symlinked)"
+    "Inf-Pipeline-Fixed restored from ../Inf-Pipeline (history + docs/state + engine WIP; weights symlinked)",
+    "crates/engine/tests/prefill_batch.rs (batched prefill == per-token logits)",
+    "crates/engine/src/simd.rs Q4_0×Q8_0 and Q5_K×Q8_K AVX2 kernels + quant.rs scalar references/Q5_K dequant",
+    "crates/engine/tests/kernel_gate.rs (per-dtype floors incl. 2.5x Q4_0) + crates/engine/benches/decode.rs (Q5_K/Q4_0 cases)",
+    "scripts/bench-baseline.sh + scripts/perf-check.sh + benchmarks/criterion-baseline.json (12 cases)",
+    ".github/workflows/ci.yml perf job (ratio gate at INF_THREADS=2 + baseline schema)",
+    "crates/engine/src/ops.rs::thread_count physical-core default",
+    "docs/parity/p2-gate.md S7 additions (prefill, Q4_0/Q5_K, perf workflow, A/B result)",
+    "/var/tmp/opencode/bench/p2-s7-final/ + /var/tmp/opencode/p2/s7-task-gate-final.txt (S7 evidence)",
+    "scripts/bench-baseline.sh + scripts/perf-check.sh + benchmarks/criterion-baseline.json (12 cases, ratios, host/commit/args)"
   ],
   "last_updated": "2026-12-09"
 }

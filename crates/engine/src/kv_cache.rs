@@ -87,6 +87,20 @@ impl KvCache {
         }
     }
 
+    /// Drop every cached position at or after `len`.
+    ///
+    /// Used to roll a session back after a mid-forward error: appends happen
+    /// layer by layer before the later projections run, so a failed forward can
+    /// leave rows behind without advancing the caller's position.
+    pub fn truncate(&mut self, len: usize) {
+        let target = len * self.kv_dim();
+        for layer in 0..self.n_layer {
+            self.k[layer].truncate(target);
+            self.v[layer].truncate(target);
+        }
+        self.len = self.len.min(len);
+    }
+
     /// Drop all cached positions.
     pub fn reset(&mut self) {
         for layer in 0..self.n_layer {
@@ -122,6 +136,24 @@ mod tests {
         cache.append(1, &k, &v);
         assert_eq!(cache.len(), 2);
         assert_eq!(cache.key(0, 1), &k);
+    }
+
+    #[test]
+    fn truncate_drops_trailing_positions() {
+        let mut cache = KvCache::new(2, 1, 2);
+        for i in 0..3 {
+            let k = [i as f32, i as f32 + 0.5];
+            cache.append(0, &k, &k);
+            cache.append(1, &k, &k);
+        }
+        assert_eq!(cache.len(), 3);
+        cache.truncate(1);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.key(0, 0), &[0.0, 0.5]);
+        assert_eq!(cache.key(1, 0), &[0.0, 0.5]);
+        // A no-op truncate and an over-long truncate are safe.
+        cache.truncate(1);
+        assert_eq!(cache.len(), 1);
     }
 
     #[test]

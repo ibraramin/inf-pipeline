@@ -41,3 +41,54 @@ jobs:
         run: |
           bash -n scripts/fetch-models.sh
           bash -n scripts/gates/task-gate.sh
+          bash -n scripts/bench.sh
+          bash -n scripts/bench-baseline.sh
+          bash -n scripts/perf-check.sh
+
+  perf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Machine-independent tripwire: the fused kernels must beat the
+      # dequantize-to-f32 baseline in the same process (3x floors, Q4_0 2.5x).
+      # Absolute-time regression thresholds are enforced locally by
+      # scripts/perf-check.sh against benchmarks/criterion-baseline.json
+      # (see docs/BENCHMARKS.md).
+      - name: Kernel ratio gate (per-dtype floors vs dequant-f32)
+        env:
+          INF_THREADS: "2"
+        run: |
+          log=/tmp/kernel-gate.txt
+          cargo test --release -p inf-engine --test kernel_gate -- --ignored --nocapture | tee "$log"
+          grep -q "avx2=true" "$log"
+          grep -q "test result: ok. 1 passed" "$log"
+          grep -q "ratio" "$log"
+
+      - name: Validate committed perf baseline
+        run: |
+          python3 - <<'PY'
+          import json
+          shapes = [
+              "q4k_3072x1024",
+              "q6k_1024x3072",
+              "q8_0_3072x1024",
+              "q4k_1024x3072",
+              "q5k_3072x1024",
+              "q4_0_1024x3072",
+          ]
+          expected = {
+              f"{group}/{name}" for group in ("fused", "dequant_f32") for name in shapes
+          }
+          with open("benchmarks/criterion-baseline.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          assert data["schema_version"] == 1, data.get("schema_version")
+          assert set(data["cases"]) == expected, sorted(data["cases"])
+          assert data["host"]["threads"] > 0
+          assert data["criterion_args"], "criterion args must be recorded"
+          for name, entry in data["cases"].items():
+              assert entry["median_ns"] > 0, name
+          print(f"ok: {len(expected)} baseline cases")
+          PY
