@@ -18,6 +18,18 @@ layer, tokenizer, kernels and model runtime is documented in
 The 2026-12 audit of tiny-infer is published as
 <https://github.com/ibraramin/tiny-infer/pull/2>.
 
+## Code ported from llama.cpp
+
+The P2 fused quantized dot kernels in `crates/engine/src/simd.rs` (AVX2 paths
+for Q8_0×Q8_0, Q4_K×Q8_K and Q6_K×Q8_K, plus the scale-shuffle tables and the
+Q8_K convention) are ports of **llama.cpp** at the pinned parity commit
+`5c28615b8266246ce5859320fad5ca622682e4aa`, MIT License,
+Copyright (c) 2023-2024 The ggml authors. The corresponding scalar references
+in `crates/engine/src/quant.rs` follow llama.cpp's generic
+`ggml_vec_dot_*_q8_*` implementations. The port is documented in
+`docs/adr/0008-rayon-worker-pool.md` and validated by
+`crates/engine/tests/kernel_gate.rs` and `crates/engine/tests/q4k_self_parity.rs`.
+
 ## Model weights and tokenizers (not committed)
 
 | Asset | License | Source |
@@ -45,7 +57,7 @@ fixtures are numeric test data, not llama.cpp source. Regenerate with
 `scripts/fixtures.sh`; provenance is recorded in
 `crates/engine/tests/data/README.md`.
 
-## Planned dependencies (added per phase)
+## Direct dependencies (added per phase)
 
 | Crate | License | Purpose |
 |---|---|---|
@@ -53,6 +65,8 @@ fixtures are numeric test data, not llama.cpp source. Regenerate with
 | Oniguruma (vendored via `tokenizers`' `onig` feature) | BSD-2-Clause | Regex engine behind the Qwen pre-tokenizer |
 | `wgpu` + `naga` | MIT / Apache-2.0 | Portable GPU compute backend |
 | `bytemuck`, `half`, `memmap2` | MIT / Apache-2.0 | Buffer views, f16, mmap |
+| `rayon` | MIT / Apache-2.0 | CPU worker pool for row-parallel matvec (ADR 0008; already transitive via `tokenizers`) |
+| `criterion` (dev-only) | Apache-2.0 / MIT | Kernel and decode benches |
 | `axum` + `tokio` | MIT | OpenAI-compatible HTTP API |
 | `rusqlite` (bundled SQLite) | MIT | Metadata, FTS5, vector index |
 | `sqlite-vec` | MIT / Apache-2.0 | Exact vector search at demo scale |

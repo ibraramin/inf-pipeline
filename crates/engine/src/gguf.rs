@@ -321,7 +321,7 @@ impl DType {
     /// Exact byte length of `n_elem` elements of this type.
     pub fn tensor_byte_len(self, n_elem: u64) -> Option<u64> {
         let block = self.block_size() as u64;
-        if n_elem % block != 0 {
+        if !n_elem.is_multiple_of(block) {
             return None;
         }
         (n_elem / block).checked_mul(self.type_size() as u64)
@@ -1090,7 +1090,7 @@ mod tests {
     }
 
     fn pad(b: &mut Vec<u8>) {
-        while b.len() % DEFAULT_ALIGNMENT != 0 {
+        while !b.len().is_multiple_of(DEFAULT_ALIGNMENT) {
             b.push(0);
         }
     }

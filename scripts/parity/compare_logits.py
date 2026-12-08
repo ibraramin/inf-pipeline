@@ -10,7 +10,7 @@ crates/engine/examples/dump_logits.rs:
 Gate: every final-position cosine >= 0.999 and top-1 agreement over the case
 set >= 4 (with the 5-case prompt corpus).
 
-Usage: compare_logits.py [--min-cases N] [--top1-min N] ORACLE_BIN ENGINE_BIN
+Usage: compare_logits.py [--min-cases N] [--top1-min N] [--cosine-floor F] ORACLE_BIN ENGINE_BIN
 """
 
 import math
@@ -78,6 +78,7 @@ def main():
     argv = sys.argv[1:]
     min_cases = MIN_CASES
     top1_min = TOP1_MIN
+    cosine_floor = COSINE_FLOOR
     if "--min-cases" in argv:
         index = argv.index("--min-cases")
         min_cases = int(argv[index + 1])
@@ -86,9 +87,20 @@ def main():
         index = argv.index("--top1-min")
         top1_min = int(argv[index + 1])
         del argv[index : index + 2]
+    if "--cosine-floor" in argv:
+        index = argv.index("--cosine-floor")
+        cosine_floor = float(argv[index + 1])
+        del argv[index : index + 2]
     if len(argv) != 2:
         print(
-            "usage: compare_logits.py [--min-cases N] [--top1-min N] ORACLE_BIN ENGINE_BIN",
+            "usage: compare_logits.py [--min-cases N] [--top1-min N] [--cosine-floor F] ORACLE_BIN ENGINE_BIN",
+            file=sys.stderr,
+        )
+        return 2
+    if min_cases < 1 or top1_min < 1 or not (0.0 <= cosine_floor <= 1.0):
+        print(
+            "compare_logits: options must satisfy min-cases>=1, top1-min>=1, "
+            "0<=cosine-floor<=1",
             file=sys.stderr,
         )
         return 2
@@ -110,21 +122,26 @@ def main():
                 f"vs engine {n_pos_b}x{n_vocab_b}"
             )
             return 1
+        if n_pos_a == 0:
+            print(f"FAIL: case {index} has zero positions")
+            return 1
         position_cosines = [
             compare(rows_a[p], rows_b[p])[0] for p in range(n_pos_a)
         ]
         cosine, rmse, max_diff = compare(rows_a[-1], rows_b[-1])
+        first_cosine = position_cosines[0]
         oracle_top1 = argmax(rows_a[-1])
         engine_top1 = argmax(rows_b[-1])
         top1_match = oracle_top1 == engine_top1
         matches += int(top1_match)
         min_cosine = min(min_cosine, cosine)
-        ok = cosine >= COSINE_FLOOR
+        ok = cosine >= cosine_floor
         failures += int(not ok)
         print(
             f"case {index}: n_pos {n_pos_a} cosine {cosine:.6f} rmse {rmse:.5f} "
             f"maxdiff {max_diff:.5f} top1 {oracle_top1} vs {engine_top1}"
             f"{'' if top1_match else '  MISMATCH'} "
+            f"first_pos_cos {first_cosine:.6f} "
             f"min_pos_cos {min(position_cosines):.6f} {'ok' if ok else 'FAIL'}"
         )
 
@@ -134,7 +151,7 @@ def main():
         and len(oracle) >= min_cases
     )
     print(
-        f"min cosine {min_cosine:.6f} (>= {COSINE_FLOOR}), "
+        f"min cosine {min_cosine:.6f} (>= {cosine_floor}), "
         f"top-1 {matches}/{len(oracle)} (>= {top1_min}) -> "
         f"{'PASS' if passed else 'FAIL'}"
     )

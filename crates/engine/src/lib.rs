@@ -10,16 +10,23 @@
 //! - [`gguf`] — mmap GGUF v3 reader with the current `ggml_type` table
 //!   (ids 0–43 at the pinned llama.cpp commit), validated tensor extents and
 //!   per-type block sizes.
-//! - [`quant`] — block layouts and scalar dequantization/dot oracles.
-//! - [`ops`] — scalar reference kernels (RMSNorm, RoPE, softmax, matvec).
+//! - [`quant`] — block layouts, scalar dequantization/dot oracles, activation
+//!   quantization (Q8_0/Q8_K).
+//! - [`simd`] — fused AVX2+FMA quantized dot kernels with a scalar fallback.
+//! - [`ops`] — reference kernels (RMSNorm, RoPE, softmax, matvec) plus the
+//!   dequantize-to-f32 benchmark baseline.
 //! - [`tokenizer`] — `tokenizer.json` adapter with special tokens.
 //! - [`chat`] — native Qwen3 ChatML rendering with `enable_thinking`.
 //! - [`arch::qwen3`] — dense Qwen3 runtime (QK-norm, GQA, RoPE, SwiGLU).
 //! - [`sampling`] — temperature/top-k/top-p sampler with a seeded RNG.
 //! - [`parity`] — logit comparison and report primitives.
-#![deny(unsafe_code)]
+//!
+//! `unsafe` is limited to [`simd`] (hand-written `std::arch` kernels) and the
+//! read-only mmap in [`gguf`]; every other module is safe Rust.
+#![warn(unsafe_code)]
 
 pub mod arch;
+pub mod bench_support;
 pub mod chat;
 pub mod gguf;
 pub mod kv_cache;
@@ -27,6 +34,7 @@ pub mod ops;
 pub mod parity;
 pub mod quant;
 pub mod sampling;
+pub mod simd;
 pub mod tokenizer;
 
 pub use arch::qwen3::{

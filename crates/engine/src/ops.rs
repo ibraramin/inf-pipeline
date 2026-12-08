@@ -3,15 +3,22 @@
 //! P1 ships correctness-first scalar code; P2 replaces the hot paths with fused
 //! SIMD kernels and checks them against these functions.
 
+use std::sync::OnceLock;
+
+use rayon::prelude::*;
+
 use crate::gguf::DType;
 use crate::quant;
+use crate::simd;
 
-/// Worker threads for row-parallel matvec (`INF_THREADS` overrides).
+/// Worker threads for row-parallel matvec (`INF_THREADS` overrides, capped at
+/// 64). The pool reads this value once when it is first created; changing the
+/// environment afterwards does not resize it.
 pub fn thread_count() -> usize {
     if let Ok(raw) = std::env::var("INF_THREADS") {
         if let Ok(n) = raw.parse::<usize>() {
             if n > 0 {
-                return n;
+                return n.min(64);
             }
         }
     }
@@ -19,6 +26,21 @@ pub fn thread_count() -> usize {
         .map(|n| n.get())
         .unwrap_or(1)
         .min(16)
+}
+
+/// Process-wide rayon pool sized by [`thread_count`].
+///
+/// A persistent pool matters: decode calls ~200 matvecs per token, and spawning
+/// worker threads per call costs more than the kernels themselves.
+fn pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(thread_count())
+            .thread_name(|i| format!("inf-worker-{i}"))
+            .build()
+            .expect("failed to build the inf-engine worker pool")
+    })
 }
 
 /// Dot product; both slices must have the same length.
@@ -82,7 +104,10 @@ pub struct RopeTable {
 
 impl RopeTable {
     pub fn new(head_dim: usize, max_pos: usize, theta: f32) -> Self {
-        assert!(head_dim % 2 == 0, "RoPE needs an even head dimension");
+        assert!(
+            head_dim.is_multiple_of(2),
+            "RoPE needs an even head dimension"
+        );
         let half = head_dim / 2;
         let max_pos = max_pos.max(1);
         let mut cos = vec![0.0f32; max_pos * half];
@@ -125,14 +150,14 @@ impl RopeTable {
     }
 }
 
-/// Row-parallel matrix-vector product: `out[r] = dot(row(r), x)`.
-pub fn matvec(
+/// Validate a matvec invocation and return the per-row byte length.
+fn check_matvec(
     dtype: DType,
     data: &[u8],
     n_rows: usize,
     x: &[f32],
-    out: &mut [f32],
-) -> Result<(), String> {
+    out: &[f32],
+) -> Result<usize, String> {
     if out.len() != n_rows {
         return Err(format!(
             "matvec: out has {} rows, expected {n_rows}",
@@ -140,7 +165,7 @@ pub fn matvec(
         ));
     }
     let block = dtype.block_size();
-    if x.len() % block != 0 {
+    if !x.len().is_multiple_of(block) {
         return Err(format!(
             "matvec: input width {} is not a multiple of block size {block} ({})",
             x.len(),
@@ -157,11 +182,36 @@ pub fn matvec(
             data.len()
         ));
     }
-    // Validate the dtype once; the per-row calls below cannot fail afterwards.
-    quant::dot_row(dtype, &data[..row_bytes], x)?;
+    Ok(row_bytes)
+}
 
-    let threads = thread_count().min(n_rows).max(1);
-    if threads == 1 || row_bytes.saturating_mul(n_rows) < (1 << 16) {
+/// Row-parallel matrix-vector product: `out[r] = dot(row(r), x)`.
+///
+/// For Q8_0/Q4_K/Q6_K weights — the model weights used by the flagship models —
+/// the activation vector is quantized once (Q8_0 or Q8_K) and rows run through
+/// the fused kernels in [`crate::simd`]. Other dtypes keep the f32 reference
+/// row dot.
+pub fn matvec(
+    dtype: DType,
+    data: &[u8],
+    n_rows: usize,
+    x: &[f32],
+    out: &mut [f32],
+) -> Result<(), String> {
+    let row_bytes = check_matvec(dtype, data, n_rows, x, out)?;
+
+    if let Some(activation) = quant::quantize_activation(dtype, x) {
+        return matvec_quantized(dtype, data, n_rows, row_bytes, &activation, out);
+    }
+
+    // Validate the dtype once (skipped for an empty tensor, so a zero-row
+    // matvec stays a no-op instead of slicing past an empty buffer).
+    if n_rows > 0 {
+        quant::dot_row(dtype, &data[..row_bytes], x)?;
+    }
+
+    let threads = pool().current_num_threads().min(n_rows).max(1);
+    if threads == 1 || data.len() < (1 << 16) {
         for (r, o) in out.iter_mut().enumerate() {
             *o = quant::dot_row(dtype, &data[r * row_bytes..(r + 1) * row_bytes], x)?;
         }
@@ -169,28 +219,140 @@ pub fn matvec(
     }
 
     let chunk = n_rows.div_ceil(threads);
-    let results: Vec<Result<(), String>> = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(threads);
-        for (chunk_index, out_chunk) in out.chunks_mut(chunk).enumerate() {
-            let start_row = chunk_index * chunk;
-            let rows = out_chunk.len();
-            let chunk_data = &data[start_row * row_bytes..(start_row + rows) * row_bytes];
-            handles.push(scope.spawn(move || -> Result<(), String> {
+    pool().install(|| {
+        out.par_chunks_mut(chunk).enumerate().try_for_each(
+            |(chunk_index, out_chunk)| -> Result<(), String> {
+                let start_row = chunk_index * chunk;
+                let rows = out_chunk.len();
+                let chunk_data = &data[start_row * row_bytes..(start_row + rows) * row_bytes];
                 for (j, o) in out_chunk.iter_mut().enumerate() {
                     *o = quant::dot_row(dtype, &chunk_data[j * row_bytes..(j + 1) * row_bytes], x)?;
                 }
                 Ok(())
-            }));
+            },
+        )
+    })
+}
+
+/// Quantized-activation row loop; the activation was quantized by the caller.
+fn matvec_quantized(
+    dtype: DType,
+    data: &[u8],
+    n_rows: usize,
+    row_bytes: usize,
+    activation: &quant::Activation,
+    out: &mut [f32],
+) -> Result<(), String> {
+    let dot = |row: &[u8]| -> Result<f32, String> {
+        simd::dot(dtype, row, activation).ok_or_else(|| {
+            format!(
+                "matvec: no fused kernel for {} (unsupported pair or bad lengths)",
+                dtype.name()
+            )
+        })
+    };
+
+    let threads = pool().current_num_threads().min(n_rows).max(1);
+    if threads == 1 || data.len() < (1 << 16) {
+        for (r, o) in out.iter_mut().enumerate() {
+            *o = dot(&data[r * row_bytes..(r + 1) * row_bytes])?;
         }
-        handles
-            .into_iter()
-            .map(|h| {
-                h.join()
-                    .unwrap_or_else(|_| Err("matvec: worker thread panicked".to_string()))
-            })
-            .collect()
-    });
-    results.into_iter().collect()
+        return Ok(());
+    }
+
+    let chunk = n_rows.div_ceil(threads);
+    pool().install(|| {
+        out.par_chunks_mut(chunk).enumerate().try_for_each(
+            |(chunk_index, out_chunk)| -> Result<(), String> {
+                let start_row = chunk_index * chunk;
+                let rows = out_chunk.len();
+                let chunk_data = &data[start_row * row_bytes..(start_row + rows) * row_bytes];
+                for (j, o) in out_chunk.iter_mut().enumerate() {
+                    *o = dot(&chunk_data[j * row_bytes..(j + 1) * row_bytes])?;
+                }
+                Ok(())
+            },
+        )
+    })
+}
+
+/// Naive dequantize-to-f32 matvec: the benchmark baseline for the fused
+/// kernels. Not used by inference.
+pub fn matvec_dequant_f32(
+    dtype: DType,
+    data: &[u8],
+    n_rows: usize,
+    x: &[f32],
+    out: &mut [f32],
+) -> Result<(), String> {
+    let row_bytes = check_matvec(dtype, data, n_rows, x, out)?;
+    matvec_dequant_rows(dtype, data, n_rows, row_bytes, x, out)
+}
+
+/// Reference path for the P2 self-parity gate: dequantize weights to f32 but
+/// keep the fused path's activation quantization, isolating the weight-kernel
+/// arithmetic (a full f32-activation reference is [`matvec_dequant_f32`]).
+pub fn matvec_dequant_weights(
+    dtype: DType,
+    data: &[u8],
+    n_rows: usize,
+    x: &[f32],
+    out: &mut [f32],
+) -> Result<(), String> {
+    let row_bytes = check_matvec(dtype, data, n_rows, x, out)?;
+    match quant::quantize_activation(dtype, x) {
+        Some(activation) => {
+            let mut dequantized = vec![0.0f32; x.len()];
+            quant::dequantize_activation(&activation, &mut dequantized);
+            matvec_dequant_rows(dtype, data, n_rows, row_bytes, &dequantized, out)
+        }
+        None => matvec_dequant_rows(dtype, data, n_rows, row_bytes, x, out),
+    }
+}
+
+/// Dequantize each row to f32 and dot it against `activation`.
+fn matvec_dequant_rows(
+    dtype: DType,
+    data: &[u8],
+    n_rows: usize,
+    row_bytes: usize,
+    activation: &[f32],
+    out: &mut [f32],
+) -> Result<(), String> {
+    let threads = pool().current_num_threads().min(n_rows).max(1);
+    if threads == 1 || data.len() < (1 << 16) {
+        let mut scratch = vec![0.0f32; activation.len()];
+        for (r, o) in out.iter_mut().enumerate() {
+            quant::dequantize(
+                dtype,
+                &data[r * row_bytes..(r + 1) * row_bytes],
+                &mut scratch,
+            )?;
+            *o = dot(&scratch, activation);
+        }
+        return Ok(());
+    }
+
+    let chunk = n_rows.div_ceil(threads);
+    pool().install(|| {
+        out.par_chunks_mut(chunk).enumerate().try_for_each(
+            |(chunk_index, out_chunk)| -> Result<(), String> {
+                let start_row = chunk_index * chunk;
+                let rows = out_chunk.len();
+                let chunk_data = &data[start_row * row_bytes..(start_row + rows) * row_bytes];
+                let mut scratch = vec![0.0f32; activation.len()];
+                for (j, o) in out_chunk.iter_mut().enumerate() {
+                    quant::dequantize(
+                        dtype,
+                        &chunk_data[j * row_bytes..(j + 1) * row_bytes],
+                        &mut scratch,
+                    )?;
+                    *o = dot(&scratch, activation);
+                }
+                Ok(())
+            },
+        )
+    })
 }
 
 #[cfg(test)]
@@ -238,6 +400,15 @@ mod tests {
         for (a, b) in x.iter().zip(&before) {
             assert!((a - b).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn matvec_zero_rows_is_ok() {
+        let x = [0.5f32; 256];
+        let mut out: [f32; 0] = [];
+        assert!(matvec(DType::F32, &[], 0, &x[..4], &mut out).is_ok());
+        assert!(matvec(DType::Q4K, &[], 0, &x, &mut out).is_ok());
+        assert!(matvec(DType::Q8_0, &[], 0, &x, &mut out).is_ok());
     }
 
     #[test]

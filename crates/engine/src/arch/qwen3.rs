@@ -191,12 +191,12 @@ impl Qwen3Config {
                 "zero-sized dimension in GGUF metadata".to_string(),
             ));
         }
-        if n_head % n_head_kv != 0 {
+        if !n_head.is_multiple_of(n_head_kv) {
             return Err(Qwen3Error::BadConfig(format!(
                 "head_count {n_head} is not a multiple of head_count_kv {n_head_kv}"
             )));
         }
-        if head_dim == 0 || head_dim % 2 != 0 {
+        if head_dim == 0 || !head_dim.is_multiple_of(2) {
             return Err(Qwen3Error::BadConfig(format!(
                 "head dimension {head_dim} must be even and non-zero"
             )));
@@ -267,6 +267,9 @@ pub struct Qwen3Engine {
     output_norm: Vec<f32>,
     layers: Vec<LayerWeights>,
     rope: RopeTable,
+    /// When true, every projection dequantizes weights to f32 and dots in f32.
+    /// Used by the P2 self-parity gate as the numerical reference.
+    reference_f32: bool,
 }
 
 impl Qwen3Engine {
@@ -359,7 +362,19 @@ impl Qwen3Engine {
             output_norm,
             layers,
             rope,
+            reference_f32: false,
         })
+    }
+
+    /// Select the dequantize-to-f32 reference path for every projection.
+    ///
+    /// Weights are dequantized to f32 per row, but the same Q8_0/Q8_K activation
+    /// quantization as the fused path is kept, so the comparison isolates the
+    /// weight-kernel arithmetic rather than activation quantization. Slow by
+    /// design; used by the P2 self-parity gate.
+    pub fn with_reference_math(mut self, enabled: bool) -> Self {
+        self.reference_f32 = enabled;
+        self
     }
 
     /// Model hyper-parameters.
@@ -392,8 +407,13 @@ impl Qwen3Engine {
                 got: format!("input {} / output {}", x.len(), out.len()),
             });
         }
-        ops::matvec(info.dtype, self.tensor_bytes(info), info.n_rows, x, out)
-            .map_err(Qwen3Error::Kernel)
+        if self.reference_f32 {
+            ops::matvec_dequant_weights(info.dtype, self.tensor_bytes(info), info.n_rows, x, out)
+                .map_err(Qwen3Error::Kernel)
+        } else {
+            ops::matvec(info.dtype, self.tensor_bytes(info), info.n_rows, x, out)
+                .map_err(Qwen3Error::Kernel)
+        }
     }
 
     fn embedding_row(&self, token: u32) -> Result<Vec<f32>, Qwen3Error> {
@@ -474,18 +494,16 @@ impl Qwen3Engine {
             for head in 0..cfg.n_head {
                 let kv_head = head / group;
                 let q_head = &q[head * head_dim..(head + 1) * head_dim];
-                for t in 0..=pos {
+                for (t, score) in scores.iter_mut().enumerate() {
                     let key = cache.key(layer, t);
-                    scores[t] =
-                        ops::dot(q_head, &key[kv_head * head_dim..(kv_head + 1) * head_dim])
-                            * scale;
+                    *score = ops::dot(q_head, &key[kv_head * head_dim..(kv_head + 1) * head_dim])
+                        * scale;
                 }
                 ops::softmax_inplace(&mut scores);
                 let out_head = &mut attn[head * head_dim..(head + 1) * head_dim];
-                for t in 0..=pos {
+                for (t, &p) in scores.iter().enumerate() {
                     let value = cache.value(layer, t);
                     let v_head = &value[kv_head * head_dim..(kv_head + 1) * head_dim];
-                    let p = scores[t];
                     for (o, vv) in out_head.iter_mut().zip(v_head) {
                         *o += p * vv;
                     }

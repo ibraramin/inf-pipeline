@@ -12,8 +12,16 @@ repository.workspace = true
 # Engine dependencies stay minimal by design (docs/adr/0002-engine-stack.md).
 half = "2.7"
 memmap2 = "0.9"
+# CPU worker pool for row/batch parallelism (ADR 0008; already in the tree via
+# tokenizers, so this adds no new transitive code).
+rayon = "1.12"
 # tokenizer.json adapter; the Qwen pre-tokenizer needs a real regex engine.
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 
 [dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 serde_json = "1"
+
+[[bench]]
+name = "decode"
+harness = false

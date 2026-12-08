@@ -3,7 +3,7 @@
 # differential over the generated 200-string corpus.
 #
 # Usage: scripts/parity.sh [--skip-oracle-build] [--allow-oracle-drift]
-# Env:   MODEL TOKENIZER LLAMA_CPP OUT THREADS
+# Env:   MODEL TOKENIZER LLAMA_CPP OUT THREADS COSINE_FLOOR TOP1_MIN
 #
 # Artifacts are written under /var/tmp/opencode/parity/<run>/ by default.
 set -euo pipefail
@@ -14,8 +14,13 @@ cd "$ROOT"
 MODEL="${MODEL:-models/Qwen3-0.6B-Q8_0.gguf}"
 TOKENIZER="${TOKENIZER:-models/Qwen3-0.6B-tokenizer.json}"
 LLAMA_CPP="${LLAMA_CPP:-/var/tmp/opencode/llama.cpp}"
-OUT="${OUT:-/var/tmp/opencode/parity/qwen3-0.6b-q8_0}"
+# Default output directory follows the model, so Q8_0 and Q4_K_M runs cannot
+# overwrite each other's report.
+DEFAULT_RUN="$(basename "${MODEL%.gguf}" | tr '[:upper:]' '[:lower:]')"
+OUT="${OUT:-/var/tmp/opencode/parity/$DEFAULT_RUN}"
 THREADS="${THREADS:-16}"
+COSINE_FLOOR="${COSINE_FLOOR:-0.999}"
+TOP1_MIN="${TOP1_MIN:-4}"
 EXPECTED_ORACLE_COMMIT="5c28615b8266246ce5859320fad5ca622682e4aa"
 SKIP_BUILD=0
 ALLOW_DRIFT=0
@@ -51,6 +56,7 @@ fi
 
 mkdir -p "$OUT" tools/oracle/build
 ORACLE_BIN="tools/oracle/build/logits"
+export INF_THREADS="$THREADS"
 
 if [ "$SKIP_BUILD" -eq 0 ]; then
   echo "parity: building oracle against $LLAMA_CPP"
@@ -84,15 +90,17 @@ target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/prompt-ids
   --out "$OUT/rust.bin"
 
 {
-  echo "# P1 parity report - Qwen3-0.6B Q8_0"
+  echo "# parity report - $(basename "$MODEL")"
   echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "model: $MODEL"
   echo "tokenizer: $TOKENIZER"
   echo "oracle: llama.cpp $COMMIT ($LLAMA_CPP)"
   echo "threads: $THREADS"
+  echo "gate: final-position cosine >= $COSINE_FLOOR, top-1 >= $TOP1_MIN"
   echo
 } > "$OUT/report.txt"
 python3 scripts/parity/compare_logits.py "$OUT/oracle.bin" "$OUT/rust.bin" \
+  --top1-min "$TOP1_MIN" --cosine-floor "$COSINE_FLOOR" \
   | tee -a "$OUT/report.txt"
 
 # 3. Chat-template parity: the engine renders ChatML and encodes it; llama.cpp
@@ -112,7 +120,7 @@ python3 scripts/parity/compare_tokens.py "$OUT/chat-ids-oracle.txt" "$OUT/chat-i
 target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/chat-ids-rust.txt" \
   --out "$OUT/chat-rust.bin"
 python3 scripts/parity/compare_logits.py "$OUT/chat-oracle.bin" "$OUT/chat-rust.bin" \
-  --min-cases 1 --top1-min 1 >> "$OUT/chat-template-report.txt"
+  --min-cases 1 --top1-min 1 --cosine-floor "$COSINE_FLOOR" >> "$OUT/chat-template-report.txt"
 
 {
   echo
