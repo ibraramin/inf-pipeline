@@ -23,9 +23,9 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
   8 on the 6800HS; gate scripts still pin `INF_THREADS=16`.
 - Perf regression workflow: `scripts/bench-baseline.sh` writes
   `benchmarks/criterion-baseline.json` (12 cases, fused/dequant ratios, host,
-  commit, criterion args); `scripts/perf-check.sh` rejects host/args mismatches
-  and stale or incomplete case sets and fails when a fused/dequant ratio drops
-  more than 50% (a coarse tripwire — cross-run noise on this laptop is 30–70%,
+  commit, criterion args); `scripts/perf-check.sh` rejects host mismatches and
+  stale or incomplete case sets and fails when a fused/dequant ratio drops more
+  than 50% (a coarse tripwire — cross-run noise on this laptop is 30–70%,
   so the precise floors are the in-process kernel gate). CI runs the
   machine-independent kernel ratio gate (`INF_THREADS=2`, per-dtype floors) plus
   baseline schema validation.
@@ -38,13 +38,13 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
   `kernel_gate` cases now include Q5_K and Q4_0.
 - Measured, no reproducible effect: explicit `_mm_prefetch` of the next weight
   block and four accumulator chains for Q4_K/Q6_K. The A/B re-run is
-  inconclusive because the unchanged dequant baselines drifted −25%…+28% between
-  runs; the shipped kernels keep the S6-gated two-chain form. Logged in
+  inconclusive because the unchanged dequant baselines drifted −20.7%…+23.2%
+  between runs; the shipped kernels keep the S6-gated two-chain form. Logged in
   `docs/parity/p2-gate.md`.
 
 ### Verified (Session 7)
 
-- `cargo test --workspace`: 92 passed, 0 failed; fmt + clippy clean.
+- `cargo test --workspace`: 95 passed, 0 failed; fmt + clippy clean.
 - Kernel gate (16T): Q4_K 10.70×/12.56×, Q6_K 9.27×, Q8_0 3.39×, Q5_K 9.74×,
   Q4_0 4.19×; single-thread 21.28–28.91× for the K-quants, Q8_0 6.42×, Q4_0
   7.39×.
@@ -53,8 +53,8 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
   0.999505, top-1 5/5, chat 0.999768.
 - `scripts/modes-check.sh`: 200 tokens at 29.21 tok/s, diversity 0.57, top
   5-gram 0.65%; embedding 0.8902 > 0.7973.
-- `scripts/perf-check.sh`: all 6 fused/dequant ratios within the 50% tripwire
-  (12-case baseline; drift +5.3%…+67.1% on a loaded laptop).
+- `scripts/perf-check.sh`: no fused/dequant ratio dropped more than 50%
+  (12-case baseline; changes −4.6%…+48.7% on a loaded laptop).
 
 ### Added (Session 6, P2 fused kernels)
 

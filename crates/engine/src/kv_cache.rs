@@ -154,6 +154,9 @@ mod tests {
         // A no-op truncate and an over-long truncate are safe.
         cache.truncate(1);
         assert_eq!(cache.len(), 1);
+        cache.truncate(99);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.key(0, 0), &[0.0, 0.5]);
     }
 
     #[test]

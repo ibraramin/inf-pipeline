@@ -154,7 +154,7 @@ Artifacts: `/var/tmp/opencode/bench/p2-s7-final/`, parity re-runs under
 
 Single-thread ratios: 21.28–28.91× for the K-quants, Q8_0 6.42×, Q4_0 7.39×.
 Q4_0's floor is 2.5× because its dequant-f32 baseline is much cheaper per byte
-(18 B per 32 values); measured 3.25–4.19× across runs, so it is a regression
+(18 B per 32 values); measured 2.72–4.19× across the task-gate runs, so it is a regression
 tripwire rather than a 3× target. The independent task-gate re-run measured
 14.30× / 9.68× / 12.24× / 3.60× / 11.85× / 4.17× with the same verdict.
 
@@ -179,11 +179,13 @@ north-star comparison.
 **Perf regression workflow**: `scripts/bench-baseline.sh` records the criterion
 `decode_matvec` medians and fused/dequant ratios (12 cases, host, commit,
 criterion args) to `benchmarks/criterion-baseline.json`; `scripts/perf-check.sh`
-reruns the bench, refuses a host/args mismatch, rejects stale or incomplete case
-sets, and fails when a fused/dequant ratio drops more than 50%. The gate is
-ratio-based because absolute times move with machine load: unchanged dequant
-baselines drifted −25%…+28% between two A/B runs and unchanged kernel ratios
-swung +5%…+67% across check runs on this loaded laptop. A failure therefore
+reruns the bench, refuses a host mismatch, adopts the baseline's criterion args
+unless overridden, rejects stale or incomplete case sets (and validates the
+baseline's ratios against its own medians), and fails when a fused/dequant ratio
+drops more than 50%. The gate is
+ratio-based because absolute times move with machine load: unchanged kernel
+ratios changed −4.6%…+48.7% on this loaded laptop, and the A/B run showed
+±20–23% drift in the unchanged dequant baselines. A failure therefore
 means "investigate", not necessarily "regression"; the precise, load-immune
 floors are the in-process kernel gate (≥3×/2.5×), which is what CI enforces
 (machine-independent, `INF_THREADS=2`, plus baseline-schema validation).
@@ -195,7 +197,7 @@ JSON records that as `commit: "<parent> (dirty tree)"`, and re-record with
 **Micro-optimizations measured, no reproducible effect**: explicit
 `_mm_prefetch` of the next weight block and four accumulator chains for
 Q4_K/Q6_K were A/B-benchmarked against the shipped kernels; the fused deltas
-(−23%…−1%) were indistinguishable from the drift in the deliberately unchanged
-dequant baselines (−25%…+28%) between the two runs. Logs:
+(−20.2%…+1.1%) were indistinguishable from the drift in the deliberately
+unchanged dequant baselines (−20.7%…+23.2%) between the two runs. Logs:
 `/var/tmp/opencode/p2/s7-prefetch-ab-ship.txt` and `-variant.txt`. The shipped
 kernels keep the S6-gated two-chain, hardware-prefetch form.

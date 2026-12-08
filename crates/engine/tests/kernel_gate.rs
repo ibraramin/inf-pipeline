@@ -16,7 +16,7 @@
 //! floor. Q4_0 has a much cheaper dequant baseline (18 bytes of weights per 32
 //! values, so the scalar reference is only a nibble decode plus a short f32
 //! dot) and is held to a 2.5× regression tripwire instead. The measured
-//! Q4_0 ratio on the dev laptop is 2.7–3.7× under load; see
+//! Q4_0 ratio across the recorded runs is 2.7–4.2×; see
 //! `docs/parity/p2-gate.md` for the recorded numbers.
 
 use std::time::{Duration, Instant};

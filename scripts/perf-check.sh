@@ -4,7 +4,7 @@
 #
 # The gate compares the fused/dequant ratio, not absolute time, because a
 # machine-wide slowdown moves both paths. Even so, the loaded dev laptop swings
-# unchanged ratios by 30-45% between runs (recorded in
+# unchanged ratios by up to ~49% between runs (recorded in
 # /var/tmp/opencode/perf-check.txt and the s7-prefetch-ab logs), so the default
 # tolerance is 50%: this is a catastrophic-regression detector (dispatch
 # disabled, scalar fallback, wrong kernel). The precise ratio floors are
@@ -21,7 +21,8 @@
 # machine-independent kernel ratio gate instead (see ci.yml).
 #
 # Usage: scripts/perf-check.sh
-# Env:   BASELINE THREADS TOLERANCE CRITERION_ARGS LOG ALLOW_HOST_MISMATCH
+# Env:   BASELINE THREADS TOLERANCE CRITERION_ARGS CRITERION_LOG LOG
+#        ALLOW_HOST_MISMATCH
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -98,7 +99,7 @@ except OSError:
 problems = []
 if recorded.get("threads") != threads:
     problems.append(f"threads: baseline {recorded.get('threads')} vs run {threads}")
-if recorded.get("cpu") not in (None, cpu):
+if recorded.get("cpu") != cpu:
     problems.append(f"cpu: baseline {recorded.get('cpu')!r} vs run {cpu!r}")
 if problems:
     message = "; ".join(problems)
@@ -116,9 +117,21 @@ for path in sorted(root.glob("*/*/new/estimates.json")):
     name = "/".join(parts[:-2])
     current[name] = json.loads(path.read_text())["median"]["point_estimate"]
 
-missing = sorted(EXPECTED - set(current))
-if missing:
-    sys.exit(f"perf-check: missing benchmark results: {', '.join(missing)}")
+if set(current) != EXPECTED:
+    sys.exit(
+        "perf-check: current result set mismatch; "
+        f"missing={sorted(EXPECTED - set(current))}, extra={sorted(set(current) - EXPECTED)}"
+    )
+
+# The baseline's ratios must be derivable from its own medians; otherwise the
+# comparison is against an internally inconsistent file.
+for shape, ratio in ratios.items():
+    derived = cases[f"dequant_f32/{shape}"]["median_ns"] / cases[f"fused/{shape}"]["median_ns"]
+    if abs(derived - ratio) > 1e-3 * max(1.0, abs(ratio)):
+        sys.exit(
+            f"perf-check: baseline ratio {shape}={ratio} does not match its medians "
+            f"({derived:.4f}); re-record the baseline"
+        )
 
 # Gate on the fused-vs-dequant ratio, not absolute time: a machine-wide
 # slowdown moves both paths and cancels out. Absolute medians are printed for

@@ -16,10 +16,10 @@ use crate::simd;
 /// environment afterwards does not resize it.
 ///
 /// The default is the number of **physical** cores when the OS exposes it
-/// (Linux `/proc/cpuinfo`), otherwise half the logical count when that exceeds
-/// 8. Decode is memory-bandwidth bound, so SMT siblings mostly contend: on the
-/// 6800HS (8C/16T) the recorded 128-token series is 29.90 / 32.41 / 22.60 tok/s
-/// for 4 / 8 / 16 threads. Gates that compare against the 16-thread profile set
+/// (Linux `/proc/cpuinfo`, clamped to 16), otherwise half the logical count when
+/// that exceeds 8. Decode is memory-bandwidth bound, so SMT siblings mostly
+/// contend: on the 6800HS (8C/16T) 8 threads consistently beat 16 in the
+/// recorded series. Gates that compare against the 16-thread profile set
 /// `INF_THREADS=16` explicitly.
 pub fn thread_count() -> usize {
     if let Ok(raw) = std::env::var("INF_THREADS") {
@@ -275,10 +275,11 @@ pub fn matvec(
 /// `xs` is row-major (`n_tokens × n_cols`) and `out` is row-major
 /// (`n_tokens × n_rows`), matching the per-token callers' layouts. Work is
 /// partitioned by weight rows and every worker walks all tokens for its rows,
-/// so a weight row is decoded once per row block and then stays hot in L1
+/// so a weight row is loaded once per row block and then stays hot in L1
 /// instead of being re-streamed from DRAM for every prompt token — the
 /// difference between per-token matvec (the P1 prefill) and a blocked prefill
-/// GEMM.
+/// GEMM. (The nibbles are still decoded per token; a token-blocked micro-kernel
+/// that also reuses the decoded weights is future work.)
 ///
 /// The activation for each token is quantized once up front. Dtypes without a
 /// fused activation layout fall back to the scalar row dot.

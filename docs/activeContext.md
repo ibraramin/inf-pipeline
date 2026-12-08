@@ -19,8 +19,8 @@ AVX-512/NEON still need hardware. Gate report: `docs/parity/p2-gate.md`.
 - Q4_0×Q8_0 and Q5_K×Q8_K kernels landed; Q5_K dequantization/dot_row added.
   Q4_0's kernel-gate floor is 2.5× because its dequant baseline is cheap.
 - Software prefetch and four-chain accumulator blocking were A/B-benchmarked;
-  the result is inconclusive (unchanged dequant baselines drifted −25%…+28%),
-  so the simpler S6 form ships. The experiment is recorded, not claimed.
+  the result is inconclusive (criterion change estimates: unchanged dequant
+  baselines −20.7%…+23.2%, fused −20.2%…+1.1%), so the simpler S6 form ships.
 - `ops::thread_count()` defaults to physical cores (8 on the 6800HS); every gate
   script pins `INF_THREADS=16` so the north-star profile is unchanged.
 - Perf policy: committed criterion baseline + fused/dequant ratio tripwire
@@ -29,7 +29,8 @@ AVX-512/NEON still need hardware. Gate report: `docs/parity/p2-gate.md`.
 
 ## In progress
 
-- Nothing; the S7 burst is complete pending the review re-check and commit.
+- Nothing; the S7 burst is committed as `01bd5ae` and the closing commit records
+  the review outcome.
 
 ## Next
 
@@ -45,6 +46,6 @@ AVX-512/NEON still need hardware. Gate report: `docs/parity/p2-gate.md`.
 ## Blockers
 
 - None. AVX-512/NEON kernels are blocked on validating hardware only.
-  Artifacts: `/var/tmp/opencode/bench/p2-s7c/`,
-  `/var/tmp/opencode/parity/qwen3-0.6b-{q4_k_m,q8_0}-s7/`,
+  Artifacts: `/var/tmp/opencode/bench/p2-s7-final/`,
+  `/var/tmp/opencode/parity/qwen3-0.6b-{q4_k_m,q8_0}-final/`,
   `/var/tmp/opencode/modes/qwen3-0.6b-q4_k_m/`.

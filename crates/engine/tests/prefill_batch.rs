@@ -9,9 +9,9 @@
 //!
 //! The batched path calls the same fused dot for every `(row, token)` pair as
 //! the decode path, in the same block order, so the logits are expected to be
-//! bit-identical; the gate uses a cosine floor so a future micro-kernel that
-//! changes the accumulation order (e.g. a register-blocked GEMM) can land
-//! without silently breaking this check.
+//! bit-identical and the gate asserts exact equality. A future micro-kernel
+//! that changes the accumulation order (e.g. a register-blocked GEMM) must
+//! either preserve exact equality or deliberately re-negotiate this gate.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;

@@ -26,7 +26,7 @@ is next and needs the Qwen3.5 weights fetched.
   Q4_0 gated at 2.5× because its dequant baseline is much cheaper per byte.
 - **Prefetch and four-chain blocking: no reproducible effect** — criterion A/B
   (`--save-baseline`/`--baseline`) is inconclusive because the unchanged
-  dequant baselines drifted −25%…+28% between the two runs; the simpler
+  dequant baselines drifted −20.7%…+23.2% between the two runs; the simpler
   S6-gated two-chain form ships and no rejection percentage is claimed.
 - **Worker default = physical cores** (`/proc/cpuinfo`, 8 on the 6800HS;
   verified by `kernel gate: 8 threads` with `INF_THREADS` unset). Gates pin
@@ -42,18 +42,18 @@ is next and needs the Qwen3.5 weights fetched.
 
 | Claim | Command | Observed |
 |---|---|---|
-| Workspace tests | `cargo test --workspace` | 92 passed, 0 failed |
+| Workspace tests | `cargo test --workspace` | 95 passed, 0 failed (`/var/tmp/opencode/p2/s7-workspace-final.txt`) |
 | Format / lints | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Prefill == per-token logits | `INF_THREADS=16 cargo test --release -p inf-engine --test prefill_batch -- --ignored --nocapture` | cosine 1.000000000 and exact (bit-identical) logits on every prompt/prefix, 0 mismatches; 39 tok 779.0→242.9 ms (3.21×), 282 tok 8923.8→3339.6 ms (2.67×) — `/var/tmp/opencode/p2/s7-task-gate-final.txt`; second run 2.70×/2.32× at `/var/tmp/opencode/p2/s7-prefill-batch.txt` |
+| Prefill == per-token logits | `INF_THREADS=16 cargo test --release -p inf-engine --test prefill_batch -- --ignored --nocapture` | cosine 1.000000000 and exact (bit-identical) logits on every prompt/prefix, 0 mismatches; 39 tok 779.0→242.9 ms (3.21×), 282 tok 8923.8→3339.6 ms (2.67×) — `/var/tmp/opencode/p2/s7-task-gate-final.txt`; second run 2.70×/2.32× at `/var/tmp/opencode/p2/s7-prefill-batch.txt`; a third under load 2.10×/2.15× at `s7-task-gate-final2.txt` |
 | Kernel gate (16T) | `scripts/bench.sh` | Q4_K 10.70×/12.56×, Q6_K 9.27×, Q8_0 3.39×, Q5_K 9.74×, Q4_0 4.19× (floor 2.5×); 1T 21.28–28.91× K-quants, Q8_0 6.42×, Q4_0 7.39× — PASS (`/var/tmp/opencode/bench/p2-s7-final/`) |
 | Q4_K self-parity | `scripts/bench.sh` | first-step min cosine 0.99996769 (floor 0.9995), top-1 5/5 |
 | Q4_K_M llama.cpp parity | `MODEL=models/Qwen3-0.6B-Q4_K_M.gguf COSINE_FLOOR=0.99 OUT=/var/tmp/opencode/parity/qwen3-0.6b-q4_k_m-final scripts/parity.sh` | min cosine 0.997574 (floor 0.99), top-1 5/5; chat 0.998166; tokenizer 200/200 — PASS |
 | Q8_0 llama.cpp parity | `MODEL=models/Qwen3-0.6B-Q8_0.gguf OUT=/var/tmp/opencode/parity/qwen3-0.6b-q8_0-final scripts/parity.sh` | min cosine 0.999505 (floor 0.999), top-1 5/5; chat 0.999768; tokenizer 200/200 — PASS |
 | Generation + embedding | `scripts/modes-check.sh` | 200 tokens at 29.21 tok/s, diversity 0.57, top 5-gram 0.65%; embedding 0.8902 > 0.7973 — PASS |
-| Criterion baseline + gate | `THREADS=16 scripts/bench-baseline.sh`; `THREADS=16 scripts/perf-check.sh` | 12 cases + 6 ratios recorded (host/commit/args); check drift +5.3%…+67.1%, all within the 50% tripwire — PASS (`/var/tmp/opencode/perf-check.txt`) |
+| Criterion baseline + gate | `THREADS=16 scripts/bench-baseline.sh`; `THREADS=16 scripts/perf-check.sh` | 12 cases + 6 ratios recorded (host/commit/args); ratio changes −4.6%…+48.7%, none breached the gated −50% — PASS (`/var/tmp/opencode/perf-check.txt`) |
 | Decode series (128 tok) | `scripts/bench.sh --with-series` | 4T median 31.24, 8T 32.17, 16T 29.20 tok/s; bench run 27.82; mode gate 29.21 (`/var/tmp/opencode/bench/p2-s7-final/e2e-series.txt`) |
-| Prefetch/4-chain A/B | `cargo bench -p inf-engine --bench decode -- --save-baseline s7ship` / `--baseline s7ship` | inconclusive: unchanged dequant baselines drifted −25.2%…+28.1%; fused deltas −23.2%…−1.1% — no claim (`/var/tmp/opencode/p2/s7-prefetch-ab-{ship,variant}.txt`) |
-| Review panel | 2 reviewers + 2 requirements lanes (+ confirmation lanes) | Round 1: R1 APPROVE, Q1 APPROVED, R2/Q2 CHANGES_REQUESTED (perf-gate stale/empty pass; evidence defects) → all fixed; confirmation lanes recorded in `docs/parity/p2-gate.md` → Review panel |
+| Prefetch/4-chain A/B | `cargo bench -p inf-engine --bench decode -- --save-baseline s7ship` / `--baseline s7ship` | inconclusive: criterion change estimates put unchanged dequant baselines at −20.7%…+23.2% and fused deltas at −20.2%…+1.1% — no claim (`/var/tmp/opencode/p2/s7-prefetch-ab-{ship,variant}.txt`) |
+| Review panel | 2 reviewers + 2 requirements lanes + fresh confirmation | Round 1: R1 APPROVE, Q1 APPROVED, R2/Q2 CHANGES_REQUESTED (perf-gate stale/empty pass; evidence defects) → fixed in `01bd5ae`. Round 2: R1/R2 APPROVE; Q2/R4 CHANGES_REQUESTED on residual evidence wording (test count, drift ranges, panel record) → fixed in the closing commit. Fresh lane R5 on the closing tree: APPROVE |
 
 Artifacts: `/var/tmp/opencode/bench/p2-s7-final/` (bench-report, kernel-gate,
 kernel-gate-1t, self-parity, e2e-series, criterion), `/var/tmp/opencode/parity/
@@ -80,8 +80,8 @@ differences are laptop load.
 
 ## Uncommitted files
 
-- None at handoff close: the S7 work commit precedes this file's final update;
-  the review-outcome update is the closing commit.
+- None at handoff close: the S7 work is `01bd5ae`; the closing commit carries the
+  review outcome and this refreshed handoff.
 
 ## Next actions
 
@@ -99,7 +99,8 @@ differences are laptop load.
 - Plan: `docs/plans/0001-roadmap.md` → **P3 — Qwen3.5 hybrid**
 - Spec: `docs/specs/0001-product-spec.md` §4; gate report
   `docs/parity/p2-gate.md`; benchmarks `docs/BENCHMARKS.md` → S7 additions
-- Last commit: the S7 work commit on top of `45f0b11` (P2 S6 sign-off)
+- Last commits: `01bd5ae` (S7 work) + the closing review-outcome commit, on top
+  of `45f0b11` (P2 S6 sign-off)
 - Read first: `state/session-state.json`, this file, `docs/activeContext.md`,
   `docs/parity/p2-gate.md`
 - Oracle checkout: `/var/tmp/opencode/llama.cpp` @ `5c28615` (CPU-only)

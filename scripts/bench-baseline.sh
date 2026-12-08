@@ -29,7 +29,7 @@ echo "bench-baseline: criterion decode benches, $THREADS threads, args: $CRITERI
 cargo bench -p inf-engine --bench decode -- $CRITERION_ARGS >"$LOG" 2>&1 \
   || { tail -40 "$LOG"; exit 1; }
 
-python3 - "$BASELINE" "$THREADS" "$CRITERION_ARGS" <<'PY' | tee -a "$LOG"
+python3 - "$BASELINE" "$THREADS" "$CRITERION_ARGS" <<'PY' 2>&1 | tee -a "$LOG"
 import json
 import platform
 import subprocess

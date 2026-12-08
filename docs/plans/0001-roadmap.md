@@ -92,7 +92,7 @@ physical cores (8 on the 6800HS) while gates pin `INF_THREADS=16`.
 
 Measured with no reproducible effect (recorded in the gate report): software
 prefetch and four accumulator chains for Q4_K/Q6_K; the A/B is inconclusive
-because unchanged dequant baselines drifted −25%…+28% between runs, so the
+because unchanged dequant baselines drifted −20.7%…+23.2% between runs, so the
 simpler two-chain form ships. Deferred with reasons: AVX-512 dispatch and NEON
 kernels (no validating hardware in this workspace).
 
@@ -100,7 +100,8 @@ kernels (no validating hardware in this workspace).
 - Q4_K/Q6_K/Q8_0/Q4_0/Q5_K loaders; Q8_0/Q8_K activation quantization.
 - Fused `vec_dot` microkernels: AVX2+FMA; thread pool over rows; blocked
   prefill over rows × prompt tokens.
-- Criterion benches with a committed baseline; regression threshold in CI.
+- Criterion benches with a committed baseline; the in-process ratio floors run in
+  CI, the absolute-time baseline comparison locally (`scripts/perf-check.sh`).
 
 **Gate:** decode ≥ 3× the dequant-f32 baseline at equal threads (Q4_0, whose
 dequant baseline is much cheaper, at 2.5×); Q4_K logits cosine ≥ 0.9995 vs the

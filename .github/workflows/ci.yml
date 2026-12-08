@@ -86,7 +86,16 @@ jobs:
               data = json.load(fh)
           assert data["schema_version"] == 1, data.get("schema_version")
           assert set(data["cases"]) == expected, sorted(data["cases"])
+          shapes = {name.split("/", 1)[1] for name in expected if name.startswith("fused/")}
+          assert set(data["ratios"]) == shapes, sorted(data["ratios"])
+          for shape, ratio in data["ratios"].items():
+              derived = (
+                  data["cases"][f"dequant_f32/{shape}"]["median_ns"]
+                  / data["cases"][f"fused/{shape}"]["median_ns"]
+              )
+              assert abs(derived - ratio) <= 1e-3 * max(1.0, abs(ratio)), shape
           assert data["host"]["threads"] > 0
+          assert data["host"]["cpu"]
           assert data["criterion_args"], "criterion args must be recorded"
           for name, entry in data["cases"].items():
               assert entry["median_ns"] > 0, name

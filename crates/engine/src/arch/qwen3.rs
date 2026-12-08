@@ -923,11 +923,20 @@ impl<'a> Qwen3Session<'a> {
             self.cache.truncate(self.pos);
             return Err(error);
         }
-        self.pos += tokens.len();
 
         let last = &mut x[(tokens.len() - 1) * n_embd..tokens.len() * n_embd];
         ops::rmsnorm_inplace(last, &engine.output_norm, engine.config.rms_eps);
-        engine.logits_from_hidden(last)
+        // Advance the position only after the output projection succeeds, so a
+        // failure anywhere in prefill rolls back to the pre-prompt state.
+        let logits = match engine.logits_from_hidden(last) {
+            Ok(logits) => logits,
+            Err(error) => {
+                self.cache.truncate(self.pos);
+                return Err(error);
+            }
+        };
+        self.pos += tokens.len();
+        Ok(logits)
     }
 
     /// Feed one token at the next position.
