@@ -18,6 +18,9 @@ app/src-tauri/target/
 /models/.manifest.tsv
 **/tokenizer.json
 /models/*tokenizer*.json
+
+# Parity oracle build output
+tools/oracle/build/
 !crates/**/fixtures/**
 
 # Local state and secrets

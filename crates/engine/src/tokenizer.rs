@@ -149,10 +149,18 @@ mod tests {
     #[test]
     fn resolves_control_tokens_and_vocab_size() {
         let adapter = adapter();
-        assert_eq!(adapter.special().im_start, 3);
-        assert_eq!(adapter.special().im_end, 4);
-        assert_eq!(adapter.special().endoftext, 5);
-        assert_eq!(adapter.vocab_size(), 6);
+        assert_eq!(adapter.special().im_start, 4);
+        assert_eq!(adapter.special().im_end, 5);
+        assert_eq!(adapter.special().endoftext, 6);
+        assert_eq!(adapter.vocab_size(), 7);
+    }
+
+    #[test]
+    fn applies_the_tokenizer_json_normalizer() {
+        let adapter = adapter();
+        // The fixture pins NFC, as Qwen does: e + U+0301 becomes precomposed.
+        assert_eq!(adapter.encode("e\u{301}", false).unwrap(), vec![3]);
+        assert_eq!(adapter.encode("é", false).unwrap(), vec![3]);
     }
 
     #[test]
@@ -175,14 +183,14 @@ mod tests {
         let adapter = adapter();
         assert_eq!(
             adapter.encode("hello <|im_start|> world", false).unwrap(),
-            vec![1, 3, 2]
+            vec![1, 4, 2]
         );
     }
 
     #[test]
     fn skip_special_drops_control_tokens() {
         let adapter = adapter();
-        let text = adapter.decode(&[1, 3, 2], true).unwrap();
+        let text = adapter.decode(&[1, 4, 2], true).unwrap();
         assert!(!text.contains("im_start"));
         assert!(text.contains("hello") && text.contains("world"));
     }

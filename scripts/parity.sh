@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# P1 parity gate: Qwen3-0.6B Q8_0 logits vs llama.cpp, plus the tokenizer
+# differential over the generated 200-string corpus.
+#
+# Usage: scripts/parity.sh [--skip-oracle-build]
+# Env:   MODEL TOKENIZER LLAMA_CPP OUT THREADS
+#
+# Artifacts are written under /var/tmp/opencode/parity/<run>/ by default.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+MODEL="${MODEL:-models/Qwen3-0.6B-Q8_0.gguf}"
+TOKENIZER="${TOKENIZER:-models/Qwen3-0.6B-tokenizer.json}"
+LLAMA_CPP="${LLAMA_CPP:-/var/tmp/opencode/llama.cpp}"
+OUT="${OUT:-/var/tmp/opencode/parity/qwen3-0.6b-q8_0}"
+THREADS="${THREADS:-16}"
+EXPECTED_ORACLE_COMMIT="5c28615b8266246ce5859320fad5ca622682e4aa"
+SKIP_BUILD=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --skip-oracle-build) SKIP_BUILD=1 ;;
+    *)
+      echo "parity: unknown argument $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+fail() {
+  echo "parity: $*" >&2
+  exit 1
+}
+
+[ -f "$MODEL" ] || fail "model not found: $MODEL"
+[ -f "$TOKENIZER" ] || fail "tokenizer not found: $TOKENIZER"
+[ -d "$LLAMA_CPP" ] || fail "llama.cpp checkout not found: $LLAMA_CPP"
+
+COMMIT="$(git -C "$LLAMA_CPP" rev-parse HEAD 2>/dev/null || true)"
+if [ "$COMMIT" != "$EXPECTED_ORACLE_COMMIT" ]; then
+  echo "parity: WARNING oracle commit '${COMMIT:-unknown}' does not match pinned $EXPECTED_ORACLE_COMMIT" >&2
+fi
+
+mkdir -p "$OUT" tools/oracle/build
+ORACLE_BIN="tools/oracle/build/logits"
+
+if [ "$SKIP_BUILD" -eq 0 ]; then
+  echo "parity: building oracle against $LLAMA_CPP"
+  g++ -std=c++17 -O2 -o "$ORACLE_BIN" tools/oracle/logits.cpp \
+    -I "$LLAMA_CPP/include" -I "$LLAMA_CPP/ggml/include" \
+    -L "$LLAMA_CPP/build/bin" -lllama -lggml -lggml-base -lggml-cpu \
+    -Wl,-rpath,"$LLAMA_CPP/build/bin"
+fi
+[ -x "$ORACLE_BIN" ] || fail "oracle binary missing: $ORACLE_BIN (rerun without --skip-oracle-build)"
+
+echo "parity: building engine dump"
+CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}" \
+  cargo build --release -p inf-engine --example dump_logits --quiet
+
+# 1. Tokenizer differential: 200 strings, byte-for-byte id equality.
+python3 scripts/parity/gen_strings.py "$OUT/strings.txt"
+"$ORACLE_BIN" --model "$MODEL" --strings-file "$OUT/strings.txt" --tokenize \
+  --out "$OUT/tokens-oracle.txt"
+target/release/examples/dump_logits --tokenizer "$TOKENIZER" \
+  --strings-file "$OUT/strings.txt" --tokenize --out "$OUT/tokens-rust.txt"
+python3 scripts/parity/compare_tokens.py "$OUT/tokens-oracle.txt" "$OUT/tokens-rust.txt" \
+  | tee "$OUT/tokenizer-report.txt"
+
+# 2. Logits parity: identical pre-tokenized prompts for both runtimes, so the
+#    gate isolates model math from tokenizer differences (covered above).
+"$ORACLE_BIN" --model "$MODEL" --strings-file scripts/parity/prompts.txt --tokenize \
+  --out "$OUT/prompt-ids.txt"
+"$ORACLE_BIN" --model "$MODEL" --ids-file "$OUT/prompt-ids.txt" \
+  --out "$OUT/oracle.bin" --threads "$THREADS" --n-ctx 256
+target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/prompt-ids.txt" \
+  --out "$OUT/rust.bin"
+
+{
+  echo "# P1 parity report - Qwen3-0.6B Q8_0"
+  echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "model: $MODEL"
+  echo "tokenizer: $TOKENIZER"
+  echo "oracle: llama.cpp $COMMIT ($LLAMA_CPP)"
+  echo "threads: $THREADS"
+  echo
+} > "$OUT/report.txt"
+python3 scripts/parity/compare_logits.py "$OUT/oracle.bin" "$OUT/rust.bin" \
+  | tee -a "$OUT/report.txt"
+
+echo "parity: PASS - artifacts under $OUT"
