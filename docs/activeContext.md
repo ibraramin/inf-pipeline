@@ -21,7 +21,8 @@ dispatch, and the Qwen3.5 chat template. Gate report:
   fixed. Earlier tok/s numbers from that build are discarded.
 - Qwen3 vs Qwen3.5 thinking templates differ (Qwen3 appends nothing,
   Qwen3.5 opens the block) — encoded as `thinking_opens_block`.
-- Perf (persisted `/var/tmp/opencode/p3/evidence/perf-series.txt`): loaded
+- Perf (persisted idle log `perf-series.txt`; loaded series transcribed in
+  `perf-loaded-transcript.txt`): loaded
   8T 29.07 / 16T 19.42 tok/s; idle repeats 16T median 32.84 tok/s. The
   ≥30 @16T gate is load-sensitive. llama.cpp idle: 60.58 @8T, 36.50 @16T.
 
@@ -42,5 +43,5 @@ dispatch, and the Qwen3.5 chat template. Gate report:
 ## Blockers
 
 - None blocking P4 planning. AVX-512/NEON still need validating hardware.
-  Artifacts: `/var/tmp/opencode/parity/qwen3.5-0.8b-{bf16,q4_k_m}-fixed/`,
+  Artifacts: `/var/tmp/opencode/parity/qwen3.5-0.8b-{bf16,q4_k_m}-fixed2/`,
   `/var/tmp/opencode/modes/qwen3.5-0.8b-q4_k_m-fixed2/`.

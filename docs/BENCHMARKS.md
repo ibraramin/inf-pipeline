@@ -210,8 +210,9 @@ BF16 min final cosine 0.999994 (top-1 5/5); Q4_K_M min final cosine
 roadmap's strict 0.999 floor by 0.00007, disclosed in the gate report.
 Chunk-64 prefill and MTP are deferred (deferred items in `p3-gate.md`).
 
-Decode on Qwen3.5-0.8B Q4_K_M (128 tokens, seed 42; persisted log
-`/var/tmp/opencode/p3/evidence/perf-series.txt`): loaded run 1T 14.83,
+Decode on Qwen3.5-0.8B Q4_K_M (128 tokens, seed 42; idle log
+`/var/tmp/opencode/p3/evidence/perf-series.txt`, loaded series transcribed
+in `perf-loaded-transcript.txt`): loaded run 1T 14.83,
 4T 25.82, 8T 29.07, 12T 21.45, 16T 19.42 tok/s; idle repeats at 16T
 32.78–33.15 tok/s (median 32.84), so the ≥30 tok/s-at-16-threads gate is
 load-sensitive — missed under load, met idle. llama.cpp on the identical

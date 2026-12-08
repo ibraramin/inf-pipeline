@@ -21,10 +21,11 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
   Qwen3.5 appends the opening reasoning tag.
 - Parity vs llama.cpp `qwen35`: BF16 min cosine 0.999994, Q4_K_M top-1 5/5
   (min cosine 0.998932), tokenizer 200/200 exact — see `docs/parity/p3-gate.md`.
-  Decode is 29.07 tok/s at 8 threads and 19.42 tok/s at 16 threads, so the
-  ≥30 tok/s-at-16-threads gate is **not met** (llama.cpp: 47.06 at 8T,
-  10.95 at 16T on the same file); chunk-64 prefill and MTP are deferred
-  (the pinned GGUF has no MTP tensors).
+  Decode is 29.07 tok/s at 8 threads loaded and 32.84 tok/s median at 16
+  threads idle, so the ≥30 tok/s-at-16-threads gate is load-sensitive
+  (loaded 19.42 tok/s; llama.cpp idle 60.58 at 8T / 36.50 at 16T, loaded
+  10.95 at 16T — see `perf-loaded-transcript.txt`); chunk-64 prefill and
+  MTP are deferred (the pinned GGUF has no MTP tensors).
 
 ### Fixed (Session 8 review panel)
 
