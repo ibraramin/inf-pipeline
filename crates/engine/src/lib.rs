@@ -30,6 +30,7 @@ pub mod bench_support;
 pub mod chat;
 pub mod gguf;
 pub mod kv_cache;
+pub mod model;
 pub mod ops;
 pub mod parity;
 pub mod quant;
@@ -41,11 +42,13 @@ pub use arch::qwen3::{
     embed_query_text, l2_normalize, rerank_prompt, truncate_embedding, yes_no_score, Qwen3Config,
     Qwen3Engine, RerankIds, RERANK_DEFAULT_INSTRUCTION,
 };
+pub use arch::qwen35::{Qwen35Config, Qwen35Engine, Qwen35Error, Qwen35Session};
 pub use gguf::{DType, Gguf, GgufError, GgufMeta, MetaValue, TensorInfo, TensorView};
+pub use model::{Model, ModelSession};
 pub use tokenizer::TokenizerAdapter;
 
 /// Crate version, derived from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Short capability summary for `inf --version` and diagnostics.
-pub const CAPABILITIES: &[&str] = &["gguf", "qwen3-cpu", "tokenizer", "parity"];
+pub const CAPABILITIES: &[&str] = &["gguf", "qwen3-cpu", "qwen35-cpu", "tokenizer", "parity"];

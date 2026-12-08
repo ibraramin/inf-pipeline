@@ -808,6 +808,32 @@ impl GgufMeta {
         self.get(key).and_then(MetaValue::as_string_array)
     }
 
+    /// Integer array (e.g. `qwen35.rope.dimension_sections`).
+    ///
+    /// Element types may be any unsigned or signed integer width; signed values
+    /// must be non-negative. Returns `None` for a missing key, a non-array value
+    /// or a non-integer element.
+    pub fn metadata_u64_array(&self, key: &str) -> Option<Vec<u64>> {
+        let values = match self.get(key) {
+            Some(MetaValue::Array(items)) => items,
+            _ => return None,
+        };
+        values
+            .iter()
+            .map(|v| match v {
+                MetaValue::U8(n) => Some(u64::from(*n)),
+                MetaValue::U16(n) => Some(u64::from(*n)),
+                MetaValue::U32(n) => Some(u64::from(*n)),
+                MetaValue::U64(n) => Some(*n),
+                MetaValue::I8(n) => u64::try_from(*n).ok(),
+                MetaValue::I16(n) => u64::try_from(*n).ok(),
+                MetaValue::I32(n) => u64::try_from(*n).ok(),
+                MetaValue::I64(n) => u64::try_from(*n).ok(),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Index of the named tensor, if present.
     pub fn tensor_index(&self, name: &str) -> Option<usize> {
         self.tensors.iter().position(|t| t.name == name)

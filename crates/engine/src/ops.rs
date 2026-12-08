@@ -79,6 +79,20 @@ fn pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// Run `f` on the engine's persistent worker pool.
+///
+/// Use this to nest rayon parallel iterators inside the same pool the
+/// quantized kernels use; a bare `par_iter` would build a second global pool
+/// with the wrong thread count.
+pub fn pool_install<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    pool().install(f)
+}
+
+/// Worker threads in the persistent pool.
+pub fn pool_threads() -> usize {
+    pool().current_num_threads()
+}
+
 /// Dot product; both slices must have the same length.
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     debug_assert_eq!(a.len(), b.len());

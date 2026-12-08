@@ -18,9 +18,9 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process::ExitCode;
 
-use inf_engine::chat::ChatTemplate;
+use inf_engine::model::Model;
 use inf_engine::parity::argmax;
-use inf_engine::{Qwen3Engine, TokenizerAdapter};
+use inf_engine::TokenizerAdapter;
 
 #[derive(Default)]
 struct Args {
@@ -150,7 +150,13 @@ fn render_chat(args: &Args, out: &str) -> Result<(), String> {
         .ok_or("--render-chat needs --prompt")?;
     let tokenizer = TokenizerAdapter::from_file(tokenizer_path).map_err(|e| e.to_string())?;
 
-    let mut template = ChatTemplate::new().thinking(args.thinking);
+    // The default system prompt depends on the architecture (Qwen3 injects one,
+    // Qwen3.5 does not), so pick the template from the model when one is given.
+    let mut template = match args.model.as_deref() {
+        Some(path) => Model::load(path)?.chat_template(),
+        None => inf_engine::chat::ChatTemplate::new(),
+    }
+    .thinking(args.thinking);
     if let Some(system) = &args.system {
         template = template.with_system(Some(system.clone()));
     }
@@ -183,11 +189,12 @@ fn dump_logits(args: &Args, out: &str) -> Result<(), String> {
         return Err("no cases: pass --ids or --ids-file".to_string());
     }
 
-    let engine = Qwen3Engine::load(model_path).map_err(|e| e.to_string())?;
-    let config = engine.config();
+    let engine = Model::load(model_path)?;
+    let n_vocab = engine.n_vocab();
     eprintln!(
-        "rust: {} layers, {} vocab, head_dim {}",
-        config.n_layer, config.n_vocab, config.head_dim
+        "rust: arch {} vocab {n_vocab} ctx {}",
+        engine.arch(),
+        engine.context_length()
     );
 
     let file = File::create(out).map_err(|e| format!("cannot write {out}: {e}"))?;
@@ -207,14 +214,13 @@ fn dump_logits(args: &Args, out: &str) -> Result<(), String> {
             .write_all(&n_pos.to_le_bytes())
             .map_err(|e| e.to_string())?;
         writer
-            .write_all(&(config.n_vocab as u32).to_le_bytes())
+            .write_all(&(n_vocab as u32).to_le_bytes())
             .map_err(|e| e.to_string())?;
         for row in &logits {
-            if row.len() != config.n_vocab {
+            if row.len() != n_vocab {
                 return Err(format!(
-                    "case {index}: row has {} logits, expected {}",
-                    row.len(),
-                    config.n_vocab
+                    "case {index}: row has {} logits, expected {n_vocab}",
+                    row.len()
                 ));
             }
             for value in row {

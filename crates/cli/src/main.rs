@@ -16,10 +16,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use inf_engine::chat::{visible_answer, ChatTemplate};
+use inf_engine::chat::visible_answer;
 use inf_engine::parity::cosine;
 use inf_engine::sampling::{sample, Rng, SamplerParams};
-use inf_engine::{truncate_embedding, Qwen3Engine, TokenizerAdapter};
+use inf_engine::{truncate_embedding, Model, Qwen3Engine, TokenizerAdapter};
 
 fn main() -> ExitCode {
     match run() {
@@ -182,12 +182,12 @@ impl RunArgs {
 
 fn cmd_run(args: &[String]) -> Result<(), String> {
     let args = RunArgs::parse(args)?;
-    let engine = Qwen3Engine::load(&args.model)
+    let model = Model::load(&args.model)
         .map_err(|e| format!("cannot load {}: {e}", args.model.display()))?;
     let tokenizer = TokenizerAdapter::from_file(&args.tokenizer)
         .map_err(|e| format!("cannot load {}: {e}", args.tokenizer.display()))?;
 
-    let mut template = ChatTemplate::new().thinking(args.thinking);
+    let mut template = model.chat_template().thinking(args.thinking);
     if let Some(system) = &args.system {
         template = template.with_system(Some(system.clone()));
     }
@@ -198,7 +198,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if prompt_ids.is_empty() {
         return Err("prompt encoded to zero tokens".to_string());
     }
-    let limit = engine.config().context_length;
+    let limit = model.context_length();
     if prompt_ids.len() >= limit {
         return Err(format!(
             "prompt is {} tokens, context limit is {limit}",
@@ -208,7 +208,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     let max_tokens = args.max_tokens.min(limit - prompt_ids.len());
 
     let mut rng = Rng::new(args.sampler.seed);
-    let mut session = engine.new_session();
+    let mut session = model.new_session();
     let mut logits = session
         .prefill(&prompt_ids)
         .map_err(|e| format!("prefill failed: {e}"))?;
@@ -301,6 +301,8 @@ impl EmbedArgs {
 
 fn cmd_embed(args: &[String]) -> Result<(), String> {
     let args = EmbedArgs::parse(args)?;
+    // Embedding and reranking are Qwen3 dense modes; the hybrid runtime has no
+    // embedding head.
     let engine = Qwen3Engine::load(&args.model)
         .map_err(|e| format!("cannot load {}: {e}", args.model.display()))?;
     let tokenizer = TokenizerAdapter::from_file(&args.tokenizer)

@@ -107,6 +107,18 @@ impl ChatTemplate {
         Self::default()
     }
 
+    /// Qwen3.5 template: same ChatML turns, no implicit system message.
+    ///
+    /// The `tokenizer.chat_template` shipped in the Qwen3.5 GGUF only emits a
+    /// system turn when the caller supplies one, unlike the Qwen3 template
+    /// which always injects the default Qwen assistant prompt.
+    pub fn qwen35() -> Self {
+        Self {
+            enable_thinking: false,
+            system_prompt: None,
+        }
+    }
+
     /// Toggle the reasoning block.
     pub fn thinking(mut self, on: bool) -> Self {
         self.enable_thinking = on;
