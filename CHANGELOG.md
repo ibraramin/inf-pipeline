@@ -6,7 +6,35 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
-### Added
+### Added (Session 1, WIP)
+
+- GGUF v3 reader rewrite (`crates/engine/src/gguf.rs`): dtype ids 0–43 mirrored
+  from llama.cpp `5c28615`, per-type block/byte sizes, exact tensor extents,
+  offset alignment/monotonicity/non-overlap validation, unknown dtype as a
+  parse-time error, numeric metadata arrays retained, mmap-backed with an owned
+  fallback.
+- Scalar quantization oracles (`quant.rs`), reference kernels (`ops.rs`:
+  RMSNorm, softmax, SiLU, Neox RoPE table, row-parallel matvec), seeded sampler
+  (`sampling.rs`), GQA-aware KV cache (`kv_cache.rs`).
+- Local parity oracle: llama.cpp built CPU-only at the pinned commit
+  `/var/tmp/opencode/llama.cpp`.
+
+### Verified (Session 1, partial)
+
+- `scripts/fetch-models.sh --only qwen3-0.6b-q8` verified the 610 MiB Q8_0
+  asset against the manifest SHA-256.
+- Real-file metadata probe: 310 tensors (197 Q8_0, 113 F32), 28 layers, 16/8
+  heads, head_dim 128, RoPE θ = 1e6, tied embeddings.
+- All 27 block sizes in `DType::type_size` match a `sizeof(block_*)` probe over
+  llama.cpp `ggml-common.h`.
+
+### Known (Session 1, WIP — not released)
+
+- `inf-engine` does not compile: `arch`, `chat`, `parity` and `tokenizer` are
+  declared in `lib.rs` but not implemented yet (E0583). The engine changes are
+  uncommitted on purpose; the crate returns to green in Session 2.
+
+### Added (Phase 0)
 
 - Phase 0 research digest with cited findings: model landscape, Qwen3.5 hybrid
   attention internals, llama.cpp support, tokenizer requirements, wgpu state,

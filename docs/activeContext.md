@@ -1,38 +1,52 @@
 # Active context
 
-Updated: 2026-12-08 (Session 0 complete)
+Updated: 2026-12-08 (Session 1 closed, partial)
 
 ## Current task
 
-Phase 0 is complete (bootstrap commit `5f854f0`): research, north-star draft,
-architecture, seven ADRs, product spec, roadmap with runnable gates, config
-schema v0, benchmark methodology, pinned model manifest + verified fetch script,
-workspace skeleton, CI, state skeleton, and the tiny-infer audit PR.
+**P1 — engine foundations + Qwen3 dense, in progress.** The numerical substrate
+landed in Session 1: GGUF reader rewrite (dtype table 0–43), scalar quant
+oracles, kernels, sampler, KV cache. The model runtime, tokenizer adapter, chat
+template and parity harness are **not written yet**, so `inf-engine` does not
+compile (four modules declared, not implemented).
 
-Next: **Session 1 — P1 engine foundations + Qwen3 dense**.
+Session 1 was cut short by a model-side generation failure, not a code problem.
+The work-burst is re-based into Session 2.
 
 ## Recent decisions
 
-- Qwen3.5-0.8B Q4_K_M flagship; Qwen3 dense runtime for the embedding/reranker
-  models; pinned `tokenizer.json` instead of `byte-bpe`.
-- Rust + CPU SIMD + single wgpu 31 backend; CUDA is the written fallback.
-- Offline bundle is the showcased download; the small web installer is the
-  updater target.
-- Parity oracle pinned (llama.cpp `5c28615b…`, BF16 model in the manifest).
-- Config-first customization; every phase must register its config keys.
+- GGUF dtype ids mirror llama.cpp `5c28615` exactly, including the 2026 additions
+  (NVFP4=40, Q1_0=41, Q2_0=42, F8_E4M3=43); removed ids 4/5/31–33/36–38 are
+  hard parse errors.
+- Weights stay packed; the P1 matvec calls `quant::dot_row` per row instead of
+  dequantizing the 639 MB file to ≈2.4 GB of f32.
+- Oracle KV cache will be pinned to f32 in the parity tool so the comparison
+  isolates model math.
+- Qwen3-0.6B tokenizer.json downloaded; SHA-256
+  `aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4`, not yet
+  pinned in `models/manifest.json`.
 
 ## In progress
 
-Nothing. Working tree clean after the handoff commit.
+- Uncommitted engine WIP: `gguf.rs`, `quant.rs`, `ops.rs`, `sampling.rs`,
+  `kv_cache.rs`, plus `Cargo.toml`/`lib.rs`/`Cargo.lock`.
+- `cargo check -p inf-engine` fails on `arch`, `chat`, `parity`, `tokenizer`
+  (E0583). `kv_cache::reserve` borrow error already fixed.
 
 ## Next
 
-1. P1: import tiny-infer seams; GGUF dtype rewrite with real-file fixtures;
-   tokenizer adapter + Qwen chat template; Qwen3-0.6B Q8_0 CPU parity.
-2. Extend the parity harness with backend/quant provenance.
-3. Pin Qwen3.5-2B, reranker and MTP assets before exposing downloads.
-4. Repository published at <https://github.com/ibraramin/inf-pipeline> (public).
+1. Write `tokenizer.rs` (tokenizers 0.23), `chat.rs` (Qwen3 ChatML +
+   `enable_thinking`), `parity.rs`, `arch/qwen3.rs`; make
+   `cargo test -p inf-engine` green.
+2. Pin the tokenizer asset in the manifest; add the real-file GGUF test and the
+   committed Q4_K fixture (`models/Qwen3-0.6B-Q4_K_M.gguf` is the source,
+   SHA-256 `ac2d9771…`).
+3. Build `tools/oracle/logits.cpp` + `scripts/parity.sh`; run the P1 gate
+   (cosine ≥ 0.999, top-1 ≥ 4/5) and the 200-string tokenizer differential.
+4. Finish P1: embedding/reranker modes, `inf embed`, coherent 200-token
+   generation, gate sign-off.
 
 ## Blockers
 
-- None.
+- Engine build red until the four missing modules land. Everything else is
+  staged: model, tokenizer, Q4_K_M fixture source, llama.cpp oracle build.
