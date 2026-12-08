@@ -313,6 +313,8 @@ impl DType {
                 | Self::Q5_1
                 | Self::Q8_0
                 | Self::Q8_1
+                | Self::Q4K
+                | Self::Q6K
         )
     }
 

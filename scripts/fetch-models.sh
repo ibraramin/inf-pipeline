@@ -27,6 +27,10 @@ while (($#)); do
       mode="all"
       ;;
     --only)
+      if [[ -n "$only" ]]; then
+        echo "error: --only may be given once; run the script once per asset" >&2
+        exit 2
+      fi
       only="${2:-}"
       if [[ -z "$only" ]]; then
         echo "error: --only requires an asset id" >&2

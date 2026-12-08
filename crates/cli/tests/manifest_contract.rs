@@ -68,8 +68,9 @@ fn manifest_ids_are_unique_and_unpinned_assets_are_explained() {
     let mut ids = HashSet::new();
     let models = value["models"].as_array().unwrap();
     let optional = value["optional"].as_array().unwrap();
+    let pending = value["pending"].as_array().unwrap();
 
-    for model in models.iter().chain(optional.iter()) {
+    for model in models.iter().chain(optional.iter()).chain(pending.iter()) {
         let id = model["id"].as_str().expect("model id");
         assert!(ids.insert(id.to_string()), "duplicate asset id: {id}");
 

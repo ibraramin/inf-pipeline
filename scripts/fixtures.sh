@@ -6,7 +6,7 @@
 # crates/engine/tests/quant_fixtures.rs is a true differential test against the
 # oracle rather than a reimplementation of it.
 #
-# Usage: scripts/fixtures.sh [--skip-oracle-build]
+# Usage: scripts/fixtures.sh [--skip-oracle-build] [--allow-oracle-drift]
 # Env:   MODEL LLAMA_CPP DATA_DIR
 set -euo pipefail
 
@@ -19,10 +19,12 @@ DATA_DIR="${DATA_DIR:-crates/engine/tests/data}"
 TMP="${TMP:-/var/tmp/opencode/fixtures}"
 EXPECTED_ORACLE_COMMIT="5c28615b8266246ce5859320fad5ca622682e4aa"
 SKIP_BUILD=0
+ALLOW_DRIFT=0
 
 for arg in "$@"; do
   case "$arg" in
     --skip-oracle-build) SKIP_BUILD=1 ;;
+    --allow-oracle-drift) ALLOW_DRIFT=1 ;;
     *)
       echo "fixtures: unknown argument $arg" >&2
       exit 2
@@ -40,7 +42,11 @@ fail() {
 
 COMMIT="$(git -C "$LLAMA_CPP" rev-parse HEAD 2>/dev/null || true)"
 if [ "$COMMIT" != "$EXPECTED_ORACLE_COMMIT" ]; then
-  echo "fixtures: WARNING oracle commit '${COMMIT:-unknown}' does not match pinned $EXPECTED_ORACLE_COMMIT" >&2
+  if [ "$ALLOW_DRIFT" -eq 1 ]; then
+    echo "fixtures: WARNING oracle commit '${COMMIT:-unknown}' does not match pinned $EXPECTED_ORACLE_COMMIT (allowed by --allow-oracle-drift)" >&2
+  else
+    fail "oracle commit '${COMMIT:-unknown}' does not match pinned $EXPECTED_ORACLE_COMMIT (pass --allow-oracle-drift to override)"
+  fi
 fi
 
 mkdir -p "$TMP" tools/oracle/build "$DATA_DIR"
@@ -48,7 +54,7 @@ DEQUANT_BIN="tools/oracle/build/dequant"
 
 if [ "$SKIP_BUILD" -eq 0 ]; then
   echo "fixtures: building dequant tool against $LLAMA_CPP"
-  g++ -std=c++17 -O2 -o "$DEQUANT_BIN" tools/oracle/dequant.cpp \
+  g++ -std=c++17 -O2 -ffp-contract=off -o "$DEQUANT_BIN" tools/oracle/dequant.cpp \
     -I "$LLAMA_CPP/ggml/include" \
     -L "$LLAMA_CPP/build/bin" -lggml-base \
     -Wl,-rpath,"$LLAMA_CPP/build/bin"

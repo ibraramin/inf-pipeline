@@ -10,7 +10,7 @@ crates/engine/examples/dump_logits.rs:
 Gate: every final-position cosine >= 0.999 and top-1 agreement over the case
 set >= 4 (with the 5-case prompt corpus).
 
-Usage: compare_logits.py ORACLE_BIN ENGINE_BIN
+Usage: compare_logits.py [--min-cases N] [--top1-min N] ORACLE_BIN ENGINE_BIN
 """
 
 import math

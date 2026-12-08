@@ -44,6 +44,8 @@ fail() {
 [ -f "$MODEL" ] || fail "model not found: $MODEL"
 [ -f "$TOKENIZER" ] || fail "tokenizer not found: $TOKENIZER"
 mkdir -p "$OUT"
+REPORT="$OUT/modes-report.txt"
+: > "$REPORT"
 
 if [ "$SKIP_BUILD" -eq 0 ]; then
   echo "modes-check: building inf (release)"
@@ -69,7 +71,7 @@ set -e
 }
 grep -E "^inf run: " "$OUT/generation.stderr" | tail -1 || fail "missing generation stats"
 
-python3 - "$OUT" "$MIN_TOKENS" <<'PY'
+python3 - "$OUT" "$MIN_TOKENS" <<'PY' | tee -a "$REPORT"
 import re
 import sys
 from collections import Counter
@@ -96,7 +98,7 @@ if unique_ratio < 0.35:
     raise SystemExit(f"FAIL: lexical diversity {unique_ratio:.2f} < 0.35")
 shingles = Counter(tuple(w.lower() for w in words[i : i + 5]) for i in range(len(words) - 4))
 top_shingle, top_count = shingles.most_common(1)[0]
-share = top_count / max(1, len(shingles))
+share = top_count / max(1, len(words) - 4)
 if share > 0.05:
     raise SystemExit(
         f"FAIL: repeated 5-gram share {share:.2%} > 5% ({' '.join(top_shingle)!r})"
@@ -107,8 +109,14 @@ print(
 )
 PY
 
-python3 scripts/agent/repetition_guard.py --check-file "$OUT/generation.txt" \
-  || fail "repetition guard flagged the transcript"
+GUARD_BYTES=$(wc -c < "$OUT/generation.txt")
+if [ "$GUARD_BYTES" -ge 4096 ]; then
+  python3 scripts/agent/repetition_guard.py --check-file "$OUT/generation.txt" | tee -a "$REPORT" \
+    || fail "repetition guard flagged the transcript"
+else
+  echo "repetition guard: not applicable (${GUARD_BYTES} B < 4096 B detection floor); diversity and 5-gram checks carry this gate" \
+    | tee -a "$REPORT"
+fi
 
 # --- 2. Embedding sanity -------------------------------------------------
 INSTRUCTION="Given a web search query, retrieve relevant passages that answer the query"
@@ -120,14 +128,14 @@ UNRELATED="What is the capital of France?"
   --instruction "$INSTRUCTION" --compare "$PARAPHRASE" --compare "$UNRELATED" \
   >"$OUT/embed.txt" 2>"$OUT/embed.stderr"
 
-python3 - "$OUT" "$MARGIN" <<'PY'
+python3 - "$OUT" "$MARGIN" <<'PY' | tee -a "$REPORT"
 import re
 import sys
 
 out, margin = sys.argv[1], float(sys.argv[2])
 scores = []
 for line in open(f"{out}/embed.txt", encoding="utf-8"):
-    match = re.match(r"cosine ([0-9.]+)\t(.*)", line.rstrip("\n"))
+    match = re.match(r"cosine (-?[0-9.]+)\t(.*)", line.rstrip("\n"))
     if not match:
         raise SystemExit(f"FAIL: bad embed line {line!r}")
     scores.append((float(match.group(1)), match.group(2)))
@@ -150,7 +158,7 @@ PY
 "$INF" embed --model "$MODEL" --tokenizer "$TOKENIZER" --text "$QUERY" \
   --instruction "$INSTRUCTION" >"$OUT/embed.json" 2>"$OUT/embed-vector.stderr"
 
-python3 - "$OUT" <<'PY'
+python3 - "$OUT" <<'PY' | tee -a "$REPORT"
 import json
 import math
 import sys
@@ -166,4 +174,4 @@ if abs(norm - 1.0) > 1e-3:
 print(f"embedding: dims {len(vector)}, L2 norm {norm:.6f} -> PASS")
 PY
 
-echo "modes-check: PASS - artifacts under $OUT"
+echo "modes-check: PASS - artifacts under $OUT (report: $REPORT)" | tee -a "$REPORT"

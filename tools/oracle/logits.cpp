@@ -109,6 +109,10 @@ bool parse(int argc, char ** argv, Args & args, std::string & error) {
         error = "logits mode needs --ids or --ids-file";
         return false;
     }
+    if (args.whole_file && !args.tokenize) {
+        error = "--whole-file is only valid with --tokenize";
+        return false;
+    }
     if (args.n_batch > args.n_ctx) args.n_batch = args.n_ctx;
     return true;
 }

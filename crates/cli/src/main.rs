@@ -231,7 +231,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     let elapsed = started.elapsed();
 
     let raw = tokenizer
-        .decode(&generated, false)
+        .decode(&generated, true)
         .map_err(|e| format!("decode failed: {e}"))?;
     let answer = visible_answer(&raw);
     print!("{answer}");
