@@ -17,6 +17,7 @@ app/src-tauri/target/
 *.part
 /models/.manifest.tsv
 **/tokenizer.json
+/models/*tokenizer*.json
 !crates/**/fixtures/**
 
 # Local state and secrets
