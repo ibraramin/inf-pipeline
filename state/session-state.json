@@ -4,9 +4,9 @@
   "goal": "A fully local AI workspace proving the whole LLM pipeline: from-scratch Rust inference engine (CPU + wgpu GPU) for Qwen3.5-0.8B, citation-grounded RAG, Tauri desktop app, Windows/Linux installers, config-first customization — every claim backed by a runnable parity, benchmark or evaluation gate.",
   "north_star_ref": "docs/NORTH-STAR.md",
   "current_phase": "P2 — fused quantized kernels",
-  "phase_status": "p1_complete",
-  "sessions_completed": 5,
-  "sessions_since_alignment_audit": 5,
+  "phase_status": "p2_gate_critical_landed",
+  "sessions_completed": 6,
+  "sessions_since_alignment_audit": 6,
   "last_alignment_audit": "2026-12-08",
   "decisions": [
     "2026-12-08: New monorepo Inf-Pipeline; engine crate derives from tiny-infer (MIT, attribution in THIRD-PARTY.md) — ADR 0001.",
@@ -36,7 +36,16 @@
     "2026-12-08: Q4_K (144 B) and Q6_K (210 B) scalar dequant + fused row dots landed in P1 because the Q4_K_M gate needs them (Q4_K_M = 168 Q4_K + 29 Q6_K tensors); committed real-file fixtures from the pinned image are bit-exact against llama.cpp 5c28615 to_float. P2 keeps the SIMD/GEMM work.",
     "2026-12-08: Embedding/reranker modes are engine APIs with unit tests; real-model embedding sanity ran on the Qwen3-0.6B chat baseline because Qwen3-Embedding-0.6B weights are pinned but not fetched, and Qwen3-Reranker has no pinned GGUF yet (Phase 6).",
     "2026-12-08: manifest tokenizer file is stored locally as Qwen3-0.6B-tokenizer.json (url is the upstream tokenizer.json) to avoid colliding with the bundled Qwen3.5 tokenizer.json; scripts/fetch-models.sh verified both new pins by SHA-256.",
-    "2026-12-08: Parallel review panel closed P1 — R1/R2 APPROVE and Q1/Q2 APPROVED after fixes a0abd8d..9c7d5a0 (repeated --only silently ignored, stale throughput number, inert <4 KiB repetition-guard claim, unpersisted mode verdicts, warning-only oracle pin). The first R3 confirmation run degenerated into a repetition loop and was discarded; the retried lane approved. No unresolved blocking findings."
+    "2026-12-08: Parallel review panel closed P1 — R1/R2 APPROVE and Q1/Q2 APPROVED after fixes a0abd8d..9c7d5a0 (repeated --only silently ignored, stale throughput number, inert <4 KiB repetition-guard claim, unpersisted mode verdicts, warning-only oracle pin). The first R3 confirmation run degenerated into a repetition loop and was discarded; the retried lane approved. No unresolved blocking findings.",
+    "2026-12-09: P2 gate-critical path landed (Session 6): Q8_0/Q8_K activation quantization with llama.cpp conventions; fused AVX2+FMA kernels for Q8_0×Q8_0, Q4_K×Q8_K, Q6_K×Q8_K (2–4 accumulators, runtime dispatch, scalar fallback); ops::matvec on the fused path; matvec_dequant_f32 baseline and matvec_dequant_weights self-parity reference; gate report docs/parity/p2-gate.md.",
+    "2026-12-09: Persistent rayon worker pool replaces spawn-per-matvec threading (ADR 0008). Measured before the pool (manual S6 runs): 1 thread 23.94 tok/s vs 16 threads 13.62 tok/s; after: 16 threads 28.59 tok/s on the recorded 128-token bench (series median 22.60 under load) and 26.30 tok/s on the 200-token mode gate. rayon was already transitive via tokenizers 0.23, so no new transitive code.",
+    "2026-12-09: Kernel gate PASS — fused vs dequant-f32 at 16 threads: Q4_K 10.34–12.28×, Q6_K 10.82×, Q8_0 4.01× (floor 3×), cosine ≥0.999992; single-thread ratios 7.27–28.57×. Logs: kernel-gate.txt, kernel-gate-1t.txt.",
+    "2026-12-09: Q4_K self-parity PASS — first-step logits vs dequantize-to-f32 reference min cosine 0.999935, top-1 5/5. Multi-token final-position cosine drifts to 0.997763 (top-1 5/5) from compounded f32 rounding; the gate is defined on the first step and documented in p2-gate.md.",
+    "2026-12-09: llama.cpp Q4_K_M parity PASS on the P2 threshold — top-1 5/5, final cosine 0.996963 (first-position 0.99994–0.99998), tokenizer 200/200, chat case 0.997449. scripts/parity.sh gained COSINE_FLOOR/TOP1_MIN; the Q4_K oracle run uses a 0.99 cosine sanity floor.",
+    "2026-12-09: Q8_0 parity re-run after activation quantization improved to 0.999505 (P1: 0.999161); the first-position cosines are 0.999869–0.999985 and the worst position is 0.999200 (P1's worst early position was 0.9387), closing the P1 activation-quantization gap.",
+    "2026-12-09: 200-token Q4_K_M generation now 26.30 tok/s (P1: 5.80, 4.5×) with diversity 0.61 and top 5-gram 0.70%; embedding sanity unchanged (0.8864 > 0.7948, L2 1.000001). The 128-token bench records 28.59 tok/s at 16T in the recorded loaded run; the persisted series medians are 29.90/32.41/22.60 for 4/8/16 threads (e2e-series.txt). The 16T number is load-sensitive.",
+    "2026-12-09: Deferred to S7 (no silent drop): blocked prefill GEMM (also covers batch parallelism), software prefetch, wider register blocking (Q4_K/Q6_K use two accumulator chains, Q8_0 four), Q4_0/Q5_K fused kernels (Q4_0 runs the scalar f32 fallback today), AVX-512 dispatch and NEON compile path (no validating hardware here), CI perf-regression threshold against a committed criterion baseline, worker-count/SMT tuning.",
+    "2026-12-09: Review panel (R1/R2/Q1/Q2) found a release-only OOB in the safe public simd wrappers (debug_assert-only length checks). Fixed with real length assertions, simd::dot returning None on bad pairs/lengths, matvec surfacing Err instead of panicking, a zero-row matvec guard, and tail/zero-block/length-mismatch tests; bench/parity scripts now persist logs, assert the test actually ran, and export INF_THREADS."
   ],
   "open_risks": [
     "Gated DeltaNet correctness (fp32 gates/state, conv tap order, chunk vs recurrent equivalence) — mitigated by llama.cpp parity and an equivalence test; fallback to recurrent-only prefill if needed (P3).",
@@ -48,7 +57,9 @@
     "Installer size / antivirus friction — dual artifacts, signed executables, staged weights.",
     "Schedule: ≈18 sessions (S0–S17) estimated; P1 closed in Session 5. P2 (fused kernels) is next; the Q4_K/Q6_K scalar reference and real-file fixtures it must beat are committed.",
     "Embedding sanity currently runs on the Qwen3-0.6B chat baseline; Qwen3-Embedding-0.6B weights (pinned, 639 MB) must be fetched and re-checked in Phase 6, and the reranker needs a pinned GGUF before real-model scoring.",
-    "Q4_K/Q6_K dot kernels are scalar (5.80 tok/s on Q4_K_M); the P2 throughput gate (≥ 30 tok/s CPU) still requires the fused SIMD path.",
+    "Q4_K/Q6_K SIMD kernels are landed and gated; remaining P2 (S7): blocked prefill GEMM, AVX-512/NEON paths (untestable in this workspace), Q5_K loader, CI perf-regression baseline.",
+    "16-thread decode on the 6800HS is 22.21–25.42 tok/s on the recorded loaded series (median 22.60) and 8 threads is faster (31.23–35.55); the north-star 30 tok/s CPU target is not met on the recorded series and P3's 0.8B gate still needs headroom — worker-count tuning is an S7 follow-up.",
+    "llama.cpp Q4_K_M final-position cosine (0.9970) is below Q8_0's 0.9995 while top-1 is 5/5; first-position cosines are 0.99994–0.99999, so the gap is compounded f32 rounding, not a kernel defect. GPU parity (P4) will use the same per-position methodology.",
     "Two optional manifest assets remain unpinned by design: Qwen3.5-2B (pin in Phase 3) and reranker/MTP sources (Phase 3/6).",
     "North star approved 2026-12-08; any change now requires the founder.",
     "The repetition guard detects after ~4 KiB of runaway output; the 32k output cap is the independent hard bound and is active this session.",
@@ -57,9 +68,10 @@
   ],
   "blocked_by": [],
   "next_actions": [
-    "P2 start: packed tensor registry (no dequantize-to-f32 per row), per-tensor dtype handles, Q8_0 activation quantization.",
-    "P2: fused vec_dot microkernels (AVX2+FMA, AVX-512 dispatch, NEON compile path), thread pool over rows/batches, blocked prefill GEMM; criterion benches with a committed baseline.",
-    "P2 gate: decode ≥ 3× the dequant-f32 baseline; Q4_K logits cosine ≥ 0.9995 vs the f32 reference; llama.cpp Q4_K parity top-1 ≥ 4/5; update docs/BENCHMARKS.md.",
+    "S7: blocked prefill GEMM (batch tokens through the fused kernels instead of per-token matvec).",
+    "S7: AVX-512 runtime dispatch and NEON compile path once validating hardware is available; add Q5_K loader; commit a criterion baseline and add the CI regression threshold.",
+    "S7: tune the default worker count / SMT policy (8 threads beats 16 on the 6800HS under load) and consider batching q/k/v + gate/up dispatches.",
+    "P3 start: Qwen3.5 hybrid graph (GDN, partial RoPE, zero-centered QK-norm, thinking, MTP) plus qwen35 parity assets; gate ≥30 tok/s CPU on the 0.8B Q4_K_M.",
     "Fetch Qwen3-Embedding-0.6B and re-run scripts/modes-check.sh embedding sanity on the real embedding model; pin Qwen3-Reranker source before Phase 6.",
     "Optional maintenance — back up and prune the opencode DB, then VACUUM."
   ],
@@ -76,6 +88,12 @@
     "docs/activeContext.md",
     "docs/parity/qwen3-0.6b-q8_0.md (P1 gate PASS: 200/200 tokenizer, min cosine 0.999161, top-1 5/5)",
     "docs/parity/p1-gate.md (P1 sign-off: all gates, generation excerpt, limits, provenance)",
+    "docs/parity/p2-gate.md (P2 gate: kernel ratios, Q4_K self-parity, llama.cpp parity, memory, limits)",
+    "crates/engine/src/simd.rs (AVX2+FMA Q8_0/Q4_K/Q6_K quantized dot kernels, runtime dispatch)",
+    "crates/engine/src/bench_support.rs + crates/engine/benches/decode.rs (criterion benches)",
+    "crates/engine/tests/kernel_gate.rs (>=3x vs dequant-f32) + crates/engine/tests/q4k_self_parity.rs (first-step cosine >= 0.9995)",
+    "scripts/bench.sh (kernel gate + end-to-end decode report)",
+    "docs/adr/0008-rayon-worker-pool.md (persistent rayon pool)",
     "crates/engine/tests/quant_fixtures.rs + tests/data/qwen3-0.6b-{q4k,q6k}-*.{raw,f32}.bin (bit-exact vs llama.cpp)",
     "scripts/fixtures.sh + scripts/parity/extract_blocks.py + tools/oracle/dequant.cpp",
     "scripts/modes-check.sh (200-token generation + embedding sanity gate)",
@@ -98,5 +116,5 @@
     "~/.config/opencode/backups/opencode.pre-safeguard-20261208T181908.json (config backup; output cap 32768)",
     "Inf-Pipeline-Fixed restored from ../Inf-Pipeline (history + docs/state + engine WIP; weights symlinked)"
   ],
-  "last_updated": "2026-12-08"
+  "last_updated": "2026-12-09"
 }

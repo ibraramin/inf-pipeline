@@ -6,6 +6,50 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 6, P2 fused kernels)
+
+- Q8_0 and Q8_K activation quantization (`quant.rs`) with llama.cpp's
+  block conventions (`d = amax/127`; negative-delta Q8_K with 16-bit bsums),
+  scalar quantized dot references, and round-trip/dot tests.
+- Fused AVX2+FMA quantized kernels (`simd.rs`): Q8_0×Q8_0 (4 accumulators),
+  Q4_K×Q8_K and Q6_K×Q8_K (2 chains), runtime `is_x86_feature_detected!`
+  dispatch with a portable scalar fallback; ports of llama.cpp `5c28615`
+  (MIT, attribution in `THIRD-PARTY.md`).
+- `ops::matvec` now quantizes activations once and dispatches the fused
+  kernels; `ops::matvec_dequant_f32` is the naive benchmark baseline and
+  `ops::matvec_dequant_weights` the self-parity reference. Persistent rayon
+  worker pool (ADR 0008), `INF_THREADS` respected.
+- `Qwen3Engine::with_reference_math` selects the dequantize-to-f32 reference
+  path for the P2 self-parity gate.
+- Gates and benches: `crates/engine/tests/kernel_gate.rs` (≥3× vs
+  dequant-f32 at equal threads), `crates/engine/tests/q4k_self_parity.rs`
+  (Q4_K first-step logits vs f32 reference), criterion bench
+  `crates/engine/benches/decode.rs`, `scripts/bench.sh`; `scripts/parity.sh`
+  gained `COSINE_FLOOR`/`TOP1_MIN` and a model-derived report title.
+- `docs/parity/p2-gate.md`, `docs/BENCHMARKS.md` P2 baseline, ADR 0008,
+  kernel attribution in `THIRD-PARTY.md`.
+- Review-panel hardening: kernel entry points reject mismatched lengths with
+  real assertions instead of `debug_assert!` (a safe public API can no longer
+  read out of bounds in release), `simd::dot` returns `None` on bad
+  pairs/lengths and `matvec` surfaces it as an error, zero-row matvec is a
+  no-op, accumulator tails and Q8_K zero blocks are tested, and the bench/parity
+  scripts persist their logs, assert the test actually ran, and export
+  `INF_THREADS`.
+
+### Verified (Session 6)
+
+- `cargo test --workspace` → 86 passed, 0 failed; `cargo fmt --check` and
+  `cargo clippy -D warnings` clean.
+- `scripts/bench.sh` → kernel ratios 4.01×–12.28× (16 threads), 7.27×–28.57×
+  (single thread); 128-token decode 28.59 tok/s at 16 threads on a loaded
+  session (series medians 29.90 / 32.41 / 22.60 for 4 / 8 / 16 threads).
+- `cargo test --release ... kernel_gate` → PASS; `q4k_self_parity` →
+  first-step min cosine 0.999935, top-1 5/5.
+- Q8_0 parity → 0.999505 (5/5); Q4_K_M parity → top-1 5/5, final cosine
+  0.996963; tokenizer 200/200.
+- `scripts/modes-check.sh` → 200 tokens at 26.30 tok/s (P1: 5.80), diversity
+  0.61, top 5-gram 0.70%, embedding 0.8864 > 0.7948 → PASS.
+
 ### Added (Session 5, P1 completion)
 
 - Embedding and reranker modes on the Qwen3 runtime

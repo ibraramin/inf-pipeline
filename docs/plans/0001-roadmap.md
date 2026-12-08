@@ -22,7 +22,7 @@ Estimated total: **≈18 sessions (S0–S17), 1–2 months**.
 |---|---|---|---|
 | **P0** | S0 (bootstrap) | Research, spec, ADRs, roadmap, scaffold | `cargo test --workspace` + JSON/script checks + review panel |
 | **P1** | S1–S2 | Engine foundations; Qwen3 dense end-to-end; tokenizer parity; embedding mode | `parity.sh` (CPU, Qwen3-0.6B Q8_0): cosine ≥ 0.999, top-1 ≥ 4/5; tokenizer fuzz 100% |
-| **P2** | S3–S4 | Fused Q4_K/Q6_K/Q8_0 kernels, Q8 activations, AVX2/AVX-512, threading | `bench --bench quant`: ≥ 3× decode vs dequant-f32; Q4_K logits cosine ≥ 0.9995 vs f32 ref |
+| **P2** | S3–S4 | Fused Q4_K/Q6_K/Q8_0 kernels, Q8 activations, AVX2 + threading (AVX-512 deferred to S7) | `bench --bench quant`: ≥ 3× decode vs dequant-f32; Q4_K logits cosine ≥ 0.9995 vs f32 ref |
 | **P3** | S5–S6 | Qwen3.5 hybrid: GDN, partial RoPE, zero-centered norms, thinking, MTP | `parity.sh` (Qwen3.5-0.8B, CPU): top-1 ≥ 4/5, cosine ≥ 0.999; GDN recurrent vs chunked ≤ 1e-4 |
 | **P4** | S7–S8 | wgpu backend: quant GEMM/GEMV, attention, GDN, KV, parity + perf | `parity.sh --backend wgpu`; `bench.sh`: ≥ 100 tok/s on 3050M, VRAM < 2 GB at 8k |
 | **P5** | S9 | OpenAI-compatible server, embeddings, cancellation, Tauri bridge spike | `api-smoke.sh`: streaming chat + embeddings via an OpenAI client; `cargo test -p inf-server` |
@@ -69,6 +69,27 @@ tokenizer fuzz (200+ strings) 100% exact; embedding sanity (paraphrase > unrelat
 by margin); coherent 200-token generation.
 
 ### P2 — Fused quantized kernels (S3–S4)
+
+**Status (2026-12-09, Session 6): gate-critical path landed; S7 remainders
+listed below.** Gate report: `docs/parity/p2-gate.md`.
+
+Landed: Q8_0/Q8_K activation quantization with llama.cpp conventions; fused
+AVX2+FMA kernels for Q8_0×Q8_0, Q4_K×Q8_K and Q6_K×Q8_K (2–4 accumulators,
+runtime dispatch, scalar fallback); `ops::matvec` on the fused path with the
+dequantize-to-f32 baseline behind `matvec_dequant_f32`; a persistent rayon
+worker pool (ADR 0008); criterion benches (`crates/engine/benches/decode.rs`);
+`crates/engine/tests/kernel_gate.rs` (≥3× floor) and
+`crates/engine/tests/q4k_self_parity.rs` (first-step cosine floor); Q4_K_M
+self-parity + llama.cpp top-1 5/5; Q8_0 parity re-run improved to 0.999505;
+`scripts/bench.sh` (kernel gate 4.01–12.28× at 16 threads); 200-token decode
+at 26.30 tok/s (4.5× over P1's 5.80) and 128-token decode at 28.59 tok/s at 16
+threads on the recorded loaded run.
+
+Remaining (S7): blocked prefill GEMM (also the roadmap's batch parallelism),
+software prefetch, wider register blocking (Q4_K/Q6_K use two accumulator
+chains, Q8_0 four), Q4_0/Q5_K fused kernels, AVX-512 dispatch and NEON compile
+path (no hardware in this workspace to validate), CI perf-regression threshold
+against a committed criterion baseline, and worker-count/SMT tuning.
 
 - Packed tensor registry (no dequantize-to-f32), per-tensor dtypes.
 - Q4_K/Q6_K/Q8_0/Q4_0/Q5_K loaders; Q8_0 activation quantization.

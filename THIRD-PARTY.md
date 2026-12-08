@@ -26,9 +26,9 @@ Q8_K convention) are ports of **llama.cpp** at the pinned parity commit
 `5c28615b8266246ce5859320fad5ca622682e4aa`, MIT License,
 Copyright (c) 2023-2024 The ggml authors. The corresponding scalar references
 in `crates/engine/src/quant.rs` follow llama.cpp's generic
-`ggml_vec_dot_*_q8_*` implementations. The port is documented in
-`docs/adr/0008-rayon-worker-pool.md` and validated by
-`crates/engine/tests/kernel_gate.rs` and `crates/engine/tests/q4k_self_parity.rs`.
+`ggml_vec_dot_*_q8_*` implementations. The port is documented in the module docs of `crates/engine/src/simd.rs` and
+validated by `crates/engine/tests/kernel_gate.rs` and
+`crates/engine/tests/q4k_self_parity.rs`.
 
 ## Model weights and tokenizers (not committed)
 

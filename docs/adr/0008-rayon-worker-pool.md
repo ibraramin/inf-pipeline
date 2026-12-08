@@ -26,8 +26,8 @@ back. Both add unsafe or copy overhead for no portfolio value.
 Use **`rayon` 1.12** as the engine's row-parallel executor.
 
 - The pool is process-wide, built once via `OnceLock`, with
-  `num_threads = ops::thread_count()` (honours `INF_THREADS`, capped at 16 by
-  default) and named workers.
+  `num_threads = ops::thread_count()` (honours `INF_THREADS`, capped at 64;
+  the default is `min(cores, 16)`) and named workers.
 - `ops::matvec`, `matvec_quantized`, `matvec_dequant_f32` and
   `matvec_dequant_weights` split output rows with `par_chunks_mut` inside
   `pool().install(...)`.
@@ -49,19 +49,24 @@ Use **`rayon` 1.12** as the engine's row-parallel executor.
 ## Consequences
 
 - Positive: ~4.5× decode throughput on the dev laptop, one dependency that was
-  already present, no unsafe outside `simd`.
+  already present, no *new* unsafe outside `simd` (the pre-existing read-only
+  mmap allow in `gguf` remains).
 - Negative: the engine's parallelism policy now depends on rayon's scheduler;
   per-call `install` is a synchronization point (~tens of microseconds), which
   matters for the smallest matvecs.
 - Follow-up (S7): tune the default worker count for SMT/memory-bound decode
-  (8 threads currently beats 16 on the 6800HS), and consider batching q/k/v and
-  gate/up projections behind one dispatch.
+  (8 threads is consistently faster than 16 on the 6800HS, especially under
+  load), and consider batching q/k/v and gate/up projections behind one
+  dispatch.
 
 ## Evidence
 
-- `scripts/bench.sh` (2026-12-09): kernel gate 6.86×–12.12× vs dequant-f32 at
+- `scripts/bench.sh` (2026-12-09): kernel gate 4.01×–12.28× vs dequant-f32 at
   16 threads; 200-token generation 26.30 tok/s vs 5.80 tok/s in P1; 128-token
-  series medians 35.52 / 35.36 / 30.09 tok/s for 4 / 8 / 16 threads.
-- Pre-pool experiment: `INF_THREADS=1` 23.94 tok/s, `INF_THREADS=16` 13.62 tok/s
-  (spawn-per-matvec, 64-token series); after the pool: 16 threads 30.09 tok/s
-  median (26.51–30.70 range).
+  series medians 29.90 / 32.41 / 22.60 tok/s for 4 / 8 / 16 threads on a loaded
+  session.
+- Pre-pool experiment (manual measurement during S6, not persisted):
+  `INF_THREADS=1` 23.94 tok/s, `INF_THREADS=16` 13.62 tok/s with
+  spawn-per-matvec (64-token series). After the pool, the persisted series
+  medians are 29.90 / 32.41 / 22.60 tok/s for 4 / 8 / 16 threads on a loaded
+  session.
