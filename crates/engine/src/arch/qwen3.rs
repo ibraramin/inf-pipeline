@@ -1,0 +1,765 @@
+//! Dense Qwen3 runtime: prefill and incremental decode on the CPU.
+//!
+//! The graph mirrors llama.cpp's `qwen3` implementation at the pinned oracle
+//! commit: pre-norm blocks, per-head QK-RMSNorm, grouped-query attention,
+//! split-half RoPE, SwiGLU feed-forward, final RMSNorm and a tied (or explicit)
+//! output projection. Weights stay in their GGUF quantization; `ops::matvec`
+//! dequantizes on the fly, so the resident footprint is the file size.
+//!
+//! Correctness-first by design: P1 is scalar kernels, P2 replaces the hot paths
+//! with fused SIMD kernels and checks them against this code.
+
+use std::fmt;
+use std::path::Path;
+
+use crate::gguf::{Gguf, GgufError, GgufMeta, TensorInfo};
+use crate::kv_cache::KvCache;
+use crate::ops::{self, RopeTable};
+use crate::quant;
+
+/// ggml architecture name this runtime implements.
+pub const ARCHITECTURE: &str = "qwen3";
+
+/// Failure modes for loading and running a Qwen3 model.
+#[derive(Debug)]
+pub enum Qwen3Error {
+    /// The GGUF image could not be opened or parsed.
+    Gguf(GgufError),
+    /// The file declares a different architecture.
+    UnsupportedArchitecture(String),
+    /// A required metadata key is absent.
+    MissingMetadata(String),
+    /// A required tensor is absent.
+    MissingTensor(String),
+    /// The metadata is internally inconsistent.
+    BadConfig(String),
+    /// A tensor has an unexpected shape.
+    Shape {
+        /// Tensor name.
+        tensor: String,
+        /// Expected `rows x cols`.
+        expected: String,
+        /// Observed shape or buffer lengths.
+        got: String,
+    },
+    /// A kernel rejected its inputs.
+    Kernel(String),
+    /// The token id is outside the vocabulary.
+    InvalidToken(u32),
+    /// An empty prompt was supplied.
+    EmptyPrompt,
+    /// The requested position exceeds the RoPE table.
+    ContextOverflow {
+        /// Requested absolute position.
+        position: usize,
+        /// Supported positions.
+        limit: usize,
+    },
+}
+
+impl fmt::Display for Qwen3Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Gguf(e) => write!(f, "gguf: {e}"),
+            Self::UnsupportedArchitecture(arch) => {
+                write!(
+                    f,
+                    "unsupported architecture: {arch} (expected {ARCHITECTURE})"
+                )
+            }
+            Self::MissingMetadata(key) => write!(f, "missing GGUF metadata: {key}"),
+            Self::MissingTensor(name) => write!(f, "missing GGUF tensor: {name}"),
+            Self::BadConfig(msg) => write!(f, "invalid Qwen3 config: {msg}"),
+            Self::Shape {
+                tensor,
+                expected,
+                got,
+            } => write!(
+                f,
+                "shape mismatch for {tensor}: expected {expected}, got {got}"
+            ),
+            Self::Kernel(msg) => write!(f, "kernel: {msg}"),
+            Self::InvalidToken(token) => write!(f, "token id {token} is outside the vocabulary"),
+            Self::EmptyPrompt => write!(f, "prompt is empty"),
+            Self::ContextOverflow { position, limit } => {
+                write!(f, "position {position} exceeds the RoPE table ({limit})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Qwen3Error {}
+
+impl From<GgufError> for Qwen3Error {
+    fn from(e: GgufError) -> Self {
+        Self::Gguf(e)
+    }
+}
+
+/// Qwen3 hyper-parameters, read from the GGUF header.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Qwen3Config {
+    /// Transformer blocks.
+    pub n_layer: usize,
+    /// Hidden width.
+    pub n_embd: usize,
+    /// Query heads.
+    pub n_head: usize,
+    /// Key/value heads (GQA).
+    pub n_head_kv: usize,
+    /// Per-head width.
+    pub head_dim: usize,
+    /// Feed-forward width.
+    pub n_ff: usize,
+    /// Vocabulary size.
+    pub n_vocab: usize,
+    /// RoPE base frequency.
+    pub rope_theta: f32,
+    /// RMSNorm epsilon.
+    pub rms_eps: f32,
+    /// Trained context length (RoPE table size).
+    pub context_length: usize,
+    /// No `output.weight`: the embedding matrix doubles as the LM head.
+    pub tied_output: bool,
+}
+
+impl Qwen3Config {
+    /// Read and validate the `qwen3.*` metadata block.
+    pub fn from_meta(meta: &GgufMeta) -> Result<Self, Qwen3Error> {
+        let arch = meta.metadata_string("general.architecture").unwrap_or("");
+        if arch != ARCHITECTURE {
+            return Err(Qwen3Error::UnsupportedArchitecture(arch.to_string()));
+        }
+        let required = |suffix: &str| -> Result<u64, Qwen3Error> {
+            let key = format!("{ARCHITECTURE}.{suffix}");
+            meta.metadata_u64(&key)
+                .ok_or(Qwen3Error::MissingMetadata(key))
+        };
+        let n_layer = required("block_count")? as usize;
+        let n_embd = required("embedding_length")? as usize;
+        let n_ff = required("feed_forward_length")? as usize;
+        let n_head = required("attention.head_count")? as usize;
+        let n_head_kv = required("attention.head_count_kv")? as usize;
+        let head_dim = meta
+            .metadata_u64(&format!("{ARCHITECTURE}.attention.key_length"))
+            .map(|v| v as usize)
+            .unwrap_or_else(|| n_embd.checked_div(n_head).unwrap_or(0));
+        let rope_theta = meta
+            .metadata_f32(&format!("{ARCHITECTURE}.rope.freq_base"))
+            .unwrap_or(10_000.0);
+        let rms_eps = meta
+            .metadata_f32(&format!("{ARCHITECTURE}.attention.layer_norm_rms_epsilon"))
+            .unwrap_or(1e-6);
+        let context_length = meta
+            .metadata_u64(&format!("{ARCHITECTURE}.context_length"))
+            .unwrap_or(4096) as usize;
+
+        let embd = meta
+            .tensor_index("token_embd.weight")
+            .map(|index| &meta.tensors[index])
+            .ok_or_else(|| Qwen3Error::MissingTensor("token_embd.weight".to_string()))?;
+        let n_vocab = embd.n_rows;
+        if embd.n_cols != n_embd {
+            return Err(Qwen3Error::BadConfig(format!(
+                "token_embd width {} does not match embedding_length {n_embd}",
+                embd.n_cols
+            )));
+        }
+
+        if n_layer == 0 || n_embd == 0 || n_ff == 0 || n_head == 0 || n_head_kv == 0 || n_vocab == 0
+        {
+            return Err(Qwen3Error::BadConfig(
+                "zero-sized dimension in GGUF metadata".to_string(),
+            ));
+        }
+        if n_head % n_head_kv != 0 {
+            return Err(Qwen3Error::BadConfig(format!(
+                "head_count {n_head} is not a multiple of head_count_kv {n_head_kv}"
+            )));
+        }
+        if head_dim == 0 || head_dim % 2 != 0 {
+            return Err(Qwen3Error::BadConfig(format!(
+                "head dimension {head_dim} must be even and non-zero"
+            )));
+        }
+        if !rope_theta.is_finite() || rope_theta <= 0.0 {
+            return Err(Qwen3Error::BadConfig(format!(
+                "rope theta {rope_theta} must be finite and positive"
+            )));
+        }
+        if !rms_eps.is_finite() || rms_eps <= 0.0 {
+            return Err(Qwen3Error::BadConfig(format!(
+                "rms epsilon {rms_eps} must be finite and positive"
+            )));
+        }
+
+        Ok(Self {
+            n_layer,
+            n_embd,
+            n_head,
+            n_head_kv,
+            head_dim,
+            n_ff,
+            n_vocab,
+            rope_theta,
+            rms_eps,
+            context_length,
+            tied_output: meta.tensor_index("output.weight").is_none(),
+        })
+    }
+
+    /// Query heads per key/value head.
+    pub fn head_groups(&self) -> usize {
+        self.n_head / self.n_head_kv
+    }
+
+    /// Width of the query/output projections.
+    pub fn q_dim(&self) -> usize {
+        self.n_head * self.head_dim
+    }
+
+    /// Width of the key/value projections.
+    pub fn kv_dim(&self) -> usize {
+        self.n_head_kv * self.head_dim
+    }
+}
+
+/// Per-layer weight handles (indices resolved at load, data stays in the mmap).
+struct LayerWeights {
+    attn_norm: Vec<f32>,
+    q: TensorInfo,
+    k: TensorInfo,
+    v: TensorInfo,
+    o: TensorInfo,
+    q_norm: Vec<f32>,
+    k_norm: Vec<f32>,
+    ffn_norm: Vec<f32>,
+    gate: TensorInfo,
+    up: TensorInfo,
+    down: TensorInfo,
+}
+
+/// A loaded Qwen3 model.
+pub struct Qwen3Engine {
+    gguf: Gguf,
+    config: Qwen3Config,
+    token_embd: TensorInfo,
+    output: Option<TensorInfo>,
+    output_norm: Vec<f32>,
+    layers: Vec<LayerWeights>,
+    rope: RopeTable,
+}
+
+impl Qwen3Engine {
+    /// Memory-map `path` and build the runtime.
+    pub fn load<P: AsRef<Path>>(path: P) -> Result<Self, Qwen3Error> {
+        let gguf = Gguf::open(path)?;
+        Self::from_gguf(gguf)
+    }
+
+    /// Build the runtime from an already-open GGUF image.
+    pub fn from_gguf(gguf: Gguf) -> Result<Self, Qwen3Error> {
+        let config = Qwen3Config::from_meta(gguf.meta())?;
+
+        let token_embd = expect_tensor(&gguf, "token_embd.weight")?;
+        expect_matrix(
+            &token_embd,
+            config.n_vocab,
+            config.n_embd,
+            "token_embd.weight",
+        )?;
+        let output = if gguf.meta().tensor_index("output.weight").is_some() {
+            let info = expect_tensor(&gguf, "output.weight")?;
+            expect_matrix(&info, config.n_vocab, config.n_embd, "output.weight")?;
+            Some(info)
+        } else {
+            None
+        };
+        let output_norm = tensor_f32(&gguf, "output_norm.weight")?;
+        expect_len(&output_norm, config.n_embd, "output_norm.weight")?;
+
+        let mut layers = Vec::with_capacity(config.n_layer);
+        for layer in 0..config.n_layer {
+            let name = |suffix: &str| format!("blk.{layer}.{suffix}");
+            let q = expect_tensor(&gguf, &name("attn_q.weight"))?;
+            let k = expect_tensor(&gguf, &name("attn_k.weight"))?;
+            let v = expect_tensor(&gguf, &name("attn_v.weight"))?;
+            let o = expect_tensor(&gguf, &name("attn_output.weight"))?;
+            let gate = expect_tensor(&gguf, &name("ffn_gate.weight"))?;
+            let up = expect_tensor(&gguf, &name("ffn_up.weight"))?;
+            let down = expect_tensor(&gguf, &name("ffn_down.weight"))?;
+
+            expect_matrix(&q, config.q_dim(), config.n_embd, &name("attn_q.weight"))?;
+            expect_matrix(&k, config.kv_dim(), config.n_embd, &name("attn_k.weight"))?;
+            expect_matrix(&v, config.kv_dim(), config.n_embd, &name("attn_v.weight"))?;
+            expect_matrix(
+                &o,
+                config.n_embd,
+                config.q_dim(),
+                &name("attn_output.weight"),
+            )?;
+            expect_matrix(&gate, config.n_ff, config.n_embd, &name("ffn_gate.weight"))?;
+            expect_matrix(&up, config.n_ff, config.n_embd, &name("ffn_up.weight"))?;
+            expect_matrix(&down, config.n_embd, config.n_ff, &name("ffn_down.weight"))?;
+
+            let attn_norm = tensor_f32(&gguf, &name("attn_norm.weight"))?;
+            let ffn_norm = tensor_f32(&gguf, &name("ffn_norm.weight"))?;
+            let q_norm = tensor_f32(&gguf, &name("attn_q_norm.weight"))?;
+            let k_norm = tensor_f32(&gguf, &name("attn_k_norm.weight"))?;
+            expect_len(&attn_norm, config.n_embd, &name("attn_norm.weight"))?;
+            expect_len(&ffn_norm, config.n_embd, &name("ffn_norm.weight"))?;
+            expect_len(&q_norm, config.head_dim, &name("attn_q_norm.weight"))?;
+            expect_len(&k_norm, config.head_dim, &name("attn_k_norm.weight"))?;
+
+            layers.push(LayerWeights {
+                attn_norm,
+                q,
+                k,
+                v,
+                o,
+                q_norm,
+                k_norm,
+                ffn_norm,
+                gate,
+                up,
+                down,
+            });
+        }
+
+        let rope = RopeTable::new(
+            config.head_dim,
+            config.context_length.max(2),
+            config.rope_theta,
+        );
+
+        Ok(Self {
+            gguf,
+            config,
+            token_embd,
+            output,
+            output_norm,
+            layers,
+            rope,
+        })
+    }
+
+    /// Model hyper-parameters.
+    pub fn config(&self) -> &Qwen3Config {
+        &self.config
+    }
+
+    /// Fresh session with an empty KV cache.
+    pub fn new_session(&self) -> Qwen3Session<'_> {
+        Qwen3Session::new(self)
+    }
+
+    fn new_cache(&self) -> KvCache {
+        KvCache::new(
+            self.config.n_layer,
+            self.config.n_head_kv,
+            self.config.head_dim,
+        )
+    }
+
+    fn tensor_bytes<'a>(&'a self, info: &TensorInfo) -> &'a [u8] {
+        &self.gguf.bytes()[info.start..info.start + info.len]
+    }
+
+    fn matvec(&self, info: &TensorInfo, x: &[f32], out: &mut [f32]) -> Result<(), Qwen3Error> {
+        if x.len() != info.n_cols || out.len() != info.n_rows {
+            return Err(Qwen3Error::Shape {
+                tensor: info.name.clone(),
+                expected: format!("{}x{}", info.n_rows, info.n_cols),
+                got: format!("input {} / output {}", x.len(), out.len()),
+            });
+        }
+        ops::matvec(info.dtype, self.tensor_bytes(info), info.n_rows, x, out)
+            .map_err(Qwen3Error::Kernel)
+    }
+
+    fn embedding_row(&self, token: u32) -> Result<Vec<f32>, Qwen3Error> {
+        let info = &self.token_embd;
+        let row = token as usize;
+        if row >= info.n_rows {
+            return Err(Qwen3Error::InvalidToken(token));
+        }
+        let row_bytes = info.row_bytes();
+        let mut out = vec![0.0f32; info.n_cols];
+        quant::dequantize(
+            info.dtype,
+            &self.tensor_bytes(info)[row * row_bytes..(row + 1) * row_bytes],
+            &mut out,
+        )
+        .map_err(Qwen3Error::Kernel)?;
+        Ok(out)
+    }
+
+    fn logits_from_hidden(&self, hidden: &[f32]) -> Result<Vec<f32>, Qwen3Error> {
+        let mut logits = vec![0.0f32; self.config.n_vocab];
+        let output = self.output.as_ref().unwrap_or(&self.token_embd);
+        self.matvec(output, hidden, &mut logits)?;
+        Ok(logits)
+    }
+
+    fn step_hidden(
+        &self,
+        token: u32,
+        pos: usize,
+        cache: &mut KvCache,
+    ) -> Result<Vec<f32>, Qwen3Error> {
+        let cfg = &self.config;
+        if pos >= self.rope.max_positions() {
+            return Err(Qwen3Error::ContextOverflow {
+                position: pos,
+                limit: self.rope.max_positions(),
+            });
+        }
+        let head_dim = cfg.head_dim;
+        let group = cfg.head_groups();
+        let scale = 1.0 / (head_dim as f32).sqrt();
+
+        let mut x = self.embedding_row(token)?;
+        let mut xn = vec![0.0f32; cfg.n_embd];
+        let mut q = vec![0.0f32; cfg.q_dim()];
+        let mut k = vec![0.0f32; cfg.kv_dim()];
+        let mut v = vec![0.0f32; cfg.kv_dim()];
+        let mut attn = vec![0.0f32; cfg.q_dim()];
+        let mut proj = vec![0.0f32; cfg.n_embd];
+        let mut gate = vec![0.0f32; cfg.n_ff];
+        let mut up = vec![0.0f32; cfg.n_ff];
+        let mut act = vec![0.0f32; cfg.n_ff];
+        let mut scores = vec![0.0f32; pos + 1];
+
+        for layer in 0..cfg.n_layer {
+            let lw = &self.layers[layer];
+
+            xn.copy_from_slice(&x);
+            ops::rmsnorm_inplace(&mut xn, &lw.attn_norm, cfg.rms_eps);
+            self.matvec(&lw.q, &xn, &mut q)?;
+            self.matvec(&lw.k, &xn, &mut k)?;
+            self.matvec(&lw.v, &xn, &mut v)?;
+
+            for head in 0..cfg.n_head {
+                let base = head * head_dim;
+                ops::rmsnorm_inplace(&mut q[base..base + head_dim], &lw.q_norm, cfg.rms_eps);
+            }
+            for head in 0..cfg.n_head_kv {
+                let base = head * head_dim;
+                ops::rmsnorm_inplace(&mut k[base..base + head_dim], &lw.k_norm, cfg.rms_eps);
+            }
+            self.rope.apply(&mut q, cfg.n_head, pos);
+            self.rope.apply(&mut k, cfg.n_head_kv, pos);
+            cache.append(layer, &k, &v);
+
+            attn.fill(0.0);
+            for head in 0..cfg.n_head {
+                let kv_head = head / group;
+                let q_head = &q[head * head_dim..(head + 1) * head_dim];
+                for t in 0..=pos {
+                    let key = cache.key(layer, t);
+                    scores[t] =
+                        ops::dot(q_head, &key[kv_head * head_dim..(kv_head + 1) * head_dim])
+                            * scale;
+                }
+                ops::softmax_inplace(&mut scores);
+                let out_head = &mut attn[head * head_dim..(head + 1) * head_dim];
+                for t in 0..=pos {
+                    let value = cache.value(layer, t);
+                    let v_head = &value[kv_head * head_dim..(kv_head + 1) * head_dim];
+                    let p = scores[t];
+                    for (o, vv) in out_head.iter_mut().zip(v_head) {
+                        *o += p * vv;
+                    }
+                }
+            }
+            self.matvec(&lw.o, &attn, &mut proj)?;
+            for (xi, p) in x.iter_mut().zip(&proj) {
+                *xi += p;
+            }
+
+            xn.copy_from_slice(&x);
+            ops::rmsnorm_inplace(&mut xn, &lw.ffn_norm, cfg.rms_eps);
+            self.matvec(&lw.gate, &xn, &mut gate)?;
+            self.matvec(&lw.up, &xn, &mut up)?;
+            for i in 0..cfg.n_ff {
+                act[i] = ops::silu(gate[i]) * up[i];
+            }
+            self.matvec(&lw.down, &act, &mut proj)?;
+            for (xi, p) in x.iter_mut().zip(&proj) {
+                *xi += p;
+            }
+        }
+
+        xn.copy_from_slice(&x);
+        ops::rmsnorm_inplace(&mut xn, &self.output_norm, cfg.rms_eps);
+        Ok(xn)
+    }
+
+    fn step(&self, token: u32, pos: usize, cache: &mut KvCache) -> Result<Vec<f32>, Qwen3Error> {
+        let hidden = self.step_hidden(token, pos, cache)?;
+        self.logits_from_hidden(&hidden)
+    }
+
+    /// Run `tokens` from position 0 and return the final position's logits.
+    pub fn prefill(&self, tokens: &[u32]) -> Result<Vec<f32>, Qwen3Error> {
+        let mut session = self.new_session();
+        session.prefill(tokens)
+    }
+
+    /// Run `tokens` and return logits for every position.
+    pub fn prefill_all(&self, tokens: &[u32]) -> Result<Vec<Vec<f32>>, Qwen3Error> {
+        if tokens.is_empty() {
+            return Err(Qwen3Error::EmptyPrompt);
+        }
+        let mut session = self.new_session();
+        tokens.iter().map(|&token| session.decode(token)).collect()
+    }
+
+    /// Last-token hidden state, L2-normalized (embedding mode).
+    pub fn embed(&self, tokens: &[u32]) -> Result<Vec<f32>, Qwen3Error> {
+        if tokens.is_empty() {
+            return Err(Qwen3Error::EmptyPrompt);
+        }
+        let mut cache = self.new_cache();
+        let mut hidden = Vec::new();
+        for (pos, &token) in tokens.iter().enumerate() {
+            hidden = self.step_hidden(token, pos, &mut cache)?;
+        }
+        Ok(l2_normalize(&hidden))
+    }
+}
+
+/// L2-normalize a vector; a zero vector is returned unchanged.
+pub fn l2_normalize(v: &[f32]) -> Vec<f32> {
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        v.iter().map(|x| x / norm).collect()
+    } else {
+        v.to_vec()
+    }
+}
+
+/// A single-sequence generation session.
+pub struct Qwen3Session<'a> {
+    engine: &'a Qwen3Engine,
+    cache: KvCache,
+    pos: usize,
+}
+
+impl<'a> Qwen3Session<'a> {
+    /// Empty session for `engine`.
+    pub fn new(engine: &'a Qwen3Engine) -> Self {
+        Self {
+            cache: engine.new_cache(),
+            engine,
+            pos: 0,
+        }
+    }
+
+    /// Feed a prompt and return the final position's logits.
+    pub fn prefill(&mut self, tokens: &[u32]) -> Result<Vec<f32>, Qwen3Error> {
+        if tokens.is_empty() {
+            return Err(Qwen3Error::EmptyPrompt);
+        }
+        let mut logits = Vec::new();
+        for &token in tokens {
+            logits = self.decode(token)?;
+        }
+        Ok(logits)
+    }
+
+    /// Feed one token at the next position.
+    pub fn decode(&mut self, token: u32) -> Result<Vec<f32>, Qwen3Error> {
+        let logits = self.engine.step(token, self.pos, &mut self.cache)?;
+        self.pos += 1;
+        Ok(logits)
+    }
+
+    /// Next absolute position.
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+
+    /// Read-only KV cache view.
+    pub fn cache(&self) -> &KvCache {
+        &self.cache
+    }
+
+    /// Drop all cached positions.
+    pub fn reset(&mut self) {
+        self.cache.reset();
+        self.pos = 0;
+    }
+}
+
+fn expect_tensor(gguf: &Gguf, name: &str) -> Result<TensorInfo, Qwen3Error> {
+    gguf.tensor(name)
+        .map(|view| view.info().clone())
+        .ok_or_else(|| Qwen3Error::MissingTensor(name.to_string()))
+}
+
+fn tensor_f32(gguf: &Gguf, name: &str) -> Result<Vec<f32>, Qwen3Error> {
+    gguf.tensor(name)
+        .ok_or_else(|| Qwen3Error::MissingTensor(name.to_string()))?
+        .to_f32()
+        .map_err(Qwen3Error::Kernel)
+}
+
+fn expect_matrix(
+    info: &TensorInfo,
+    rows: usize,
+    cols: usize,
+    what: &str,
+) -> Result<(), Qwen3Error> {
+    if info.n_rows != rows || info.n_cols != cols {
+        return Err(Qwen3Error::Shape {
+            tensor: what.to_string(),
+            expected: format!("{rows}x{cols}"),
+            got: format!("{}x{}", info.n_rows, info.n_cols),
+        });
+    }
+    Ok(())
+}
+
+fn expect_len(values: &[f32], len: usize, what: &str) -> Result<(), Qwen3Error> {
+    if values.len() != len {
+        return Err(Qwen3Error::Shape {
+            tensor: what.to_string(),
+            expected: format!("{len}"),
+            got: format!("{}", values.len()),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gguf::{DType, MetaValue};
+
+    fn info(name: &str, dims: &[u64]) -> TensorInfo {
+        let n_cols = dims[0] as usize;
+        let n_rows: usize = dims[1..].iter().map(|v| *v as usize).product();
+        let n_elem = (n_cols * n_rows) as u64;
+        TensorInfo {
+            name: name.to_string(),
+            dims: dims.to_vec(),
+            dtype: DType::F32,
+            offset: 0,
+            start: 0,
+            len: DType::F32.tensor_byte_len(n_elem).unwrap_or(0) as usize,
+            n_cols,
+            n_rows,
+        }
+    }
+
+    fn meta(arch: &str) -> GgufMeta {
+        let metadata = [
+            ("general.architecture", MetaValue::String(arch.to_string())),
+            ("qwen3.block_count", MetaValue::U32(2)),
+            ("qwen3.embedding_length", MetaValue::U32(8)),
+            ("qwen3.feed_forward_length", MetaValue::U32(16)),
+            ("qwen3.attention.head_count", MetaValue::U32(2)),
+            ("qwen3.attention.head_count_kv", MetaValue::U32(1)),
+            ("qwen3.attention.key_length", MetaValue::U32(4)),
+            (
+                "qwen3.attention.layer_norm_rms_epsilon",
+                MetaValue::F32(1e-6),
+            ),
+            ("qwen3.rope.freq_base", MetaValue::F32(1_000_000.0)),
+            ("qwen3.context_length", MetaValue::U32(64)),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value))
+        .collect();
+        GgufMeta {
+            version: 3,
+            alignment: 32,
+            data_base: 0,
+            file_size: 0,
+            metadata,
+            tensors: vec![info("token_embd.weight", &[8, 32])],
+        }
+    }
+
+    fn set(meta: &mut GgufMeta, key: &str, value: MetaValue) {
+        if let Some(entry) = meta.metadata.iter_mut().find(|(k, _)| k == key) {
+            entry.1 = value;
+        }
+    }
+
+    #[test]
+    fn reads_qwen3_metadata() {
+        let config = Qwen3Config::from_meta(&meta("qwen3")).unwrap();
+        assert_eq!(config.n_layer, 2);
+        assert_eq!(config.n_embd, 8);
+        assert_eq!(config.n_ff, 16);
+        assert_eq!(config.n_head, 2);
+        assert_eq!(config.n_head_kv, 1);
+        assert_eq!(config.head_dim, 4);
+        assert_eq!(config.n_vocab, 32);
+        assert_eq!(config.head_groups(), 2);
+        assert_eq!(config.q_dim(), 8);
+        assert_eq!(config.kv_dim(), 4);
+        assert_eq!(config.context_length, 64);
+        assert!(config.tied_output);
+    }
+
+    #[test]
+    fn rejects_other_architectures() {
+        assert!(matches!(
+            Qwen3Config::from_meta(&meta("llama")),
+            Err(Qwen3Error::UnsupportedArchitecture(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_missing_metadata() {
+        let mut meta = meta("qwen3");
+        meta.metadata.retain(|(key, _)| key != "qwen3.block_count");
+        assert!(matches!(
+            Qwen3Config::from_meta(&meta),
+            Err(Qwen3Error::MissingMetadata(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_incompatible_gqa() {
+        let mut meta = meta("qwen3");
+        set(
+            &mut meta,
+            "qwen3.attention.head_count_kv",
+            MetaValue::U32(3),
+        );
+        assert!(matches!(
+            Qwen3Config::from_meta(&meta),
+            Err(Qwen3Error::BadConfig(_))
+        ));
+    }
+
+    #[test]
+    fn l2_normalize_has_unit_norm() {
+        let normalized = l2_normalize(&[3.0, 4.0]);
+        let norm = normalized.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-6);
+        assert_eq!(l2_normalize(&[0.0, 0.0]), vec![0.0, 0.0]);
+    }
+
+    #[test]
+    fn loads_pinned_model_when_present() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/Qwen3-0.6B-Q8_0.gguf");
+        if !path.exists() {
+            return;
+        }
+        let engine = Qwen3Engine::load(&path).expect("pinned model loads");
+        let config = engine.config();
+        assert_eq!(config.n_layer, 28);
+        assert_eq!(config.n_embd, 1024);
+        assert_eq!(config.n_head, 16);
+        assert_eq!(config.n_head_kv, 8);
+        assert_eq!(config.head_dim, 128);
+        assert_eq!(config.n_ff, 3072);
+        assert_eq!(config.n_vocab, 151936);
+        assert!(config.tied_output);
+    }
+}

@@ -9,5 +9,11 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-# Intentionally empty in Phase 0. The engine stays dependency-light by design
-# (docs/adr/0002-engine-stack.md). Add per phase: memmap2, half, bytemuck, wgpu.
+# Engine dependencies stay minimal by design (docs/adr/0002-engine-stack.md).
+half = "2.7"
+memmap2 = "0.9"
+# tokenizer.json adapter; the Qwen pre-tokenizer needs a real regex engine.
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+
+[dev-dependencies]
+serde_json = "1"

@@ -5,23 +5,36 @@
 //! `THIRD-PARTY.md`. The Phase 0 audit of the ancestor is at
 //! <https://github.com/ibraramin/tiny-infer/pull/2>.
 //!
-//! ## Phase 1 modules (landing next)
+//! Phase 1 modules:
 //!
-//! - `gguf` — mmap GGUF reader with the current `ggml_type` table (F32/F16/BF16,
-//!   Q4_0/Q4_1/Q5_0/Q5_1/Q8_0, Q2_K…Q6_K) and per-type block sizes.
-//! - `tokenizer` — byte-level BPE built from the pinned `tokenizer.json`, with
-//!   the `qwen2`/`qwen35` pre-tokenizer regex, special tokens and native chat
-//!   templates (thinking mode included).
-//! - `quant` — packed block formats and the scalar reference oracles.
-//! - `kernels` — fused dequant×matmul: AVX2/AVX-512/NEON with runtime dispatch;
-//!   the wgpu compute backend lives behind the same trait.
-//! - `kv` — GQA-aware cache, f16/Q8 storage, bounded growth.
-//! - `arch` — `qwen3` (dense, QK-norm, GQA) and `qwen3_5` (Gated DeltaNet +
-//!   gated full attention, partial RoPE, optional MTP head).
-//! - `runtime` — prefill/decode loop, sampling, streaming, cancellation.
+//! - [`gguf`] — mmap GGUF v3 reader with the current `ggml_type` table
+//!   (ids 0–43 at the pinned llama.cpp commit), validated tensor extents and
+//!   per-type block sizes.
+//! - [`quant`] — block layouts and scalar dequantization/dot oracles.
+//! - [`ops`] — scalar reference kernels (RMSNorm, RoPE, softmax, matvec).
+//! - [`tokenizer`] — `tokenizer.json` adapter with special tokens.
+//! - [`chat`] — native Qwen3 ChatML rendering with `enable_thinking`.
+//! - [`arch::qwen3`] — dense Qwen3 runtime (QK-norm, GQA, RoPE, SwiGLU).
+//! - [`sampling`] — temperature/top-k/top-p sampler with a seeded RNG.
+//! - [`parity`] — logit comparison and report primitives.
+#![deny(unsafe_code)]
+
+pub mod arch;
+pub mod chat;
+pub mod gguf;
+pub mod kv_cache;
+pub mod ops;
+pub mod parity;
+pub mod quant;
+pub mod sampling;
+pub mod tokenizer;
+
+pub use arch::qwen3::{Qwen3Config, Qwen3Engine};
+pub use gguf::{DType, Gguf, GgufError, GgufMeta, MetaValue, TensorInfo, TensorView};
+pub use tokenizer::TokenizerAdapter;
 
 /// Crate version, derived from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Short capability summary for `inf --version` and diagnostics.
-pub const CAPABILITIES: &[&str] = &["phase0-scaffold"];
+pub const CAPABILITIES: &[&str] = &["gguf", "qwen3-cpu", "tokenizer", "parity"];
