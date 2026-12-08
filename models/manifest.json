@@ -82,6 +82,30 @@
       "license": "Apache-2.0",
       "arch": "qwen3",
       "note": "Parity and Qwen3-architecture development baseline; not bundled."
+    },
+    {
+      "id": "qwen3-0.6b-q4_k_m",
+      "role": "dev-baseline",
+      "repo": "Qwen/Qwen3-0.6B-GGUF",
+      "file": "Qwen3-0.6B-Q4_K_M.gguf",
+      "url": "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
+      "size_bytes": 396705472,
+      "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+      "license": "Apache-2.0",
+      "arch": "qwen3",
+      "note": "Q4_K_M dense generation-mode baseline and real-file Q4_K/Q6_K fixtures; not bundled."
+    },
+    {
+      "id": "qwen3-0.6b-tokenizer",
+      "role": "tokenizer",
+      "repo": "Qwen/Qwen3-0.6B",
+      "file": "Qwen3-0.6B-tokenizer.json",
+      "url": "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/tokenizer.json",
+      "size_bytes": 11422654,
+      "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+      "license": "Apache-2.0",
+      "arch": "qwen3",
+      "note": "Pinned tokenizer for the Qwen3 dense parity/dev baseline; also the reranker's vocabulary."
     }
   ],
   "pending": [

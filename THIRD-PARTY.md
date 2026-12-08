@@ -27,10 +27,23 @@ The 2026-12 audit of tiny-infer is published as
 | Qwen3.5-2B (optional download) | Apache-2.0 | `unsloth/Qwen3.5-2B-GGUF` |
 | Qwen3-Embedding-0.6B (Q8_0 GGUF) | Apache-2.0 | `Qwen/Qwen3-Embedding-0.6B-GGUF` |
 | Qwen3-0.6B (dev/parity baseline) | Apache-2.0 | `Qwen/Qwen3-0.6B-GGUF` |
+| Qwen3-0.6B Q4_K_M (generation baseline) | Apache-2.0 | `Qwen/Qwen3-0.6B-GGUF` |
+| Qwen3-0.6B tokenizer.json (pinned) | Apache-2.0 | `Qwen/Qwen3-0.6B` |
 | Qwen3-Reranker-0.6B (optional) | Apache-2.0 | source pinned in Phase 6 |
 
 Weights are downloaded at build/install time and verified against the SHA-256
 values in `models/manifest.json`; they are never committed to this repository.
+
+## Committed quantization fixtures
+
+`crates/engine/tests/data/qwen3-0.6b-{q4k,q6k}-*` are small raw super-block
+slices (576 B / 840 B) of the Qwen3-0.6B Q4_K_M image above, with f32 golden
+dequantizations. The goldens are produced by **llama.cpp** at the pinned parity
+commit (`5c28615b8266246ce5859320fad5ca622682e4aa`), MIT License,
+Copyright (c) 2023-2024 The ggml authors, via its `to_float` type traits; the
+fixtures are numeric test data, not llama.cpp source. Regenerate with
+`scripts/fixtures.sh`; provenance is recorded in
+`crates/engine/tests/data/README.md`.
 
 ## Planned dependencies (added per phase)
 
