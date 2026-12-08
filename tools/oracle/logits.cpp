@@ -34,7 +34,9 @@ struct Args {
     bool whole_file = false;
     int threads = 8;
     int n_ctx = 512;
-    int n_batch = 64;
+    // Parity cases are short, but the chat prompt and debugging cases can
+    // exceed 64 tokens; the default batch covers a full short prompt.
+    int n_batch = 256;
 };
 
 void usage() {

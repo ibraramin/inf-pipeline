@@ -11,7 +11,12 @@
 # (Phase 6, see models/manifest.json).
 #
 # Usage: scripts/modes-check.sh [--skip-build]
-# Env:   MODEL TOKENIZER OUT INF MIN_TOKENS MARGIN THREADS
+# Env:   MODEL TOKENIZER OUT INF MIN_TOKENS MARGIN THREADS SKIP_EMBED
+#
+# SKIP_EMBED=1 runs the generation half only. Embedding/reranking are Qwen3
+# dense modes; the Qwen3.5 hybrid runtime has no embedding head, so its gate
+# run sets SKIP_EMBED=1 and the embedding sanity stays on the Qwen3 baseline
+# until Qwen3-Embedding-0.6B is fetched (state/session-state.json).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,6 +29,7 @@ INF="${INF:-target/release/inf}"
 MIN_TOKENS="${MIN_TOKENS:-190}"
 MARGIN="${MARGIN:-0.05}"
 THREADS="${THREADS:-16}"
+SKIP_EMBED="${SKIP_EMBED:-0}"
 SKIP_BUILD=0
 
 for arg in "$@"; do
@@ -119,6 +125,7 @@ else
 fi
 
 # --- 2. Embedding sanity -------------------------------------------------
+if [ "$SKIP_EMBED" -eq 0 ]; then
 INSTRUCTION="Given a web search query, retrieve relevant passages that answer the query"
 QUERY="How do I bake sourdough bread at home?"
 PARAPHRASE="What is the process for making sourdough bread at home?"
@@ -173,5 +180,9 @@ if abs(norm - 1.0) > 1e-3:
     raise SystemExit(f"FAIL: embedding norm {norm:.6f} is not unit")
 print(f"embedding: dims {len(vector)}, L2 norm {norm:.6f} -> PASS")
 PY
+
+else
+  echo "embedding: SKIPPED (SKIP_EMBED=1; the hybrid runtime has no embedding head)" | tee -a "$REPORT"
+fi
 
 echo "modes-check: PASS - artifacts under $OUT (report: $REPORT)" | tee -a "$REPORT"

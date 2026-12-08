@@ -90,6 +90,11 @@ pub struct ChatTemplate {
     /// System prompt injected when the conversation has no system turn;
     /// `None` renders no system turn at all.
     pub system_prompt: Option<String>,
+    /// Qwen3.5 only: thinking mode opens the reasoning block in the prompt.
+    ///
+    /// The Qwen3 template appends nothing for thinking mode (the model opens
+    /// the block itself); the Qwen3.5 template appends the opening tag.
+    pub thinking_opens_block: bool,
 }
 
 impl Default for ChatTemplate {
@@ -97,6 +102,7 @@ impl Default for ChatTemplate {
         Self {
             enable_thinking: false,
             system_prompt: Some(DEFAULT_SYSTEM_PROMPT.to_string()),
+            thinking_opens_block: false,
         }
     }
 }
@@ -116,6 +122,7 @@ impl ChatTemplate {
         Self {
             enable_thinking: false,
             system_prompt: None,
+            thinking_opens_block: true,
         }
     }
 
@@ -152,7 +159,14 @@ impl ChatTemplate {
         if add_generation_prompt {
             out.push_str(IM_START);
             out.push_str("assistant\n");
-            if !self.enable_thinking {
+            // Soft switch from the template: an empty block (non-thinking) or
+            // an open reasoning block (thinking) after the assistant header.
+            if self.enable_thinking {
+                if self.thinking_opens_block {
+                    out.push_str(THINK_OPEN);
+                    out.push('\n');
+                }
+            } else {
                 out.push_str(THINK_OPEN);
                 out.push_str("\n\n");
                 out.push_str(THINK_CLOSE);
@@ -212,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn thinking_mode_omits_the_empty_reasoning_block() {
+    fn thinking_mode_appends_nothing_for_qwen3() {
         let rendered = ChatTemplate::new().thinking(true).render_prompt("hi");
         assert_eq!(
             rendered,
@@ -220,6 +234,20 @@ mod tests {
                 "{IM_START}system\n{DEFAULT_SYSTEM_PROMPT}{IM_END}\n\
                  {IM_START}user\nhi{IM_END}\n\
                  {IM_START}assistant\n"
+            )
+        );
+        assert!(!rendered.contains(THINK_OPEN));
+        assert!(!rendered.contains(THINK_CLOSE));
+    }
+
+    #[test]
+    fn thinking_mode_opens_the_reasoning_block_for_qwen35() {
+        let rendered = ChatTemplate::qwen35().thinking(true).render_prompt("hi");
+        assert_eq!(
+            rendered,
+            format!(
+                "{IM_START}user\nhi{IM_END}\n\
+                 {IM_START}assistant\n{THINK_OPEN}\n"
             )
         );
         assert!(!rendered.contains(THINK_CLOSE));

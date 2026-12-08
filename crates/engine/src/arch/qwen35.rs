@@ -1101,7 +1101,9 @@ impl Scratch {
             beta: vec![0.0f32; config.ssm_v_heads],
             alpha: vec![0.0f32; config.ssm_v_heads],
             conv_out: vec![0.0f32; config.conv_dim()],
-            delta: vec![0.0f32; config.ssm_state],
+            // One delta vector per value head: the heads run in parallel and
+            // each needs its own scratch slice.
+            delta: vec![0.0f32; config.value_dim()],
             gdn_out: vec![0.0f32; config.value_dim()],
             ffn_gate: vec![0.0f32; config.n_ff],
             ffn_up: vec![0.0f32; config.n_ff],
