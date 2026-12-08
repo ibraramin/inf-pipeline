@@ -6,6 +6,44 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 4, engine foundation)
+
+- `inf-engine` now compiles: `tokenizer.rs` (tokenizers 0.23 adapter with
+  resolved ChatML ids and the tokenizer.json NFC normalizer), `chat.rs` (native
+  Qwen3 ChatML with `enable_thinking`), `parity.rs` (cosine/RMSE/top-k and the
+  P1 gate report), `arch/qwen3.rs` (GGUF config, QK-norm, GQA, split-half RoPE,
+  SwiGLU, tied output, prefill, incremental decode, last-token embed).
+- llama.cpp parity harness: `tools/oracle/logits.cpp`,
+  `crates/engine/examples/dump_logits.rs`, `scripts/parity.sh` and
+  `scripts/parity/{gen_strings,compare_tokens,compare_logits}.py`.
+- `docs/parity/qwen3-0.6b-q8_0.md`: P1 gate report with provenance and results.
+- `crates/engine/tests/data/tiny-tokenizer.json`: deterministic tokenizer
+  fixture, including an NFC normalizer case.
+
+### Fixed (Session 4)
+
+- Session 1 GGUF test bugs: IQ3_S `type_size` is 110 (`sizeof(block_iq3_s)`),
+  tensor-data base alignment padding, and an overlap case that must use aligned
+  offsets.
+- Parity assertion for opposite vectors (top-1 only mismatches when argmax
+  order changes).
+
+### Verified (Session 4)
+
+- `cargo test -p inf-engine` → 57 passed, 0 failed (loads
+  `models/Qwen3-0.6B-Q8_0.gguf` when present); `cargo test --workspace` green;
+  `cargo fmt --check` clean.
+- Tokenizer differential: 200/200 exact vs llama.cpp `5c28615`.
+- Logits parity: min cosine 0.999161 (≥ 0.999), top-1 5/5 (≥ 4/5) → PASS.
+
+### Known (Session 4)
+
+- Early-sequence per-position cosine dips to 0.9387 because llama.cpp
+  re-quantizes activations to Q8_0; the final-position gate passes and P2
+  aligns activation quantization.
+- llama.cpp does not implement BPE normalizers; the differential corpus avoids
+  NFC-composable base+mark sequences.
+
 ### Added (Session 3, diagnosis + safeguards)
 
 - Live runaway-output guard (`scripts/agent/repetition_guard.py`): zlib +

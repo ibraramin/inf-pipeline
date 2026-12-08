@@ -1,108 +1,92 @@
-# Session handoff — 2026-12-08 (Session 3, diagnosis + safeguards)
+# Session handoff — 2026-12-08 (Session 4, engine foundation + parity gate)
 
 ## Objective
 
-Diagnose the 2026-12-07/08 OpenCode output failure, add safeguards so it
-cannot silently repeat, restore the project into `Inf-Pipeline-Fixed`, and leave
-P1 ready to resume without losing the Session 1 engine WIP.
+Land the four missing engine modules so `inf-engine` compiles, commit the
+Session 1 WIP, then build the llama.cpp oracle and run the P1 gate on
+Qwen3-0.6B Q8_0 (logits cosine ≥ 0.999, top-1 ≥ 4/5) plus the 200-string
+tokenizer differential.
 
 ## Phase
 
-P1 — Engine foundations + Qwen3 dense. **Partial**: safeguards and restore are
-done; `inf-engine` is still red because four modules are unimplemented.
+P1 — Engine foundations + Qwen3 dense. **Partial**: the runtime and parity gate
+are done; embedding/reranker modes, the CLI and the generation gate remain.
 
 ## Decisions made
 
-- **Root cause**: the model's chain of thought quoted the Qwen3 reasoning
-  sentinels while implementing the chat template; the serving layer matched the
-  sentinel as its reasoning delimiter and exposed the rest of the CoT as the
-  visible answer. That answer then collapsed into a repetition loop. Evidence:
-  a 566,607-byte `text` part with zlib 0.010 and `Emit.` repeated 7,309 times;
-  six splits across two sessions all land on the sentinel.
-- **Live guard**: `scripts/agent/repetition_guard.py` (stdlib only) detects the
-  loop from low zlib plus repeated lines/chunks. Default interrupt:
-  `opencode api POST /api/session/<id>/interrupt` (the live route; the SDK calls
-  the operation `abort`). Calibrated on the real artifacts, verified against a
-  fake session.
-- **Output cap**: `opencode-go/deepseek-v4.1-flash` gets `limit.output = 32768`
-  in `~/.config/opencode/opencode.json` (backup kept). Applies on next start;
-  no mid-session reload.
-- **Sentinel convention**: never write the raw Qwen think-open/think-close
-  sentinels in prose/docs/source; use `concat!` fragments in Rust or escaped
-  notation in docs (`docs/AGENT-SAFEGUARDS.md`).
-- **Restore strategy**: copied `../Inf-Pipeline` into `Inf-Pipeline-Fixed`
-  (history + docs/state + engine WIP; 1.3 GB weights symlinked) instead of
-  re-deriving from the docs.
-- **Deferred**: pruning the 16 GB opencode DB (event table ~9.3 GB) is an
-  optional maintenance task, not P1 work.
+- **Engine foundation** (`0b9d3e4`): `tokenizer.rs` (tokenizers 0.23 adapter,
+  resolved ChatML ids, tokenizer.json NFC normalizer), `chat.rs` (native Qwen3
+  ChatML + `enable_thinking` soft switch), `parity.rs` (cosine/RMSE/top-k and
+  the gate report), `arch/qwen3.rs` (GGUF config, per-head QK-RMSNorm, GQA,
+  split-half RoPE, SwiGLU, tied output, prefill, incremental decode,
+  last-token embed). Weights stay in GGUF quantization; `ops::matvec`
+  dequantizes per row, so resident memory is the file size.
+- **Parity gate** (`118c74a`): oracle `tools/oracle/logits.cpp` linked against
+  llama.cpp `5c28615` (CPU-only, flash attention disabled); both sides consume
+  the same pre-tokenized ids so the logits gate isolates model math.
+- **NFC boundary**: the engine applies the `tokenizer.json` normalizer
+  (HF-faithful); llama.cpp does not implement BPE normalizers. The differential
+  corpus therefore excludes base+mark sequences that NFC would compose and
+  keeps combining marks on non-composing bases.
+- **GGUF test fixes**: IQ3_S `type_size` is 110 (`sizeof(block_iq3_s)`), the
+  tensor-data base must be alignment-padded, and the overlap case needs aligned
+  offsets. Parser and dtype table were already correct.
 
 ## Verification
 
 | Claim | Command | Observed |
 |---|---|---|
-| 566 KB artifact is detected | `python3 scripts/agent/repetition_guard.py --check-file /var/tmp/opencode/diag/bigpart.json` | exit 1; `RUNAWAY: line-repeat 1489 (zlib 0.010)` |
-| 110 KB artifact is detected | `python3 scripts/agent/repetition_guard.py --check-file /var/tmp/opencode/diag/bigpart2.json` | exit 1; `RUNAWAY: line-repeat 950 (zlib 0.070)` |
-| normal code is not flagged | `python3 scripts/agent/repetition_guard.py --check-file crates/engine/src/gguf.rs` | exit 0; `clean (zlib 0.2668)` |
-| normal README is not flagged | `python3 scripts/agent/repetition_guard.py --check-file README.md` | exit 0; `clean (zlib 0.5055)` |
-| watcher aborts a live fake session | fake SQLite session + `--watch --strikes 1 --abort-cmd "touch <marker>"` | `RUNAWAY 1/1`; marker created; exit 0 |
-| real interrupt route exists | `opencode api POST /api/session/ses_dada78e39ffe1ZH2YRoZj113pz/interrupt` | `{"interrupted":false}` |
-| output cap written and valid JSON | config edit + `json.load` | `{'context': 1048576, 'output': 32768}`; backup `opencode.pre-safeguard-20261208T181908.json` |
-| repo restored with history | `rsync` + `git log --oneline -3` | `a71c0fb chore: ignore downloaded tokenizer assets` |
-| no raw sentinels in the tree | Python scan of tracked text | 0 files |
-| engine still red (unchanged) | `cargo check -p inf-engine` | E0583 for `arch`, `chat`, `parity`, `tokenizer` |
+| Engine builds and tests pass | `cargo test -p inf-engine` | 57 passed, 0 failed; real `Qwen3-0.6B-Q8_0.gguf` load test passes |
+| Workspace is green and formatted | `cargo test --workspace`; `cargo fmt --all -- --check` | 2 + 57 passed; fmt clean |
+| Engine foundation committed | `git show --stat 0b9d3e4` | 14 files, +4637/−17 |
+| Tokenizer differential | `scripts/parity.sh` | `tokenizer differential: 200/200 exact` |
+| Logits gate | `scripts/parity.sh` | min cosine 0.999161 (≥ 0.999), top-1 5/5 (≥ 4/5) → PASS |
+| Oracle at the pinned commit | `git -C /var/tmp/opencode/llama.cpp rev-parse HEAD` | `5c28615b8266246ce5859320fad5ca622682e4aa` |
+| Parity work committed | `git log -1` | `118c74a` |
+| Guard restarted for this session | `pgrep -af repetition_guard` | watcher PID 2261808 on `ses_daa5ffd25ffe…` |
+
+Artifacts: `/var/tmp/opencode/parity/qwen3-0.6b-q8_0/` (strings, token dumps,
+`oracle.bin`, `rust.bin`, `report.txt`); committed report at
+`docs/parity/qwen3-0.6b-q8_0.md`.
 
 ## Risks and blockers
 
-- **Blocker**: `inf-engine` does not compile until the four modules land. This is
-  the first action of the next session.
-- The guard detects after ~4 KiB; the 32k output cap is the independent hard
-  bound and applies on the next start.
-- The guard's default interrupt depends on the local opencode API; if the
-  server is down it alerts but cannot stop generation.
-- The 16 GB opencode DB can slow session load; prune + VACUUM is optional.
-- The Session 1 engine WIP remains uncommitted on purpose (non-compiling).
+- No blockers. `inf-engine` is green and the P1 parity gate passes.
+- Early-position cosine dips to 0.9387 because llama.cpp re-quantizes
+  activations to Q8_0; the final-position gate passes, and P2 aligns the
+  activation path.
+- The differential corpus intentionally avoids NFC-composable base+mark pairs.
+- The 32k output cap is active this session; the watcher detects runaway output
+  after ~4 KiB and depends on the local opencode API for the interrupt.
 
 ## Uncommitted files
 
-```
-M  Cargo.lock
-M  crates/engine/Cargo.toml
-M  crates/engine/src/lib.rs
-?? crates/engine/src/gguf.rs
-?? crates/engine/src/kv_cache.rs
-?? crates/engine/src/ops.rs
-?? crates/engine/src/quant.rs
-?? crates/engine/src/sampling.rs
-```
-
-`models/*.gguf` and the tokenizer JSON are git-ignored and symlinked to
-`../Inf-Pipeline/models/`.
+- None after the EOL commit.
 
 ## Next actions
 
-1. Start a fresh session in `/home/shafin/Opencode/Inf-Pipeline-Fixed`; read
-   `state/session-state.json`, this file, `docs/activeContext.md`,
-   `docs/AGENT-SAFEGUARDS.md`.
-2. Restart the live guard for the new session:
-   `setsid nohup python3 scripts/agent/repetition_guard.py --watch --session "$OPENCODE_SESSION_ID" --baseline --strikes 2 ...`
-3. Write `crates/engine/src/{tokenizer,chat,parity}.rs`, `arch/mod.rs`,
-   `arch/qwen3.rs`; run `cargo test -p inf-engine`; commit.
-4. Add `tools/oracle/logits.cpp` + `scripts/parity.sh`; run the P1 gate
-   (cosine ≥ 0.999, top-1 ≥ 4/5) and the 200-string tokenizer differential.
-5. Finish P1 (embedding/reranker modes, `inf run`, coherent 200-token
-   generation), then close the work-burst.
-6. Optional: prune the opencode event table + VACUUM after a backup.
+1. Finish P1: embedding mode (last-token pooling, L2, instruction prefix) and
+   reranker yes/no scoring on the Qwen3 runtime.
+2. Add `inf run` / `inf embed` to the CLI; run a coherent 200-token generation
+   check on `models/Qwen3-0.6B-Q4_K_M.gguf`.
+3. Add a chat-template parity case (render ChatML, encode, compare logits) and
+   sign off the P1 gate.
+4. Validate the dtype layer against the real Q8_0 file and extract the
+   committed Q4_K fixture; record attribution in `THIRD-PARTY.md`.
+5. Pin the Qwen3-0.6B tokenizer and dense parity models in
+   `models/manifest.json`.
+6. Optional maintenance: prune the opencode event table + VACUUM after a backup.
 
 ## Signposts for the next session
 
 - Plan: `docs/plans/0001-roadmap.md` → **P1 — Engine foundations + Qwen3 dense**
 - Spec: `docs/specs/0001-product-spec.md` §3.1, §4
 - Architecture: `docs/ARCHITECTURE.md` → engine pipeline, `qwen3` section
-- Last commit: `a71c0fb` (before this EOL commit; use `git log -1` for the EOL hash)
+- Last commit: use `git log -1` (EOL commit follows `118c74a`)
 - Read first: `state/session-state.json`, this file, `docs/activeContext.md`,
   `docs/AGENT-SAFEGUARDS.md`
-- Oracle checkout: `/var/tmp/opencode/llama.cpp` at `5c28615` (built CPU-only)
+- Oracle checkout: `/var/tmp/opencode/llama.cpp` at `5c28615` (CPU-only)
 - Assets: model weights and tokenizer JSON are symlinked under `models/`
-- Working tree: engine WIP uncommitted and red; do not discard it
-- Guard: restart the watcher at session start; output cap 32768 is active after
-  the next start/reload
+- Working tree: clean; `cargo test -p inf-engine` is the fast gate,
+  `scripts/parity.sh` is the parity gate
+- Guard: restart the watcher at session start; output cap 32768 is active
