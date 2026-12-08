@@ -839,6 +839,12 @@ mod tests {
     fn q8_k_zero_block_is_all_zero() {
         let q = quantize_q8_k(&[0.0f32; QK8_K]);
         assert_eq!(q.len(), Q8_K_BLOCK_BYTES);
+        // The zero-block branch must store an exact +0.0 delta and zero payload;
+        // without it, iscale would be -inf and d would be -0.0 (different bits).
+        let d = f32::from_le_bytes(q[0..4].try_into().unwrap());
+        assert_eq!(d.to_bits(), 0, "zero block must store a +0.0 delta");
+        assert!(q[4..4 + QK8_K].iter().all(|b| *b == 0));
+        assert!(q[4 + QK8_K..].iter().all(|b| *b == 0));
         let mut out = [1.0f32; QK8_K];
         dequantize_q8_k(&q, &mut out);
         assert!(out.iter().all(|v| *v == 0.0));

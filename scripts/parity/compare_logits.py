@@ -79,18 +79,25 @@ def main():
     min_cases = MIN_CASES
     top1_min = TOP1_MIN
     cosine_floor = COSINE_FLOOR
-    if "--min-cases" in argv:
-        index = argv.index("--min-cases")
-        min_cases = int(argv[index + 1])
-        del argv[index : index + 2]
-    if "--top1-min" in argv:
-        index = argv.index("--top1-min")
-        top1_min = int(argv[index + 1])
-        del argv[index : index + 2]
-    if "--cosine-floor" in argv:
-        index = argv.index("--cosine-floor")
-        cosine_floor = float(argv[index + 1])
-        del argv[index : index + 2]
+    try:
+        if "--min-cases" in argv:
+            index = argv.index("--min-cases")
+            min_cases = int(argv[index + 1])
+            del argv[index : index + 2]
+        if "--top1-min" in argv:
+            index = argv.index("--top1-min")
+            top1_min = int(argv[index + 1])
+            del argv[index : index + 2]
+        if "--cosine-floor" in argv:
+            index = argv.index("--cosine-floor")
+            cosine_floor = float(argv[index + 1])
+            del argv[index : index + 2]
+    except (IndexError, ValueError):
+        print(
+            "compare_logits: --min-cases/--top1-min/--cosine-floor need numeric values",
+            file=sys.stderr,
+        )
+        return 2
     if len(argv) != 2:
         print(
             "usage: compare_logits.py [--min-cases N] [--top1-min N] [--cosine-floor F] ORACLE_BIN ENGINE_BIN",
