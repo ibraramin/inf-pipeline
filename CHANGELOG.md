@@ -6,6 +6,19 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 12, P4 perf sync-removal spike, ADR 0010)
+
+- `crates/engine/examples/gpu_sync_spike.rs`: sync `matvec` vs
+  batched `matvec_multi` ablation on the largest real tensors plus a
+  non-GEMV op census (`--ops-bench`). Founder-picked spike-first
+  option (a) with pre-agreed kill criterion: projected sync-removal
+  upper bound 14.9–15.0 tok/s (Qwen3.5-0.8B Q4_K_M, r1 15.0 / r2 14.9) / 31.5 (Qwen3-0.6B)
+  vs ≥100 gate — GEMV kernel throughput (7.7–11.1 GB/s effective on Qwen3.5 tensors, 13.8 best observed), not
+  readback latency, is the binding constraint. Sync-removal-only
+  redesign rejected (ADR 0010); not a second gated attempt. Next
+  founder pick: cudarc ADR+spike vs wgpu GEMV kernel-rewrite spike
+  vs renegotiate. No production code changed.
+
 ### Added (Session 11, P4b-b chunked/GEMM/dumps + alignment audit)
 
 - Session 11 north-star alignment audit (due, counter 10): no

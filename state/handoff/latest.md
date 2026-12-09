@@ -1,82 +1,74 @@
-# Session handoff — 2026-12-09 (Session 11, P4b-b + alignment audit)
+# Session handoff — 2026-12-09 (Session 12, P4 perf spike / ADR 0010)
 
 ## Objective
 
-Run the due north-star alignment audit first (counter was 10),
-then land the P4b-b remainder: chunked GDN prefill + ≤1e-4
-equivalence, GPU GEMM prefill (qwen3 `matvec_multi`), per-layer
-dump harness (INFL v2), the ≥100 tok/s + VRAM perf gate, and the
-`parity.sh` fallback stamp.
+Founder P4 perf decision execution: the founder picked option (a)
+wgpu sync-removal redesign in spike-first form — run the bounded
+sync-vs-batched ablation under the pre-agreed kill criterion
+(projected sync-removal upper bound < 100 tok/s ⇒ reject the
+redesign as scoped) before committing to the architectural redesign
+or triggering the cudarc fallback. No P5 GPU claim, no unchanged
+perf-gate re-run.
 
 ## Phase
 
-**P4b-b code: DONE (`3267b22` + `216982e` + `c05b9e5`); P4 perf
-item OPEN** (gate `docs/parity/p4b-b-gate.md`). The alignment
-audit landed first as its own commit (`0699d0d`, counter reset)
-before any P4b-b code, per instructions. Working tree:
+**P4: perf item still OPEN, failure #1 stands.** Spike verdict:
+kill criterion fired — sync-removal-only redesign rejected
+(`docs/adr/0010-p4-perf-spike.md`). This spike was a measurement,
+not a second gated attempt. Working tree:
 `/home/shafin/Opencode/Inf-Pipeline-Fixed` (never the stale
-`Inf-Pipeline/` sibling).
+`Inf-Pipeline/` sibling). Alignment audit counter 1 at start
+(not due), now 2. NORTH-STAR.md untouched (founder-owned).
 
 ## Decisions made
 
-- **Alignment audit (S11 start, due):** no phase retired or
-  reprioritised; founder wording flags recorded (stale Phase 0
-  stage, cosine metric vs ADR 0009, CUDA-only non-goal vs the
-  fallback clause); schedule re-estimate owed at closeout of
-  the remaining phases. Counter reset `0699d0d`; EOL counter
-  now 1.
-- **Chunked GDN is CPU-wired, GPU stays recurrent:** chunk-64
-  triangular-solve kernel (`delta_step_chunked`, f64) +
-  batched block + layer-wise CPU prefill; GPU sessions keep the
-  token-by-token recurrent prefill. Equivalence tolerance form:
-  `1e-4 · max(1, max|ref|)` on outputs + state.
-- **GEMM scope:** batched-token WGSL dispatch over the six GEMV
-  shaders for qwen3 `matvec_multi` projections only; qwen3
-  prefill attention/norms/RoPE stay host; multi-token unit
-  evidence covers Q4_K/Q8_0 (other dtypes share the verified
-  dispatch, disclosed).
-- **embed()** routes through an internal session and surfaces
-  `gpu_init_error` (was bypassed).
-- **Perf gate NOT met (failure #1, first gated attempt):**
-  decode median 4.80 tok/s vs ≥100 @2k. P4a/P4b-a numbers were
-  informative-only under the founder-approved split, so this is
-  not yet the roadmap's "fails twice → cudarc" trigger.
-  Founder decision required before P5 / any second attempt
-  (wgpu sync-removal redesign vs cudarc ADR vs renegotiate);
-  no silent CPU-only flagship.
+- **Founder pick (a) spike-first** — recorded in ADR 0010 with the
+  kill criterion stated before measurement (upper-bound projection
+  via batched `matvec_multi` rate × tensor bytes/token).
+- **Kill criterion fired:** projected upper bound 14.9 tok/s median (r1 15.0, r2 14.9)
+  (Qwen3.5-0.8B Q4_K_M; two runs agree), 31.5 on Qwen3-0.6B.
+  Batched GEMV ≈ sync GEMV per token (7.7–11.1 GB/s effective on Qwen3.5 tensors vs
+  ≥52 GB/s needed for 100 tok/s at 521,555,200 tensor bytes/token):
+  GEMV is kernel-throughput-bound, not readback-bound.
+- **Non-GEMV census:** rmsnorm1024 0.062 ms, rope 0.062 ms,
+  attention_decode@127 0.205 ms, GDN step/head 0.326 ms. GDN
+  per-head steps ≈94 ms/token (18 GDN layers × 16 value heads,
+  `qwen35.rs` loop at 1147–1165) are the largest sync share today,
+  but sync removal still leaves the GEMV bound.
+- **Next pick is the founder's again** (ADR 0010): (b) cudarc
+  fallback ADR+spike vs (a2) wgpu GEMV kernel-rewrite spike vs
+  (c) renegotiate. Neither kernel path is proven against the
+  ≥52 GB/s criterion yet.
 
 ## Verification
 
 | Claim | Command | Observed |
 |---|---|---|
-| Audit before code, counter reset | `git log` (`0699d0d` precedes `3267b22`); `session-state.json` counter 0 at audit commit | done; NORTH-STAR.md untouched (`git diff 0b03932..HEAD -- docs/NORTH-STAR.md` empty) |
-| Workspace tests, GPU really runs | `INF_REQUIRE_GPU=1 INF_THREADS=4 cargo test --workspace` | 138 passed, 0 failed, 3 ignored (130 lib) — `/var/tmp/opencode/p4b-b/evidence/workspace-tests-full.txt` |
-| Format / lints / script syntax | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `bash -n scripts/parity.sh` | clean — `fmt.txt`, `clippy.txt` |
-| BF16 GPU parity (strict ≥0.999) | `BACKEND=wgpu MODEL=models/Qwen3.5-0.8B-BF16.gguf COSINE_FLOOR=0.999 OUT=/var/tmp/opencode/parity/qwen3.5-0.8b-bf16-gpu-p4bb scripts/parity.sh` | min 0.999994, top-1 5/5, chat 0.999990, fallback stamped 0 PASS |
-| Q4_K_M GPU parity (≥0.99) | same pattern, `qwen3.5-0.8b-q4_k_m-gpu-p4bb` | min 0.998785, top-1 5/5, chat 0.998978, fallback 0 PASS |
-| Q4_K_M CPU parity (chunked batched path) | `OUT=qwen3.5-0.8b-q4_k_m-p4bb-cpu scripts/parity.sh` | min 0.998923 (recurrent was 0.998932), top-1 5/5 PASS |
-| Qwen3 Q4_K_M GPU parity (GEMM route) | `BACKEND=wgpu MODEL=models/Qwen3-0.6B-Q4_K_M.gguf OUT=qwen3-0.6b-q4_k_m-gpu-p4bb{,-r2}` | min 0.996688, top-1 5/5, fallback stamped 0 (was counted) PASS |
-| Chunked ⇔ recurrent ≤1e-4 | `cargo test` chunked_matches_recurrent_multi_chunk + edges (in 138) | PASS (C=130 chunk-64; C=1/5/63/64/65; chunk=1; β=0/g=0) |
-| Per-layer dumps CPU↔GPU | `dump_layers` cpu+wgpu, `compare_layers.py --cosine-floor 0.999` | 24 layers ≥0.999076, `first_divergence: none` — `compare-layers-cpu-vs-gpu.txt` |
-| Modes / bench / perf tripwire | `scripts/modes-check.sh`; `scripts/bench.sh --with-series`; `THREADS=16 scripts/perf-check.sh` | PASS ×3 (no baseline re-record) |
-| GPU decode perf gate | `inf run --backend wgpu` Q4_K_M seed 42 ×3, 128 tok | 4.86 / 3.73 / 4.80 → **median 4.80 tok/s vs ≥100: FAIL (failure #1)** — `gpu-gen-run{1,2,3}.stderr` |
-| VRAM @8k-cap | `nvidia-smi` sampled mid-run (~15 s, 512 tok gen) | per-process 1541 MiB, whole-GPU 1556 MiB < 2 GB PASS — `vram-sample3.txt` |
-| Review panel | 2 reviewers + 2 requirements + fresh lanes | R1 APPROVE, R2 APPROVED, Q1 APPROVED, Q2 CHANGES_REQUESTED→fixes→APPROVED, fresh stamp finding→hardening→APPROVE, final fresh APPROVE; zero blockers |
+| Spike runs (r1) | `cargo run --release --example gpu_sync_spike -- --model models/Qwen3.5-0.8B-Q4_K_M.gguf --tokens 64 --sync-reps 12 --batch-reps 3` | embed Q6_K sync 18.238 ms / batched-token 18.775 ms (21.3 tok/s proj.); attn_qkv Q5_K 0.640 / 0.556 (14.9); median **15.0** (run 1) — `/var/tmp/opencode/p4-spike/gpu-sync-spike.txt` |
+| Spike runs (r2 + ops census) | same, `--tokens 128 --sync-reps 20 --batch-reps 5 --ops-bench` | median 14.9 tok/s (run 2; run1 15.0 — stable); ops census rmsnorm 0.062 / rope 0.062 / attention@127 0.205 / gdn_step 0.326 ms — `gpu-sync-spike-r2.txt` |
+| Corroboration (dense model) | same example on `models/Qwen3-0.6B-Q4_K_M.gguf` | median projected upper 31.5 tok/s, cosine 1.000000 — `gpu-sync-spike-qwen3.txt` |
+| Batched path is really batched | code read: `WgpuBackend::matvec_multi` → `gemv_batched`, one `queue.submit` + one `read_f32_buffer` (`wgpu_backend.rs:864-878, 792-794`) | confirmed; spike comparison is valid |
+| Baseline decode unchanged | `./target/release/inf run --backend wgpu … --max-tokens 128 --seed 42` (Qwen3.5-0.8B Q4_K_M) | 4.79 tok/s single run — `decode.stderr` (S11 gated median 4.80 stands) |
+| Workspace tests, GPU really runs | `INF_REQUIRE_GPU=1 INF_THREADS=4 cargo test --workspace` | 138 passed (130 lib + 3 + 2 + 3), 0 failed, 3 ignored — `workspace-tests-summary.txt` |
+| Format / lints / task gate | `scripts/gates/task-gate.sh "cargo fmt --all -- --check" "cargo clippy --workspace --all-targets -- -D warnings" "python3 -m json.tool state/session-state.json > /dev/null" "INF_REQUIRE_GPU=1 INF_THREADS=4 cargo test --workspace"` | task gate OK (4/4 per-command PASS) — `task-gate-full.txt`; `fmt.txt` empty exit 0, `clippy.txt` Finished exit 0 |
+| State JSON valid; scope | `python3 -m json.tool state/session-state.json`; `git diff --stat` | OK; counters sessions_completed=12, audit=2 — `state-json-check.txt`; diff = example+docs/state only, NORTH-STAR 0 lines, `crates/*/src/` 0 lines — `git-diff-stat.txt` (code-read claim verified at `wgpu_backend.rs:864-878, 792-794`) |
 
-No screenshot gate applies: no user-facing visual surface changed.
+| Review panel | 2 reviewers + 2 requirements lanes + fresh confirmation (parallel, disjoint focuses) | R1 APPROVE, R2 APPROVED, Q1 APPROVED, Q2 CHANGES_REQUESTED (evidence hygiene) → fixes → Q2 APPROVED, fresh lane APPROVED (+ GB/s wording nitpick → tightened → confirmed resolved); zero unresolved blockers |
+
+No screenshot gate applies: no user-facing visual surface changed
+(example + docs only; no production code changed).
 
 ## Risks and blockers
 
-- **Founder P4 perf decision pending** (blocking P5's GPU perf
-  claim, not P5 itself): wgpu sync-removal redesign vs cudarc
-  fallback ADR vs renegotiate. Second gated tok/s failure
-  triggers the roadmap cudarc contract.
-- GPU chunked prefill + qwen3 prefill attention still host /
-  recurrent (disclosed scope boundaries, gate doc).
-- Audit counter now 1 (due again ~Session 21); schedule
-  re-estimate for P5–P10 still owed.
-- Carried: embedding fetch before P6; AVX-512/NEON hardware;
-  DX12 untested; GPU KV 8192 cap; TTFT@2k unmeasured.
+- **Founder P4 perf pick pending** (b cudarc ADR+spike vs a2 wgpu
+  kernel-rewrite spike vs c renegotiate) — blocks closing P4 and any
+  second gated attempt / P5 GPU claim, not other work.
+- Any GPU path must prove ≥52 GB/s effective GEMV streaming; plus
+  batched-per-layer GDN dispatch, persistent activation buffers
+  (fresh uploads + per-readback staging today), host-op inventory.
+- Carried: schedule re-estimate P5–P10 still owed (S12 of ~18
+  nominal); embedding fetch before P6; AVX-512/NEON hardware; DX12
+  untested; GPU KV 8192 cap; TTFT@2k unmeasured.
 
 ## Uncommitted files
 
@@ -84,32 +76,27 @@ No screenshot gate applies: no user-facing visual surface changed.
 
 ## Next actions
 
-1. **Founder P4 perf decision (ADR)** — options in
-   `docs/parity/p4b-b-gate.md` Performance section. Required
-   before P5 or any second perf-gate attempt.
-2. Session 12: either the wgpu sync-removal design session
-   (device-resident residual stream scoping) or the cudarc
-   fallback spike, per that decision. Do not re-run the perf
-   gate unchanged.
-3. Fetch Qwen3-Embedding-0.6B before P6; AVX-512/NEON blocked
-   on hardware.
-4. P5 (server/integration) may proceed on CPU parity evidence;
-   it must not claim the ≥100 tok/s GPU gate.
+1. **Founder P4 perf pick** — options in `docs/adr/0010-p4-perf-spike.md`
+   §Consequences. Required before any second perf-gate attempt.
+2. Session 13 per that pick: cudarc ADR+GEMV spike, or wgpu GEMV
+   kernel-rewrite spike (≥52 GB/s milestone), or renegotiated gate
+   wording. Do not re-run the perf gate unchanged.
+3. P5 (server/integration) may proceed on CPU parity evidence; it
+   must not claim the ≥100 tok/s GPU gate.
+4. Fetch Qwen3-Embedding-0.6B before P6; schedule re-estimate.
 
 ## Signposts for the next session
 
-- Plan: `docs/plans/0001-roadmap.md` → **P4** (P4b-b note:
-  code landed, perf item open); spec
-  `docs/specs/0001-product-spec.md` §4
-- Gates: `docs/parity/p4b-b-gate.md` (+ `p4b-a-gate.md`),
-  `docs/adr/0009-p3-gate-disposition.md`
-- Last commits: `c05b9e5` (parity stamp hardening) on
-  `216982e`, `3267b22` (P4b-b code), `0699d0d` (audit)
+- Plan: `docs/plans/0001-roadmap.md` → **P4** (Session 12 spike note);
+  spec `docs/specs/0001-product-spec.md` §4/§6 (TTFT budget)
+- Gates/ADR: `docs/adr/0010-p4-perf-spike.md`,
+  `docs/parity/p4b-b-gate.md` (failure #1), `docs/BENCHMARKS.md`
+  → P4 perf spike section
 - Read first: `state/session-state.json`, this file,
   `docs/activeContext.md`
-- Evidence: `/var/tmp/opencode/p4b-b/evidence/`,
-  `/var/tmp/opencode/parity/*p4bb*/`
-- Gates to run: `BACKEND=wgpu scripts/parity.sh` (BF16 0.999 /
-  Q4 0.99), `INF_REQUIRE_GPU=1 cargo test --workspace` (138),
-  `THREADS=16 scripts/perf-check.sh`, + a dump_layers
-  CPU↔GPU compare before claiming per-layer parity
+- Evidence: `/var/tmp/opencode/p4-spike/`
+  (`gpu-sync-spike{,-r2}.txt`, `gpu-sync-spike-qwen3.txt`,
+  `decode.stderr`, `workspace-tests-summary.txt`)
+- Gates to run: `INF_REQUIRE_GPU=1 cargo test --workspace` (138),
+  `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`

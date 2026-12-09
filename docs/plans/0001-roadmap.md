@@ -169,7 +169,14 @@ gated attempt; P4a/P4b-a numbers were informative-only), VRAM
 PASS (1541 MiB < 2 GB @8k cap). P4 stays open on the perf item
 only — founder decision required (wgpu sync-removal redesign vs
 cudarc fallback ADR vs renegotiate) before a second gated
-attempt. See `docs/parity/p4b-b-gate.md`.
+attempt. See `docs/parity/p4b-b-gate.md`. **Session 12 spike
+(ADR 0010):** founder picked the sync-removal spike-first option;
+batched-vs-sync GEMV ablation projects a 14.9–15.0 tok/s upper bound for
+sync-removal-only (kernel throughput 7.7–11.1 GB/s effective on Qwen3.5 tensors, not
+readback latency) — kill criterion fired, that redesign as scoped
+is rejected (not a second gated attempt; gate still failure #1).
+Next founder pick: cudarc ADR+spike vs wgpu GEMV kernel-rewrite
+spike vs renegotiate.
 
 ### P5 — Server and integration (S9)
 

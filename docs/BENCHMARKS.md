@@ -315,3 +315,24 @@ pending (wgpu sync-removal redesign vs cudarc fallback ADR vs
 renegotiate) before any second gated attempt; see the gate
 report.
 
+## P4 perf sync-removal spike (Session 12, ADR 0010)
+
+Founder picked option (a) spike-first with a pre-agreed kill
+criterion. `gpu_sync_spike` (release, 3050M Vulkan) times sync
+single-token `matvec` vs batched `matvec_multi` on the largest real
+tensors (cosine > 0.999 sanity), scaled by total tensor bytes per
+decode token (521,555,200 B for Qwen3.5-0.8B Q4_K_M): projected sync-
+removal upper bound **14.9–15.0 tok/s median** (run1 15.0, run2 14.9; embed Q6_K 21.2, attn_qkv
+Q5_K 14.8–15.0; two runs agree), Qwen3-0.6B corroboration 31.5.
+Batched GEMV ≈ sync GEMV per token (7.7–11.1 GB/s effective on Qwen3.5 tensors, 13.8 GB/s best observed (Qwen3 ffn_down); weight
+streaming vs ≥52 GB/s needed for 100 tok/s), so the bottleneck is
+kernel throughput, not readback latency; non-GEMV sync census:
+rmsnorm 0.062 ms, rope 0.062 ms, attention@127 0.205 ms, GDN step
+0.326 ms/call (≈94 ms/token over ~288 per-head steps). Baseline
+decode re-confirmed 4.79 tok/s (single run). Kill criterion fired:
+sync-removal-only redesign rejected; founder to pick cudarc ADR+
+spike vs wgpu GEMV kernel-rewrite spike vs renegotiate. Evidence:
+`/var/tmp/opencode/p4-spike/`. This spike is not a second gated
+perf attempt; the P4 gate stays open at failure #1, VRAM PASS
+unchanged.
+
