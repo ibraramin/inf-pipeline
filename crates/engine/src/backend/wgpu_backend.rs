@@ -26,6 +26,41 @@ const MAX_DISPATCH_WORKGROUPS: u32 = 65535;
 /// Rows per workgroup in the spike-only gemv2 shaders (must match
 /// `ROWS_PER_WG` in each `gemv2_*.wgsl`).
 const GEMV2_ROWS_PER_WG: u32 = 12;
+/// Rows per workgroup in the spike-only gemv1 shaders (must match
+/// `ROWS_PER_WG` in each `gemv1_*.wgsl`; asserted by
+/// `gemv1_rows_per_wg_matches_shaders`). b3-1 sweep finding: same-config
+/// finals spread (WG64 r8 tree, full runs) is 13.39–18.50 ms/token;
+/// smoke variants span 16.18–22.59 ms/token, incl. WG128-r4 at 22.593
+/// lying outside the finals span. Logs print medians only (no
+/// variance); variants are not ranked beyond these observed spreads.
+/// Scoped ratios vs the 7.5 ms line: full-run gemv1 chains
+/// 13.392–18.496 ms/token = 1.79–2.47× (best final-run2 13.392);
+/// smoke variants 16.178–22.593 = 2.16–3.01×; every measured gemv1
+/// chain (smoke + full) ≥1.79× the line. Same-run deltas across the
+/// ten full runs listed in the spike MANIFEST (finals, fix, fix2,
+/// fix3, orchestrator-verify1-4): +2.0%..+28.1% (+ = gemv1 faster);
+/// smoke variants −10.8%..+14.2%.
+/// Part A2 always runs after Part A so clock warm-up may bias deltas
+/// toward gemv1. See /var/tmp/opencode/p4-b3-spike/MANIFEST.txt.
+#[doc(hidden)]
+pub const GEMV1_ROWS_PER_WG: u32 = 8;
+/// Workgroup size in the spike-only gemv1 shaders (must match
+/// `WG_SIZE`/`@workgroup_size` in each `gemv1_*.wgsl`).
+#[doc(hidden)]
+pub const GEMV1_WG_SIZE: u32 = 64;
+/// 16-thread superblock groups per gemv1 workgroup (must match
+/// `GROUPS` in each `gemv1_*.wgsl`).
+#[doc(hidden)]
+pub const GEMV1_GROUPS: u32 = GEMV1_WG_SIZE / 16;
+
+/// Which GEMV pipeline family `gemv_batched` dispatches (production
+/// kernels vs the gemv2/gemv1 spike kernels).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpikeGemvKind {
+    Production,
+    Gemv2,
+    Gemv1,
+}
 const MAX_SLICE_WRITE: usize = 16 << 20;
 const DEFAULT_SLAB_CAP: u64 = 64 << 20;
 const MIN_SLAB_BYTES: u64 = 1 << 20;
@@ -223,12 +258,14 @@ impl SpikeBuffer {
     }
 }
 
-/// Spike-only caches: persistent bind groups / uniform params reused
-/// across chain tokens. Recording still does real work per op (cache
-/// lock + key formatting + encoder calls; Q8_K activation buffers are
-/// per-chain, see `DeviceChain`), and the spike's timed reps include
-/// that recording time — `record_ms` is reported separately from
-/// submit+drain so the split is visible rather than assumed away.
+/// Spike-only caches: persistent bind groups / uniform params, reused
+/// only on identical cache keys. Act-keyed entries are per-chain
+/// (`act_q8k` buffers live on each `DeviceChain`), so new chains add
+/// entries rather than hit across chains. Recording still does real
+/// work per op (cache lock + key formatting + encoder calls), and the
+/// spike's timed reps include that recording time — `record_ms` is
+/// reported separately from submit+drain so the split is visible
+/// rather than assumed away.
 #[derive(Default)]
 struct SpikeCache {
     next_id: u64,
@@ -275,6 +312,21 @@ struct Pipelines {
     gemv2_q4_k: Option<wgpu::ComputePipeline>,
     gemv2_q5_k: Option<wgpu::ComputePipeline>,
     gemv2_q6_k: Option<wgpu::ComputePipeline>,
+    // GEMV1 spike only (b3-1, llama mul_mat_vec mapping); optional so
+    // spike shader failures never gate production backend creation.
+    // Caveat: a compile validation error can still land in the shared
+    // uncaptured-error sink and surface once as Err on a later op
+    // (demonstrated by the subgroup variant,
+    // test-gemv1-v3subgroup.log). To scope that hazard synchronously,
+    // `new_inner` drops uncaptured entries naming the gemv1 shaders
+    // immediately after pipeline creation (entries stay reported via
+    // the `make_pipeline_optional` eprintln); other entries are kept.
+    // The gemv2/gdn_step_batched/quantize_q8k optional pipelines remain
+    // exposed to the same uncaptured-sink hazard (pre-existing; the
+    // filter scopes gemv1 only).
+    gemv1_q4_k: Option<wgpu::ComputePipeline>,
+    gemv1_q5_k: Option<wgpu::ComputePipeline>,
+    gemv1_q6_k: Option<wgpu::ComputePipeline>,
     gemv_f32: wgpu::ComputePipeline,
     rmsnorm: wgpu::ComputePipeline,
     rope: wgpu::ComputePipeline,
@@ -434,6 +486,21 @@ impl WgpuBackend {
                 "gemv2_q6_k",
                 include_str!("shaders/gemv2_q6_k.wgsl"),
             ),
+            gemv1_q4_k: make_pipeline_optional(
+                &device,
+                "gemv1_q4_k",
+                include_str!("shaders/gemv1_q4_k.wgsl"),
+            ),
+            gemv1_q5_k: make_pipeline_optional(
+                &device,
+                "gemv1_q5_k",
+                include_str!("shaders/gemv1_q5_k.wgsl"),
+            ),
+            gemv1_q6_k: make_pipeline_optional(
+                &device,
+                "gemv1_q6_k",
+                include_str!("shaders/gemv1_q6_k.wgsl"),
+            ),
             gemv_f32: make_pipeline(&device, "gemv_f32", include_str!("shaders/gemv_f32.wgsl"))?,
             rmsnorm: make_pipeline(&device, "rmsnorm", include_str!("shaders/rmsnorm.wgsl"))?,
             rope: make_pipeline(&device, "rope", include_str!("shaders/rope.wgsl"))?,
@@ -454,6 +521,28 @@ impl WgpuBackend {
                 include_str!("shaders/quantize_q8k.wgsl"),
             ),
         };
+        // Scope the optional-gemv1 uncaptured-error hazard (see the
+        // `Pipelines` field comment): validation errors naming a gemv1
+        // shader were already reported by `make_pipeline_optional`'s
+        // eprintln; drop them from the shared sink so they cannot
+        // surface once as Err on a later production op. All other
+        // entries are retained. Synchronous; construction is sequential.
+        // Best-effort flush first: one non-blocking poll (same
+        // `PollType::Poll` form used in `read_f32_buffer` above) so
+        // errors delivered during construction land in the sink before
+        // filtering — as demonstrated in test-gemv1-v3subgroup.log.
+        // Late delivery after this point is not verified.
+        let _ = device.poll(wgpu::PollType::Poll);
+        {
+            let mut sink = uncaptured
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            sink.retain(|entry| {
+                !entry.contains("gemv1_q4_k")
+                    && !entry.contains("gemv1_q5_k")
+                    && !entry.contains("gemv1_q6_k")
+            });
+        }
 
         let max_buffer = limits.max_buffer_size;
         let slab_alignment = SLAB_ALIGNMENT.max(limits.min_storage_buffer_offset_alignment as u64);
@@ -638,6 +727,18 @@ impl WgpuBackend {
         }
     }
 
+    /// GEMV1 spike pipelines (Q4_K/Q5_K/Q6_K only, b3-1 llama-style
+    /// mapping). Production routing unchanged; reachable only via
+    /// `matvec_gemv1` / `DeviceChain::record_gemv1`.
+    fn gemv1_pipeline(&self, dtype: DType) -> Option<&wgpu::ComputePipeline> {
+        match dtype {
+            DType::Q4K => self.pipelines.gemv1_q4_k.as_ref(),
+            DType::Q5K => self.pipelines.gemv1_q5_k.as_ref(),
+            DType::Q6K => self.pipelines.gemv1_q6_k.as_ref(),
+            _ => None,
+        }
+    }
+
     fn activation_bytes(dtype: DType, x: &[f32]) -> Result<(Vec<u8>, bool), String> {
         // Returns (bytes, is_f32_activation).
         match quant::quantize_activation(dtype, x) {
@@ -695,7 +796,7 @@ impl WgpuBackend {
         xs: &[f32],
         n_tokens: usize,
         out: &mut [f32],
-        use_gemv2: bool,
+        spike_kind: SpikeGemvKind,
     ) -> Result<(), String> {
         if n_tokens == 0 {
             return if xs.is_empty() && out.is_empty() {
@@ -734,10 +835,10 @@ impl WgpuBackend {
                 dtype.name()
             ));
         }
-        let pipeline_opt = if use_gemv2 {
-            self.gemv2_pipeline(dtype)
-        } else {
-            self.gemv_pipeline(dtype)
+        let pipeline_opt = match spike_kind {
+            SpikeGemvKind::Gemv2 => self.gemv2_pipeline(dtype),
+            SpikeGemvKind::Gemv1 => self.gemv1_pipeline(dtype),
+            SpikeGemvKind::Production => self.gemv_pipeline(dtype),
         };
         let Some(pipeline) = pipeline_opt else {
             return Err(format!("wgpu gemv: no pipeline for {}", dtype.name()));
@@ -915,15 +1016,15 @@ impl WgpuBackend {
                     });
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &bind_group, &[]);
-                    // Production kernels: one workgroup per row. Gemv2 spike
-                    // kernels: GEMV2_ROWS_PER_WG rows per workgroup (the
+                    // Production kernels: one workgroup per row. Spike
+                    // kernels: *_ROWS_PER_WG rows per workgroup (the
                     // shader guards the odd tail row). Chunking above still
                     // caps chunk_rows at the production dispatch cap, so the
-                    // gemv2 workgroup count stays within the 65535 limit.
-                    let dispatch_x = if use_gemv2 {
-                        chunk_u32.div_ceil(GEMV2_ROWS_PER_WG)
-                    } else {
-                        chunk_u32
+                    // spike workgroup count stays within the 65535 limit.
+                    let dispatch_x = match spike_kind {
+                        SpikeGemvKind::Gemv2 => chunk_u32.div_ceil(GEMV2_ROWS_PER_WG),
+                        SpikeGemvKind::Gemv1 => chunk_u32.div_ceil(GEMV1_ROWS_PER_WG),
+                        SpikeGemvKind::Production => chunk_u32,
                     };
                     pass.dispatch_workgroups(dispatch_x, tok_count_u32, 1);
                 }
@@ -971,7 +1072,55 @@ impl WgpuBackend {
                 dtype.name()
             ));
         }
-        self.gemv_batched(key, dtype, data, n_rows, xs, n_tokens, out, true)?;
+        self.gemv_batched(
+            key,
+            dtype,
+            data,
+            n_rows,
+            xs,
+            n_tokens,
+            out,
+            SpikeGemvKind::Gemv2,
+        )?;
+        self.drain_uncaptured()?;
+        Ok(())
+    }
+
+    /// Spike-only batched GEMV using the gemv1 llama-style pipelines
+    /// (Q4_K/Q5_K/Q6_K, b3-1). Callable only by tests/spike examples;
+    /// production `matvec`/`matvec_multi` never route here. Errs cleanly
+    /// (never panics) when a gemv1 pipeline is unavailable.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn matvec_gemv1(
+        &self,
+        key: &str,
+        dtype: DType,
+        data: &[u8],
+        n_rows: usize,
+        xs: &[f32],
+        n_tokens: usize,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        self.drain_uncaptured()?;
+        if matches!(dtype, DType::Q4K | DType::Q5K | DType::Q6K)
+            && self.gemv1_pipeline(dtype).is_none()
+        {
+            return Err(format!(
+                "wgpu gemv1: {} pipeline unavailable (gemv1 pipelines unavailable on this adapter)",
+                dtype.name()
+            ));
+        }
+        self.gemv_batched(
+            key,
+            dtype,
+            data,
+            n_rows,
+            xs,
+            n_tokens,
+            out,
+            SpikeGemvKind::Gemv1,
+        )?;
         self.drain_uncaptured()?;
         Ok(())
     }
@@ -1486,6 +1635,159 @@ impl DeviceChain {
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("inf-spike-gemv2"),
+                    timestamp_writes: None,
+                });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(dispatch_x, 1, 1);
+            row_start += chunk;
+        }
+        Ok(())
+    }
+
+    /// Record one gemv1 projection (b3-1 llama-style mapping): device-quantize `input` (f32) to
+    /// Q8_K, then gemv1 `weight` x act -> `out` (f32), chunked exactly
+    /// like `gemv_batched`. Quantization reuses the same chain-local
+    /// Q8_K activation buffer (`act_q8k`) as `record_gemv2`.
+    /// Q4_K/Q5_K/Q6_K only.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_gemv1(
+        &mut self,
+        backend: &WgpuBackend,
+        key: &str,
+        weight: &GpuTensor,
+        input: &SpikeBuffer,
+        out: &SpikeBuffer,
+    ) -> Result<(), String> {
+        let dtype = weight.dtype;
+        if !matches!(dtype, DType::Q4K | DType::Q5K | DType::Q6K) {
+            return Err(format!(
+                "spike gemv1: unsupported dtype {} for {key:?}",
+                dtype.name()
+            ));
+        }
+        let pipeline = backend.gemv1_pipeline(dtype).cloned().ok_or_else(|| {
+            format!(
+                "spike gemv1: {} pipeline unavailable (gemv1 pipelines unavailable on this adapter)",
+                dtype.name()
+            )
+        })?;
+        let (n_rows, n_cols) = (weight.n_rows, weight.n_cols);
+        if input.elems != n_cols {
+            return Err(format!(
+                "spike gemv1 {key:?}: input {} elems, weight n_cols {n_cols}",
+                input.elems
+            ));
+        }
+        if out.elems != n_rows {
+            return Err(format!(
+                "spike gemv1 {key:?}: out {} elems, weight n_rows {n_rows}",
+                out.elems
+            ));
+        }
+        if n_cols == 0 || !n_cols.is_multiple_of(256) {
+            return Err(format!(
+                "spike gemv1 {key:?}: n_cols {n_cols} not a positive multiple of 256"
+            ));
+        }
+        let row_bytes = (n_cols / 256) * dtype.type_size();
+        if weight.len != n_rows * row_bytes {
+            return Err(format!(
+                "spike gemv1 {key:?}: weight len {} != {n_rows}*{row_bytes}",
+                weight.len
+            ));
+        }
+        let act = match self.act_q8k.get(&n_cols) {
+            Some(existing) => existing.clone(),
+            None => {
+                let created = backend.spike_create_act_q8k(n_cols)?;
+                self.act_q8k.insert(n_cols, created.clone());
+                created
+            }
+        };
+        self.record_quantize_q8k(backend, input, &act, n_cols)?;
+        let blocks_per_row = (n_cols / 256) as u32;
+        let act_stride = blocks_per_row * 73;
+        // Chunk rows exactly as gemv_batched (binding cap + dispatch cap,
+        // 256-aligned chunk offsets).
+        let binding_cap = (backend.limits.max_storage_buffer_binding_size.min(64 << 20)) as usize;
+        let cap_rows = if binding_cap == 0 {
+            1usize
+        } else {
+            (binding_cap / row_bytes).max(1)
+        };
+        let alignment = usize::try_from(backend.slab_alignment)
+            .map_err(|_| "spike gemv1: slab alignment overflow".to_string())?;
+        let quantum = alignment / gcd(row_bytes, alignment);
+        let dispatch_cap = ((MAX_DISPATCH_WORKGROUPS as usize) / quantum).max(1) * quantum;
+        let chunk_rows = (((cap_rows / quantum).max(1)) * quantum).min(dispatch_cap);
+        let layout = pipeline.get_bind_group_layout(0);
+        let mut row_start = 0usize;
+        while row_start < n_rows {
+            let chunk = chunk_rows.min(n_rows - row_start);
+            let chunk_bytes = align_up((chunk * row_bytes) as u64, 4);
+            backend.check_binding("spike gemv1 weights chunk", chunk_bytes)?;
+            let base_key = format!(
+                "gemv1s|{key}|{}|{}|{}|{}|{}|{}|{}",
+                dtype.name(),
+                weight.offset,
+                weight.len,
+                act.id,
+                out.id,
+                n_rows,
+                n_cols
+            );
+            let params_key = format!("{base_key}|p|{row_start}");
+            let params = backend.spike_params_cached(
+                &params_key,
+                &[
+                    chunk as u32,
+                    row_start as u32,
+                    n_cols as u32,
+                    blocks_per_row,
+                    1,
+                    act_stride,
+                    n_rows as u32,
+                ],
+            );
+            let chunk_offset = weight.offset + (row_start * row_bytes) as u64;
+            let bind_key = format!("{base_key}|b|{row_start}");
+            let bind_group = backend.spike_bind_group_cached(&bind_key, || {
+                backend
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("inf-spike-gemv1"),
+                        layout: &layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: &weight.buffer,
+                                    offset: chunk_offset,
+                                    size: wgpu::BufferSize::new(chunk_bytes),
+                                }),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: act.buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: out.buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: params.as_entire_binding(),
+                            },
+                        ],
+                    })
+            });
+            let dispatch_x = (chunk as u32).div_ceil(GEMV1_ROWS_PER_WG);
+            let mut pass = self
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("inf-spike-gemv1"),
                     timestamp_writes: None,
                 });
             pass.set_pipeline(&pipeline);
@@ -2308,7 +2610,16 @@ impl Backend for WgpuBackend {
                 dtype.name()
             ));
         }
-        self.gemv_batched(key, dtype, data, n_rows, x, 1, out, false)?;
+        self.gemv_batched(
+            key,
+            dtype,
+            data,
+            n_rows,
+            x,
+            1,
+            out,
+            SpikeGemvKind::Production,
+        )?;
         self.drain_uncaptured()?;
         Ok(())
     }
@@ -2325,7 +2636,16 @@ impl Backend for WgpuBackend {
         out: &mut [f32],
     ) -> Result<(), String> {
         self.drain_uncaptured()?;
-        self.gemv_batched(key, dtype, data, n_rows, xs, n_tokens, out, false)?;
+        self.gemv_batched(
+            key,
+            dtype,
+            data,
+            n_rows,
+            xs,
+            n_tokens,
+            out,
+            SpikeGemvKind::Production,
+        )?;
         self.drain_uncaptured()?;
         Ok(())
     }
@@ -4151,6 +4471,160 @@ mod tests {
                 "device gemv2 {key} relative amplitude error {rel_err} too high"
             );
         }
+    }
+
+    #[test]
+    fn gemv1_rows_per_wg_matches_shaders() {
+        // Pure text linkage (no GPU): each gemv1 WGSL's ROWS_PER_WG /
+        // WG_SIZE / GROUPS consts must equal the Rust consts the
+        // dispatch math uses, or record_gemv1 would dispatch the
+        // wrong workgroup count for the shader actually compiled.
+        let shaders: [(&str, &str); 3] = [
+            ("gemv1_q4_k", include_str!("shaders/gemv1_q4_k.wgsl")),
+            ("gemv1_q5_k", include_str!("shaders/gemv1_q5_k.wgsl")),
+            ("gemv1_q6_k", include_str!("shaders/gemv1_q6_k.wgsl")),
+        ];
+        let find_const = |text: &str, name: &str| -> Option<u32> {
+            let pat = format!("const {name}: u32 = ");
+            let start = text.find(&pat)? + pat.len();
+            let digits: String = text[start..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            digits.parse().ok()
+        };
+        for (label, text) in shaders {
+            assert_eq!(
+                find_const(text, "ROWS_PER_WG"),
+                Some(GEMV1_ROWS_PER_WG),
+                "{label} ROWS_PER_WG != GEMV1_ROWS_PER_WG ({GEMV1_ROWS_PER_WG})"
+            );
+            assert_eq!(
+                find_const(text, "WG_SIZE"),
+                Some(GEMV1_WG_SIZE),
+                "{label} WG_SIZE != GEMV1_WG_SIZE ({GEMV1_WG_SIZE})"
+            );
+            assert_eq!(
+                find_const(text, "GROUPS"),
+                Some(GEMV1_GROUPS),
+                "{label} GROUPS != GEMV1_GROUPS ({GEMV1_GROUPS})"
+            );
+            // Pin the exact `@workgroup_size(N)` attribute form too:
+            // the WGSL const alone does not fix the dispatched size.
+            let attr = format!("@workgroup_size({GEMV1_WG_SIZE})");
+            assert!(
+                text.contains(&attr),
+                "{label} missing exact `{attr}` (GEMV1_WG_SIZE={GEMV1_WG_SIZE})"
+            );
+        }
+    }
+
+    #[test]
+    fn gemv1_matches_cpu() {
+        let Some(backend) = try_backend() else { return };
+        // Sync gemv1 vs CPU matvec_multi: single-token (n_tokens=1) and
+        // multi-token, odd-row tails (GEMV1_ROWS_PER_WG=8 tail) and
+        // single-superblock edges, per dtype. Amplitude bounded like
+        // gemv2_matches_cpu (cosine alone is scale-invariant).
+        let cases: [(DType, &str, u64, usize, usize, usize); 7] = [
+            (DType::Q4K, "test-gemv1-q4_k", 4401, 65, 1024, 1),
+            (DType::Q4K, "test-gemv1-q4_k-edge", 4402, 3, 256, 2),
+            (DType::Q5K, "test-gemv1-q5_k", 4403, 33, 1024, 1),
+            (DType::Q5K, "test-gemv1-q5_k-edge", 4404, 5, 256, 3),
+            (DType::Q6K, "test-gemv1-q6_k", 4405, 33, 1024, 2),
+            (DType::Q6K, "test-gemv1-q6_k-edge", 4406, 1, 256, 1),
+            // cols=2048: blocks_per_row=8 > GROUPS=4, exercises the
+            // `blk += GROUPS` stride loop past one block-group pass.
+            (DType::Q4K, "test-gemv1-q4_k-wide", 4407, 17, 2048, 1),
+        ];
+        for (dtype, key, seed, rows, cols, n_tokens) in cases {
+            let mut lcg = Lcg(seed);
+            let data = match dtype {
+                DType::Q6K => build_q6_k(&mut lcg, rows, cols),
+                DType::Q5K => build_q5_k(&mut lcg, rows, cols),
+                _ => build_q4_k(&mut lcg, rows, cols),
+            };
+            let mut lcg = Lcg(seed + 9000);
+            let xs: Vec<f32> = (0..n_tokens * cols).map(|_| lcg.next_f32()).collect();
+            let mut cpu = vec![0.0f32; n_tokens * rows];
+            ops::matvec_multi(dtype, &data, rows, &xs, n_tokens, &mut cpu).unwrap();
+            let mut gpu = vec![0.0f32; n_tokens * rows];
+            backend
+                .matvec_gemv1(key, dtype, &data, rows, &xs, n_tokens, &mut gpu)
+                .unwrap();
+            assert!(gpu.iter().all(|v| v.is_finite()), "gemv1 {key} non-finite");
+            let cos = parity::cosine(&cpu, &gpu).expect("cosine");
+            assert!(
+                cos > 0.99999,
+                "gemv1 {key} cosine {cos} too low\ncpu={cpu:?}\ngpu={gpu:?}"
+            );
+            let max_abs_cpu = cpu.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            let max_abs_err = cpu
+                .iter()
+                .zip(&gpu)
+                .fold(0.0f32, |m, (c, g)| m.max((c - g).abs()));
+            let rel_err = max_abs_err / max_abs_cpu.max(1.0);
+            assert!(
+                rel_err < 0.01,
+                "gemv1 {key} relative amplitude error {rel_err} too high (max_abs_err {max_abs_err}, max_abs_cpu {max_abs_cpu})\ncpu={cpu:?}\ngpu={gpu:?}"
+            );
+        }
+        // Device chain (record_gemv1) vs sync gemv1, one case per dtype.
+        let chain_cases: [(DType, &str, u64, usize, usize); 3] = [
+            (DType::Q4K, "test-dev-gemv1-q4_k", 4411, 65, 1024),
+            (DType::Q5K, "test-dev-gemv1-q5_k", 4412, 33, 1024),
+            (DType::Q6K, "test-dev-gemv1-q6_k", 4413, 33, 256),
+        ];
+        for (dtype, key, seed, rows, cols) in chain_cases {
+            let mut lcg = Lcg(seed);
+            let data = match dtype {
+                DType::Q6K => build_q6_k(&mut lcg, rows, cols),
+                DType::Q5K => build_q5_k(&mut lcg, rows, cols),
+                _ => build_q4_k(&mut lcg, rows, cols),
+            };
+            let mut lcg = Lcg(seed + 900);
+            let x: Vec<f32> = (0..cols).map(|_| lcg.next_f32()).collect();
+            let mut want = vec![0.0f32; rows];
+            backend
+                .matvec_gemv1(key, dtype, &data, rows, &x, 1, &mut want)
+                .unwrap();
+            let weight = backend
+                .upload_cached(key, dtype, rows, cols, &data)
+                .unwrap();
+            let in_buf = backend.spike_alloc_f32(cols).unwrap();
+            backend.spike_write_f32(&in_buf, &x).unwrap();
+            let out_buf = backend.spike_alloc_f32(rows).unwrap();
+            let mut chain = backend.spike_chain();
+            chain
+                .record_gemv1(&backend, key, &weight, &in_buf, &out_buf)
+                .unwrap();
+            backend.spike_submit_wait(chain).unwrap();
+            let got = backend.spike_read_f32(&out_buf).unwrap();
+            assert!(
+                got.iter().all(|v| v.is_finite()),
+                "device gemv1 {key} non-finite"
+            );
+            let cos = parity::cosine(&want, &got).expect("cosine");
+            assert!(cos > 0.9999, "device gemv1 {key} cosine {cos} too low");
+            let max_abs_want = want.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            let max_abs_err = want
+                .iter()
+                .zip(&got)
+                .fold(0.0f32, |m, (w, g)| m.max((w - g).abs()));
+            let rel_err = max_abs_err / max_abs_want.max(1.0);
+            assert!(
+                rel_err < 0.01,
+                "device gemv1 {key} relative amplitude error {rel_err} too high"
+            );
+        }
+        // Unsupported dtype for the spike path errors cleanly.
+        let mut lcg = Lcg(4500);
+        let data = build_q8_0(&mut lcg, 3, 256);
+        let xs = vec![0.0f32; 256];
+        let mut out = vec![0.0f32; 3];
+        assert!(backend
+            .matvec_gemv1("test-gemv1-bad", DType::Q8_0, &data, 3, &xs, 1, &mut out)
+            .is_err());
     }
 
     #[test]

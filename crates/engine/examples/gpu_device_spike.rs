@@ -50,7 +50,9 @@ use std::collections::{HashMap, HashSet};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use inf_engine::backend::wgpu_backend::{BatchedGdnStore, SpikeBuffer, SpikeKvStore};
+use inf_engine::backend::wgpu_backend::{
+    BatchedGdnStore, SpikeBuffer, SpikeKvStore, GEMV1_GROUPS, GEMV1_ROWS_PER_WG, GEMV1_WG_SIZE,
+};
 use inf_engine::backend::{Backend, WgpuBackend};
 use inf_engine::gguf::{DType, Gguf};
 use inf_engine::parity;
@@ -371,6 +373,143 @@ fn run() -> Result<(), String> {
     let part_a_gb_s = total_gemv_bytes as f64 / (part_a_ms / 1e3) / 1e9;
     println!(
         "part_a_gemv_chain_ms={part_a_ms:.3} record_ms={part_a_record_ms:.3} bytes={total_gemv_bytes} gb_s={part_a_gb_s:.2} tensors={}",
+        projs.len()
+    );
+
+    // ------------------------------------------------------------------
+    // Part A2 (b3-1 spike): identical Part A chain (same tensors, same
+    // bucket chaining, one submit per rep) but through record_gemv1
+    // (llama mul_mat_vec-style mapping). Pre-stated kill line: the same
+    // <= 7.5 ms/token over EXPECTED_GEMV_BYTES. Spike-only.
+    // Facts (measured unless labeled code-derived): Part A2 issues 305 dispatches per rep for
+    // this model — code-derived count, not logged (151 quantize + 151
+    // GEMV + 3 extra token_embd row-chunks at the 65,504-row cap).
+    // Host record at that count: finals record_ms 0.966–1.299 ms →
+    // ≈3.2–4.3 µs/dispatch, so GPU time dominates and
+    // dispatch-vs-streaming overhead is NOT isolated by these logs.
+    // Part A2 always runs after Part A, so GPU clock warm-up may bias
+    // same-run gemv1-vs-gemv2 deltas toward gemv1 — across the ten
+    // full runs listed in MANIFEST.txt (finals, fix, fix2, fix3,
+    // orchestrator-verify1-4): +2.0%..+28.1% (+ = gemv1 faster);
+    // smoke variants −10.8%..+14.2%.
+    // ------------------------------------------------------------------
+    println!(
+        "part_a2_config: wg_size={} rows_per_wg={} groups={} reduction=tree profile={}",
+        GEMV1_WG_SIZE,
+        GEMV1_ROWS_PER_WG,
+        GEMV1_GROUPS,
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        }
+    );
+    let record_part_a2 = |backend: &WgpuBackend,
+                          projs: &[Proj],
+                          in_buckets: &HashMap<usize, SpikeBuffer>,
+                          out_buckets: &HashMap<usize, SpikeBuffer>|
+     -> Result<inf_engine::backend::wgpu_backend::DeviceChain, String> {
+        let mut chain = backend.spike_chain();
+        let mut prev: Option<SpikeBuffer> = None;
+        for p in projs {
+            let input = match &prev {
+                Some(prev_buf) if prev_buf.len_elems() == p.cols => prev_buf.clone(),
+                _ => in_buckets
+                    .get(&p.cols)
+                    .ok_or_else(|| format!("part A2: no input bucket for {} cols", p.cols))?
+                    .clone(),
+            };
+            let out = out_buckets
+                .get(&p.rows)
+                .ok_or_else(|| format!("part A2: no output bucket for {} rows", p.rows))?
+                .clone();
+            chain.record_gemv1(backend, &p.name, &p.weight, &input, &out)?;
+            prev = Some(out);
+        }
+        Ok(chain)
+    };
+
+    // Correctness anchors (hard-fail): record_gemv1 vs CPU
+    // quant::dot_row and vs sync matvec_gemv2, largest tensor per dtype.
+    for dtype in [DType::Q4K, DType::Q5K, DType::Q6K] {
+        let Some(p) = projs
+            .iter()
+            .filter(|p| p.dtype == dtype)
+            .max_by_key(|p| p.len)
+        else {
+            continue;
+        };
+        let meta = gguf
+            .meta()
+            .tensors
+            .iter()
+            .find(|t| t.name == p.name)
+            .ok_or_else(|| format!("part A2 anchor: {} missing in meta", p.name))?;
+        let data = &bytes[meta.start..meta.start + p.len];
+        let mut lcg = Lcg(0xBEEF ^ (p.rows as u64) ^ ((p.cols as u64) << 17));
+        let x: Vec<f32> = (0..p.cols).map(|_| lcg.next_f32() * 0.01).collect();
+        let mut want_gemv2 = vec![0.0f32; p.rows];
+        backend.matvec_gemv2(&p.name, p.dtype, data, p.rows, &x, 1, &mut want_gemv2)?;
+        let row_bytes = (p.cols / 256) * p.dtype.type_size();
+        let cpu_ref: Vec<f32> = (0..p.rows)
+            .map(|r| quant::dot_row(p.dtype, &data[r * row_bytes..(r + 1) * row_bytes], &x))
+            .collect::<Result<Vec<f32>, String>>()?;
+        let in_buf = backend.spike_alloc_f32(p.cols)?;
+        backend.spike_write_f32(&in_buf, &x)?;
+        let out_buf = backend.spike_alloc_f32(p.rows)?;
+        let mut chain = backend.spike_chain();
+        chain.record_gemv1(&backend, &p.name, &p.weight, &in_buf, &out_buf)?;
+        backend.spike_submit_wait(chain)?;
+        let got = backend.spike_read_f32(&out_buf)?;
+        let (cpu_cos, cpu_rel) = check_pair(
+            &format!("part A2 cpu anchor {} ({})", p.name, p.dtype.name()),
+            &cpu_ref,
+            &got,
+            0.999,
+            1e-2,
+        )?;
+        let (g2_cos, g2_rel) = check_pair(
+            &format!("part A2 sync-gemv2 anchor {} ({})", p.name, p.dtype.name()),
+            &want_gemv2,
+            &got,
+            0.999,
+            1e-2,
+        )?;
+        println!(
+            "part_a2_anchor: {} {} rows={} cols={} cpu_cosine={cpu_cos:.6} cpu_rel_rms={cpu_rel:.3e} sync_gemv2_cosine={g2_cos:.6} sync_gemv2_rel_rms={g2_rel:.3e}",
+            p.name,
+            p.dtype.name(),
+            p.rows,
+            p.cols
+        );
+    }
+
+    for _ in 0..warmup {
+        let chain = record_part_a2(&backend, &projs, &in_buckets, &out_buckets)?;
+        backend.spike_submit_wait(chain)?;
+    }
+    let mut times_a2 = Vec::new();
+    let mut record_times_a2 = Vec::new();
+    for _ in 0..reps {
+        let start = Instant::now();
+        let chain = record_part_a2(&backend, &projs, &in_buckets, &out_buckets)?;
+        record_times_a2.push(start.elapsed().as_secs_f64());
+        backend.spike_submit_wait(chain)?;
+        times_a2.push(start.elapsed().as_secs_f64());
+    }
+    let chain = record_part_a2(&backend, &projs, &in_buckets, &out_buckets)?;
+    backend.spike_submit_wait(chain)?;
+    for (dim, buf) in &out_buckets {
+        let v = backend.spike_read_f32(buf)?;
+        if !v.iter().all(|x| x.is_finite()) {
+            return Err(format!("part A2: non-finite output in {dim}-elem bucket"));
+        }
+    }
+    let part_a2_ms = median(times_a2) * 1e3;
+    let part_a2_record_ms = median(record_times_a2) * 1e3;
+    let part_a2_gb_s = total_gemv_bytes as f64 / (part_a2_ms / 1e3) / 1e9;
+    println!(
+        "part_a2_gemv1_chain_ms={part_a2_ms:.3} record_ms={part_a2_record_ms:.3} bytes={total_gemv_bytes} gb_s={part_a2_gb_s:.2} tensors={}",
         projs.len()
     );
 
@@ -738,24 +877,31 @@ fn run() -> Result<(), String> {
     // ------------------------------------------------------------------
     let other_ms = part_b_ms + part_c_ms + part_d_ms;
     let gemv_ok = part_a_ms <= GEMV_KILL_MS;
+    let gemv1_ok = part_a2_ms <= GEMV_KILL_MS;
     let other_ok = other_ms <= OTHER_KILL_MS;
     println!(
         "verdict_gemv: {} (gemv_ms={part_a_ms:.3} <= {GEMV_KILL_MS}?)",
         if gemv_ok { "pass" } else { "fail" }
     );
     println!(
+        "verdict_gemv1: {} (gemv1_ms={part_a2_ms:.3} <= {GEMV_KILL_MS}?)",
+        if gemv1_ok { "pass" } else { "fail" }
+    );
+    println!(
         "verdict_other: {} (other_ms={other_ms:.3} <= {OTHER_KILL_MS}? b={part_b_ms:.3} c={part_c_ms:.3} d={part_d_ms:.3})",
         if other_ok { "pass" } else { "fail" }
     );
-    if gemv_ok && other_ok {
+    if gemv_ok && gemv1_ok && other_ok {
         println!(
-            "verdict: PASS (projected {:.3} ms/token <= 10 ms/token)",
-            part_a_ms + other_ms
+            "verdict: PASS (projected_gemv2based={:.3} ms/token projected_gemv1based={:.3} ms/token <= 10 ms/token)",
+            part_a_ms + other_ms,
+            part_a2_ms + other_ms
         );
     } else {
         println!(
-            "verdict: KILL (projected {:.3} ms/token; gemv_ok={gemv_ok} other_ok={other_ok})",
-            part_a_ms + other_ms
+            "verdict: KILL (projected_gemv2based={:.3} ms/token projected_gemv1based={:.3} ms/token; gemv_ok={gemv_ok} gemv1_ok={gemv1_ok} other_ok={other_ok})",
+            part_a_ms + other_ms,
+            part_a2_ms + other_ms
         );
     }
     Ok(())
