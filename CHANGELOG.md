@@ -6,6 +6,26 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 17, P4 (b3) Stage-1 gemv1 spike, ADR 0016)
+
+- `crates/engine/src/backend/shaders/gemv1_{q4_k,q5_k,q6_k}.wgsl`
+  + spike-only `record_gemv1`/`matvec_gemv1` in the wgpu
+  backend (production routing unchanged): llama-pattern
+  single-token GEMV kernels. Founder-picked (b3), GEMV-first
+  stage against the unmoved ≤7.5 ms/token kill line in the
+  identical 151-tensor chain harness. Sweep (WG64·ROWS2
+  llama shape 18.075 ms/token; WG128·ROWS4 22.593 discarded;
+  WG64·ROWS8 16.178 → final): ten full runs **13.392-18.496
+  ms/token (28.1-38.8 GB/s)**, every run ≥1.79× the line —
+  **KILL**. Adapter advertises SUBGROUP but Naga 31 rejects
+  `enable subgroups;`, so tree reduction shipped (the
+  conditional device-feature request was reverted in panel
+  fixes). Attention alone (27.0 ms) exceeds the whole
+  10 ms/token budget. Not a second gated attempt; P4 stays
+  at failure #1. Next founder pick: renegotiate vs
+  attention-rewrite spike (necessary, not sufficient) vs
+  subgroup-capable native-Vulkan stack (ADR 0016).
+
 ### Added (Session 16, P4 comparator + (b2-wgpu) device spike, ADR 0014/0015)
 
 - llama.cpp Vulkan comparator (ADR 0014, measurement only,

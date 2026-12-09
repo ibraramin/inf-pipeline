@@ -221,6 +221,21 @@ vs ≤2.5; recording measured ≤1.4 ms and excluded still
 fails; not a second gated attempt, failure #1 stands).
 Next founder pick: (b3) single-token-shaped kernel spike
 vs (c) renegotiate (schedule grounds) vs (b2-cuda).
+**Session 17 (b3) Stage-1 gemv1 spike (ADR 0016):**
+founder picked (b3), GEMV-first stage; llama-pattern
+single-token kernels (WG64·ROWS8 final after a 3-variant
+release sweep) reach 13.392-18.496 ms/token byte-weighted
+over ten full runs in the identical chain harness —
+every run ≥1.79× the unmoved ≤7.5 ms kill line, KILL
+(not a second gated attempt; failure #1 stands).
+Adapter SUBGROUP is advertised but Naga 31 rejects
+`enable subgroups;`, so the subgroup reduction llama
+relies on is unavailable through wgpu 31 (tree shipped;
+conditional feature request reverted in panel fixes).
+Attention alone (27.0 ms) exceeds the whole 10 ms/token
+budget regardless. Next founder pick: (c) renegotiate
+vs (b3-2) attention spike (necessary, not sufficient)
+vs (d) subgroup-capable native-Vulkan stack spike.
 
 ### P5 — Server and integration (S9)
 

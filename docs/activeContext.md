@@ -1,38 +1,36 @@
 # Active context
 
-Updated: 2026-12-09 (Session 16, P4 comparator + (b2-wgpu) device spike KILL — founder pick (b3)/(c)/(b2-cuda) pending)
+Updated: 2026-12-10 (Session 17, P4 (b3) Stage-1 gemv1 spike KILL — founder pick (c)/(b3-2)/(d) pending)
 
 ## Current task
 
-**P4 perf: comparator DONE (ADR 0014), (b2-wgpu) device
-spike DONE — KILL (ADR 0015). P4 remains open on the perf
-item only** (failure #1 stands; spikes/comparator were not
-gated attempts). Work in `Inf-Pipeline-Fixed/` only.
+**P4 perf: (b3) Stage-1 GEMV spike DONE — KILL (ADR 0016).
+P4 remains open on the perf item only** (failure #1
+stands; spikes/comparator were not gated attempts).
+Work in `Inf-Pipeline-Fixed/` only.
 
 ## Recent decisions
 
-- Founder picked comparator-first at the ADR 0013 gate:
-  pinned llama.cpp `5c28615` Vulkan build (separate
-  `/var/tmp` tree, user-local headers, CPU build untouched)
-  decodes the same GGUF at **140.95 tok/s tg128, 134.00
-  tok/s @d2048** on the 3050M (CPU control 39.14) —
-  plateau is kernel-structure-bound, not hardware-bound;
-  (c) feasibility case withdrawn.
-- Founder re-picked (b2-wgpu) spike-first. Decode-shaped
-  device chain spike (one submit/token, persistent buffers,
-  batched GDN 1 dispatch/layer, spike-only API + 2 shaders +
-  example; production routing unchanged): **KILL both
-  pre-stated lines in all 6 runs** — GEMV chain
-  16.49–20.57 ms/token (25.2–31.5 GB/s; record ≤1.4 ms),
-  GDN 5.52–6.07 + attention@2048 26.94–27.03 + norms/RoPE
-  5.47–8.65 ms; projected 55.27–62.00 ms vs ≤10. Batch-tuned
-  gemv2 does not transfer to single-token shapes.
-  Correctness anchors incl. CPU `dot_row` ≥0.999991.
-- Panel closed: R1/R2 APPROVE_WITH_NOTES + fresh
-  APPROVE_WITH_NOTES; Q1/Q2 APPROVED after fixes
-  (dot_row anchor, record split, printed margins,
-  doc(hidden), per-chain act scratch, deferred KV len).
-  Gate OK 3/3, 141 tests.
+- Founder picked (b3) at the ADR 0015 gate, GEMV-first
+  form approved (attention Stage-2 gated on GEMV pass,
+  not executed). Llama-pattern single-token kernels:
+  sweep WG64·ROWS2 (llama rm_kq=2 shape) 18.075 ms/token,
+  WG128·ROWS4 22.593 discarded, WG64·ROWS8-tree 16.178
+  → final. Adapter advertises SUBGROUP 32/32 but
+  **Naga 31 rejects `enable subgroups;`** — tree
+  reduction shipped; conditional SUBGROUP request
+  reverted in panel fixes (production `Features::empty()`).
+- Final config ten full runs (identical 151-tensor chain,
+  518,934,528 B): **gemv1 13.392–18.496 ms/token
+  (28.1–38.8 GB/s), every run ≥1.79× the ≤7.5 ms kill
+  line**; same-run vs gemv2 +2.0..+28.1% (indistinguishable
+  within spread). Record ≤1.35 ms. Anchors vs CPU
+  `dot_row` ≥0.999991. Attention alone (27.0 ms, ADR 0015)
+  exceeds the whole 10 ms/token budget regardless.
+- Panel closed: R1/R2/fresh APPROVE(_WITH_NOTES), Q1/Q2
+  APPROVED after 4 fix rounds (SUBGROUP revert, sink
+  poll/filter, linkage + cols=2048 tests, prose/MANIFEST
+  corrections to recomputed ranges). Gate OK 3/3, 143 tests.
 
 ## In progress
 
@@ -41,21 +39,22 @@ gated attempts). Work in `Inf-Pipeline-Fixed/` only.
 
 ## Next
 
-1. **Founder P4 perf next pick (ADR 0015 §Consequences):**
-   (b3) single-token-shaped WGSL kernel spike vs
-   (c) renegotiate ≥100 tok/s @2k (schedule grounds) vs
-   (b2-cuda). Required before any second gated attempt
-   or P5 GPU claim.
+1. **Founder P4 perf next pick (ADR 0016 §Consequences):**
+   (c) renegotiate ≥100 tok/s @2k (schedule) vs
+   (b3-2) attention-rewrite spike (necessary, not
+   sufficient) vs (d) subgroup-capable native-Vulkan
+   stack spike (north-star wgpu-contract clarification).
+   Required before any second gated attempt / P5 GPU claim.
 2. P5 (server/integration) on CPU evidence; fetch
    Qwen3-Embedding-0.6B before P6; AVX-512/NEON need hardware.
 3. Schedule re-estimate for P5–P10 (audit follow-up, still
-   owed; S16 of ~18 nominal).
+   owed; S17 of ~18 nominal — see roadmap actuals).
 
 ## Blockers
 
 - Perf path pick (above) blocks closing P4, not other work.
   Parity/VRAM from P4b-b unchanged (BF16 GPU 0.999994/5-5
   strict, Q4_K_M GPU 0.998785/5-5, VRAM 1541 MiB PASS).
-  Evidence: `/var/tmp/opencode/p4-comparator/`,
-  `/var/tmp/opencode/p4-device-spike/`,
-  `/var/tmp/opencode/llama.cpp/build-vulkan/`.
+  Evidence: `/var/tmp/opencode/p4-b3-spike/` (MANIFEST.txt
+  maps all 33 artifacts), `/var/tmp/opencode/p4-comparator/`,
+  `/var/tmp/opencode/p4-device-spike/`.

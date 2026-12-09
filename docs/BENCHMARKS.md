@@ -467,3 +467,38 @@ single-token shapes. Not a second gated attempt; P4 stays
 at failure #1. Next founder pick (ADR 0015): (b3)
 single-token-shaped kernel spike vs (c) renegotiate vs
 (b2-cuda). Evidence: `/var/tmp/opencode/p4-device-spike/`.
+
+## P4 (b3) Stage-1 gemv1 single-token spike (Session 17, ADR 0016)
+
+Founder picked (b3) at the ADR 0015 gate; approved Stage-1
+form was GEMV-first (attention staged after, gated on a
+GEMV pass), same ≤7.5 ms/token kill line, identical Part A
+chain harness. Research: llama.cpp Vulkan `mul_mat_vec`
+(16 threads/superblock, block-group stride, subgroup-16,
+NUM_ROWS=2 on NVIDIA) vs our gemv2 (WG64, ROWS=12).
+Subgroup measured available on the adapter
+(`SUBGROUP=true`, 32/32) but Naga 31 rejects
+`enable subgroups;` — subgroup variant unusable through
+wgpu 31; tree reduction shipped (a conditional SUBGROUP
+device request added in-spike was reverted after panel).
+Release smoke sweep: WG64·ROWS2·tree 18.075 ms/token,
+WG128·ROWS4·tree 22.593 (discarded), WG64·ROWS8·tree
+16.178 → final config (one debug-build 122.924 ms run
+discarded, labeled in MANIFEST). Ten full runs
+(518,934,528 B/token, record 0.92-1.35 ms): **gemv1
+13.392-18.496 ms/token (28.1-38.8 GB/s) — every run
+≥1.79× the kill line**; same-run deltas vs gemv2
++2.0..+28.1% (variants indistinguishable within the
+13.39-18.50 same-config spread; Part A2 runs after Part A).
+Correctness: CPU `dot_row` anchors cosine 0.999991-2
+(rel-RMS 3.9e-3-4.2e-3), sync anchors 1.000000; new tests
+`gemv1_matches_cpu` (incl. cols=2048) +
+`gemv1_rows_per_wg_matches_shaders`. **KILL.** Attention
+alone (27.0 ms, ADR 0015) exceeds the whole 10 ms/token
+budget, so no GEMV-only pass could close P4 either. Not a
+second gated attempt; failure #1 stands, production
+routing unchanged. Next founder pick (ADR 0016):
+(c) renegotiate vs (b3-2) attention spike (necessary,
+not sufficient) vs (d) subgroup-capable native-Vulkan
+stack spike. Evidence: `/var/tmp/opencode/p4-b3-spike/`
+(MANIFEST.txt maps every artifact).
