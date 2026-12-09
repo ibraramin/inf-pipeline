@@ -25,7 +25,7 @@ const SLAB_ALIGNMENT: u64 = 256;
 const MAX_DISPATCH_WORKGROUPS: u32 = 65535;
 /// Rows per workgroup in the spike-only gemv2 shaders (must match
 /// `ROWS_PER_WG` in each `gemv2_*.wgsl`).
-const GEMV2_ROWS_PER_WG: u32 = 8;
+const GEMV2_ROWS_PER_WG: u32 = 12;
 const MAX_SLICE_WRITE: usize = 16 << 20;
 const DEFAULT_SLAB_CAP: u64 = 64 << 20;
 const MIN_SLAB_BYTES: u64 = 1 << 20;
@@ -2076,14 +2076,18 @@ mod tests {
     fn gemv2_matches_cpu() {
         let Some(backend) = try_backend() else { return };
         // (dtype, key, seed, rows, cols, n_tokens); odd rows + single-block
-        // shapes exercise the 8-rows/workgroup tail and block-loop edges.
-        let cases: [(DType, &str, u64, usize, usize, usize); 6] = [
+        // shapes exercise the ROWS_PER_WG-workgroup tail and block-loop
+        // edges; rows=36 (exact multiple of 12) + n_tokens=1 cover the
+        // no-tail and single-token paths.
+        let cases: [(DType, &str, u64, usize, usize, usize); 8] = [
             (DType::Q6K, "test-gemv2-q6_k", 3301, 33, 1024, 3),
             (DType::Q6K, "test-gemv2-q6_k-edge", 3302, 3, 256, 2),
             (DType::Q5K, "test-gemv2-q5_k", 3303, 33, 1024, 3),
             (DType::Q5K, "test-gemv2-q5_k-edge", 3304, 5, 256, 2),
             (DType::Q4K, "test-gemv2-q4_k", 3305, 65, 1024, 3),
             (DType::Q4K, "test-gemv2-q4_k-edge", 3306, 3, 256, 2),
+            (DType::Q4K, "test-gemv2-q4_k-mult12", 3307, 36, 1024, 1),
+            (DType::Q6K, "test-gemv2-q6_k-mult12", 3308, 36, 256, 1),
         ];
         for (dtype, key, seed, rows, cols, n_tokens) in cases {
             let mut lcg = Lcg(seed);
@@ -2105,6 +2109,18 @@ mod tests {
             assert!(
                 cos > 0.99999,
                 "gemv2 {key} cosine {cos} too low\ncpu={cpu:?}\ngpu={gpu:?}"
+            );
+            // Cosine is scale-invariant: also bound the amplitude error so a
+            // uniform multiplicative decode bug cannot pass unseen.
+            let max_abs_cpu = cpu.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            let max_abs_err = cpu
+                .iter()
+                .zip(&gpu)
+                .fold(0.0f32, |m, (c, g)| m.max((c - g).abs()));
+            let rel_err = max_abs_err / max_abs_cpu.max(1.0);
+            assert!(
+                rel_err < 0.01,
+                "gemv2 {key} relative amplitude error {rel_err} too high (max_abs_err {max_abs_err}, max_abs_cpu {max_abs_cpu})\ncpu={cpu:?}\ngpu={gpu:?}"
             );
         }
         // Unsupported dtype for the spike path errors.
