@@ -102,6 +102,18 @@ impl Model {
         }
     }
 
+    /// Install (or clear) the per-layer trace sink on the inner engine.
+    ///
+    /// Sessions borrow the engine immutably, so set the sink before creating
+    /// a session (or before [`Self::prefill_all`], which creates its session
+    /// from this same engine instance).
+    pub fn set_layer_trace(&mut self, sink: Option<crate::parity::TraceSink>) {
+        match self {
+            Self::Qwen3(engine) => engine.set_layer_trace(sink),
+            Self::Qwen35(engine) => engine.set_layer_trace(sink),
+        }
+    }
+
     /// Matvec calls that fell back to CPU while a backend was attached;
     /// also counts qwen3 prefill `matvec_multi` calls.
     pub fn cpu_fallback_count(&self) -> usize {

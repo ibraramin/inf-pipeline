@@ -552,6 +552,256 @@ impl WgpuBackend {
         self.queue.write_buffer(&buffer, 0, &bytes);
         buffer
     }
+
+    /// Shared batched GEMV core for `matvec` (`n_tokens == 1`) and
+    /// `matvec_multi`. `xs` is row-major (`n_tokens x n_cols`), `out` is
+    /// row-major (`n_tokens x n_rows`). One concatenated activation upload,
+    /// one output buffer, workgroup y = token. Token dispatches are chunked
+    /// at the 65535 workgroup-y limit (rare; only then are act/out bindings
+    /// sliced by token offset instead of entire-buffer).
+    #[allow(clippy::too_many_arguments)]
+    fn gemv_batched(
+        &self,
+        key: &str,
+        dtype: DType,
+        data: &[u8],
+        n_rows: usize,
+        xs: &[f32],
+        n_tokens: usize,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        if n_tokens == 0 {
+            return if xs.is_empty() && out.is_empty() {
+                Ok(())
+            } else {
+                Err("matvec_multi: zero tokens with non-empty buffers".to_string())
+            };
+        }
+        if !xs.len().is_multiple_of(n_tokens) {
+            return Err(format!(
+                "matvec_multi: {} activation values do not split into {n_tokens} tokens",
+                xs.len()
+            ));
+        }
+        let n_cols = xs.len() / n_tokens;
+        let expected_out = n_tokens
+            .checked_mul(n_rows)
+            .ok_or_else(|| "matvec_multi: output length overflow".to_string())?;
+        if out.len() != expected_out {
+            return Err(format!(
+                "matvec_multi: out has {} values, expected {expected_out} ({n_tokens}x{n_rows})",
+                out.len()
+            ));
+        }
+        if n_rows == 0 {
+            return Ok(());
+        }
+        let row_bytes = check_matvec(dtype, data, n_rows, &xs[..n_cols], &out[..n_rows])?;
+        if n_cols == 0 {
+            out.fill(0.0);
+            return Ok(());
+        }
+        if !self.supports_dtype(dtype) {
+            return Err(format!(
+                "wgpu gemv: unsupported dtype {} for {key:?}",
+                dtype.name()
+            ));
+        }
+        let Some(pipeline) = self.gemv_pipeline(dtype) else {
+            return Err(format!("wgpu gemv: no pipeline for {}", dtype.name()));
+        };
+
+        self.check_binding("gemv: single row", row_bytes as u64)?;
+        let tensor = self.upload_cached(key, dtype, n_rows, n_cols, data)?;
+
+        // Quantize each token exactly as single-token matvec does, zero-pad
+        // quantized tokens to a 4-byte boundary, and concatenate into one
+        // upload. `act_stride` (shader units) is u32 words per token for
+        // quantized activations and f32 elements (= n_cols) for f32/bf16.
+        let mut act_bytes: Vec<u8> = Vec::new();
+        let mut per_token_act_bytes: Option<usize> = None;
+        let mut is_f32_act = false;
+        for t in 0..n_tokens {
+            let (mut bytes, f32_act) =
+                Self::activation_bytes(dtype, &xs[t * n_cols..(t + 1) * n_cols])?;
+            is_f32_act = f32_act;
+            if !is_f32_act {
+                let padded = align_up(bytes.len() as u64, 4) as usize;
+                bytes.resize(padded, 0);
+            }
+            match per_token_act_bytes {
+                Some(prev) => {
+                    debug_assert_eq!(prev, bytes.len(), "per-token activation length varies")
+                }
+                None => per_token_act_bytes = Some(bytes.len()),
+            }
+            act_bytes.extend_from_slice(&bytes);
+        }
+        let per_token_act_bytes = per_token_act_bytes.unwrap_or(0);
+        let act_stride: usize = if is_f32_act {
+            n_cols
+        } else {
+            per_token_act_bytes / 4
+        };
+        let total_out_elems = out.len();
+        let total_out_bytes = (total_out_elems as u64)
+            .checked_mul(4)
+            .ok_or_else(|| "wgpu gemv: output size overflow".to_string())?;
+        if (act_bytes.len() as u64) > self.limits.max_buffer_size {
+            return Err("wgpu gemv: activation exceeds max_buffer_size".to_string());
+        }
+        if total_out_bytes > self.limits.max_buffer_size {
+            return Err("wgpu gemv: output exceeds max_buffer_size".to_string());
+        }
+        self.check_binding("gemv activation", act_bytes.len() as u64)?;
+        self.check_binding("gemv output", total_out_bytes)?;
+        let act_buffer =
+            self.upload_fresh("inf-activation", &act_bytes, wgpu::BufferUsages::empty())?;
+        let out_buffer = create_storage_buffer(
+            &self.device,
+            "inf-gemv-out",
+            total_out_bytes,
+            wgpu::BufferUsages::COPY_SRC,
+        )?;
+
+        // Chunk rows so each weights binding fits the binding-size cap, and
+        // so chunk start offsets stay 256-byte aligned (storage offset
+        // alignment): chunk_rows is a multiple of the alignment quantum.
+        let binding_cap = (self.limits.max_storage_buffer_binding_size.min(64 << 20)) as usize;
+        let cap_rows = if binding_cap == 0 {
+            1usize
+        } else {
+            (binding_cap / row_bytes).max(1)
+        };
+        let alignment = usize::try_from(self.slab_alignment)
+            .map_err(|_| "wgpu gemv: slab alignment overflow".to_string())?;
+        let quantum = alignment / gcd(row_bytes, alignment);
+        // Dispatch x-dimension is capped at 65535 workgroups.
+        let dispatch_cap = ((MAX_DISPATCH_WORKGROUPS as usize) / quantum).max(1) * quantum;
+        let chunk_rows = (((cap_rows / quantum).max(1)) * quantum).min(dispatch_cap);
+        let blocks_per_row = u32::try_from(n_cols / dtype.block_size())
+            .map_err(|_| "wgpu gemv: blocks_per_row overflow".to_string())?;
+        let n_cols_u32 =
+            u32::try_from(n_cols).map_err(|_| "wgpu gemv: n_cols overflow".to_string())?;
+        let act_stride_u32 =
+            u32::try_from(act_stride).map_err(|_| "wgpu gemv: act_stride overflow".to_string())?;
+        let out_stride_u32 =
+            u32::try_from(n_rows).map_err(|_| "wgpu gemv: out_stride overflow".to_string())?;
+
+        let bind_layout = pipeline.get_bind_group_layout(0);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("inf-gemv"),
+            });
+        let mut row_start = 0usize;
+        while row_start < n_rows {
+            let chunk = chunk_rows.min(n_rows - row_start);
+            // Pad the binding to a 4-byte word boundary (allocation is padded).
+            let chunk_bytes = align_up((chunk * row_bytes) as u64, 4);
+            self.check_binding("gemv weights chunk", chunk_bytes)?;
+            let chunk_offset = tensor.offset + (row_start * row_bytes) as u64;
+            let chunk_u32 =
+                u32::try_from(chunk).map_err(|_| "wgpu gemv: chunk rows overflow".to_string())?;
+            let row_start_u32 = u32::try_from(row_start)
+                .map_err(|_| "wgpu gemv: row_start overflow".to_string())?;
+            // Workgroup y is the token dimension (limit 65535); chunk tokens
+            // only when forced past it, slicing act/out bindings by offset.
+            let mut token_start = 0usize;
+            while token_start < n_tokens {
+                let tok_count = (n_tokens - token_start).min(MAX_DISPATCH_WORKGROUPS as usize);
+                let tok_count_u32 = u32::try_from(tok_count)
+                    .map_err(|_| "wgpu gemv: token count overflow".to_string())?;
+                let whole = token_start == 0 && tok_count == n_tokens;
+                let act_binding: wgpu::BindingResource<'_> = if whole {
+                    act_buffer.as_entire_binding()
+                } else {
+                    let offset = (token_start as u64) * (per_token_act_bytes as u64);
+                    let size = (tok_count as u64) * (per_token_act_bytes as u64);
+                    wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &act_buffer,
+                        offset,
+                        size: Some(
+                            wgpu::BufferSize::new(size)
+                                .ok_or_else(|| "wgpu gemv: activation binding size".to_string())?,
+                        ),
+                    })
+                };
+                let out_binding: wgpu::BindingResource<'_> = if whole {
+                    out_buffer.as_entire_binding()
+                } else {
+                    let offset = (token_start as u64) * (n_rows as u64) * 4;
+                    let size = (tok_count as u64) * (n_rows as u64) * 4;
+                    wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &out_buffer,
+                        offset,
+                        size: Some(
+                            wgpu::BufferSize::new(size)
+                                .ok_or_else(|| "wgpu gemv: output binding size".to_string())?,
+                        ),
+                    })
+                };
+                let params = self.make_params_buffer(&[
+                    chunk_u32,
+                    row_start_u32,
+                    n_cols_u32,
+                    blocks_per_row,
+                    tok_count_u32,
+                    act_stride_u32,
+                    out_stride_u32,
+                ]);
+                let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("inf-gemv"),
+                    layout: &bind_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &tensor.buffer,
+                                offset: chunk_offset,
+                                size: wgpu::BufferSize::new(chunk_bytes),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: act_binding,
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: out_binding,
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: params.as_entire_binding(),
+                        },
+                    ],
+                });
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("inf-gemv"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &bind_group, &[]);
+                    pass.dispatch_workgroups(chunk_u32, tok_count_u32, 1);
+                }
+                token_start += tok_count;
+            }
+            row_start += chunk;
+        }
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        let result = read_f32_buffer(&self.device, &self.queue, &out_buffer, 0, total_out_elems)?;
+        if result.len() != out.len() {
+            return Err(format!(
+                "wgpu gemv: readback {} values, expected {}",
+                result.len(),
+                out.len()
+            ));
+        }
+        out.copy_from_slice(&result);
+        Ok(())
+    }
 }
 
 impl Backend for WgpuBackend {
@@ -589,7 +839,7 @@ impl Backend for WgpuBackend {
         out: &mut [f32],
     ) -> Result<(), String> {
         self.drain_uncaptured()?;
-        let row_bytes = check_matvec(dtype, data, n_rows, x, out)?;
+        let _row_bytes = check_matvec(dtype, data, n_rows, x, out)?;
         if n_rows == 0 {
             return Ok(());
         }
@@ -605,122 +855,24 @@ impl Backend for WgpuBackend {
                 dtype.name()
             ));
         }
-        let Some(pipeline) = self.gemv_pipeline(dtype) else {
-            return Err(format!("wgpu gemv: no pipeline for {}", dtype.name()));
-        };
+        self.gemv_batched(key, dtype, data, n_rows, x, 1, out)?;
+        self.drain_uncaptured()?;
+        Ok(())
+    }
 
-        self.check_binding("gemv: single row", row_bytes as u64)?;
-        let tensor = self.upload_cached(key, dtype, n_rows, x.len(), data)?;
-        let (mut act_bytes, is_f32_act) = Self::activation_bytes(dtype, x)?;
-        if !is_f32_act {
-            // Quantized shaders read activations as packed u32 words.
-            let padded = align_up(act_bytes.len() as u64, 4) as usize;
-            act_bytes.resize(padded, 0);
-        }
-        if (act_bytes.len() as u64) > self.limits.max_buffer_size {
-            return Err("wgpu gemv: activation exceeds max_buffer_size".to_string());
-        }
-        if (n_rows as u64) * 4 > self.limits.max_buffer_size {
-            return Err("wgpu gemv: output exceeds max_buffer_size".to_string());
-        }
-        self.check_binding("gemv activation", act_bytes.len() as u64)?;
-        self.check_binding("gemv output", (n_rows as u64) * 4)?;
-        let act_buffer =
-            self.upload_fresh("inf-activation", &act_bytes, wgpu::BufferUsages::empty())?;
-        let out_buffer = create_storage_buffer(
-            &self.device,
-            "inf-gemv-out",
-            (n_rows as u64) * 4,
-            wgpu::BufferUsages::COPY_SRC,
-        )?;
-
-        // Chunk rows so each weights binding fits the binding-size cap, and
-        // so chunk start offsets stay 256-byte aligned (storage offset
-        // alignment): chunk_rows is a multiple of the alignment quantum.
-        let binding_cap = (self.limits.max_storage_buffer_binding_size.min(64 << 20)) as usize;
-        let cap_rows = if binding_cap == 0 {
-            1usize
-        } else {
-            (binding_cap / row_bytes).max(1)
-        };
-        let alignment = usize::try_from(self.slab_alignment)
-            .map_err(|_| "wgpu gemv: slab alignment overflow".to_string())?;
-        let quantum = alignment / gcd(row_bytes, alignment);
-        // Dispatch x-dimension is capped at 65535 workgroups.
-        let dispatch_cap = ((MAX_DISPATCH_WORKGROUPS as usize) / quantum).max(1) * quantum;
-        let chunk_rows = (((cap_rows / quantum).max(1)) * quantum).min(dispatch_cap);
-        let blocks_per_row = u32::try_from(x.len() / dtype.block_size())
-            .map_err(|_| "wgpu gemv: blocks_per_row overflow".to_string())?;
-        let n_cols_u32 =
-            u32::try_from(x.len()).map_err(|_| "wgpu gemv: n_cols overflow".to_string())?;
-
-        let bind_layout = pipeline.get_bind_group_layout(0);
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("inf-gemv"),
-            });
-        let mut row_start = 0usize;
-        while row_start < n_rows {
-            let chunk = chunk_rows.min(n_rows - row_start);
-            // Pad the binding to a 4-byte word boundary (allocation is padded).
-            let chunk_bytes = align_up((chunk * row_bytes) as u64, 4);
-            self.check_binding("gemv weights chunk", chunk_bytes)?;
-            let chunk_offset = tensor.offset + (row_start * row_bytes) as u64;
-            let chunk_u32 =
-                u32::try_from(chunk).map_err(|_| "wgpu gemv: chunk rows overflow".to_string())?;
-            let row_start_u32 = u32::try_from(row_start)
-                .map_err(|_| "wgpu gemv: row_start overflow".to_string())?;
-            let params =
-                self.make_params_buffer(&[chunk_u32, row_start_u32, n_cols_u32, blocks_per_row]);
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("inf-gemv"),
-                layout: &bind_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &tensor.buffer,
-                            offset: chunk_offset,
-                            size: wgpu::BufferSize::new(chunk_bytes),
-                        }),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: act_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: out_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: params.as_entire_binding(),
-                    },
-                ],
-            });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("inf-gemv"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &bind_group, &[]);
-                pass.dispatch_workgroups(chunk_u32, 1, 1);
-            }
-            row_start += chunk;
-        }
-        self.queue.submit(std::iter::once(encoder.finish()));
-
-        let result = read_f32_buffer(&self.device, &self.queue, &out_buffer, 0, n_rows)?;
-        if result.len() != out.len() {
-            return Err(format!(
-                "wgpu gemv: readback {} values, expected {}",
-                result.len(),
-                out.len()
-            ));
-        }
-        out.copy_from_slice(&result);
+    #[allow(clippy::too_many_arguments)]
+    fn matvec_multi(
+        &self,
+        key: &str,
+        dtype: DType,
+        data: &[u8],
+        n_rows: usize,
+        xs: &[f32],
+        n_tokens: usize,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        self.drain_uncaptured()?;
+        self.gemv_batched(key, dtype, data, n_rows, xs, n_tokens, out)?;
         self.drain_uncaptured()?;
         Ok(())
     }
@@ -1748,6 +1900,78 @@ mod tests {
         let mut lcg = Lcg(77);
         let data = build_bf16(&mut lcg, 17, 256);
         check_gemv(&backend, DType::BF16, "test-bf16", &data, 17, 256, 707);
+    }
+
+    #[test]
+    fn gemv_multi_q4_k_and_q8_0_match_cpu() {
+        let Some(backend) = try_backend() else { return };
+        // Q4_K, n_tokens=3, row tail (65 rows).
+        let mut lcg = Lcg(222);
+        let (rows, cols, n_tokens) = (65usize, 1024usize, 3usize);
+        let data = build_q4_k(&mut lcg, rows, cols);
+        let mut lcg = Lcg(2024);
+        let xs: Vec<f32> = (0..n_tokens * cols).map(|_| lcg.next_f32()).collect();
+        let mut cpu = vec![0.0f32; n_tokens * rows];
+        ops::matvec_multi(DType::Q4K, &data, rows, &xs, n_tokens, &mut cpu).unwrap();
+        let mut gpu = vec![0.0f32; n_tokens * rows];
+        backend
+            .matvec_multi(
+                "test-multi-q4_k",
+                DType::Q4K,
+                &data,
+                rows,
+                &xs,
+                n_tokens,
+                &mut gpu,
+            )
+            .unwrap();
+        assert!(gpu.iter().all(|v| v.is_finite()), "gpu output non-finite");
+        let cos = parity::cosine(&cpu, &gpu).expect("cosine");
+        assert!(
+            cos > 0.99999,
+            "matvec_multi Q4_K cosine {cos} too low\ncpu={cpu:?}\ngpu={gpu:?}"
+        );
+        // Q8_0, n_tokens=3, row tail (37 rows).
+        let mut lcg = Lcg(33);
+        let (rows, cols) = (37usize, 512usize);
+        let data = build_q8_0(&mut lcg, rows, cols);
+        let mut lcg = Lcg(3030);
+        let xs: Vec<f32> = (0..n_tokens * cols).map(|_| lcg.next_f32()).collect();
+        let mut cpu = vec![0.0f32; n_tokens * rows];
+        ops::matvec_multi(DType::Q8_0, &data, rows, &xs, n_tokens, &mut cpu).unwrap();
+        let mut gpu = vec![0.0f32; n_tokens * rows];
+        backend
+            .matvec_multi(
+                "test-multi-q8_0",
+                DType::Q8_0,
+                &data,
+                rows,
+                &xs,
+                n_tokens,
+                &mut gpu,
+            )
+            .unwrap();
+        let cos = parity::cosine(&cpu, &gpu).expect("cosine");
+        assert!(
+            cos > 0.99999,
+            "matvec_multi Q8_0 cosine {cos} too low\ncpu={cpu:?}\ngpu={gpu:?}"
+        );
+        // Bad shapes error (zero tokens with non-empty buffers, bad split).
+        assert!(backend
+            .matvec_multi("test-multi-bad", DType::Q8_0, &data, rows, &xs, 0, &mut gpu)
+            .is_err());
+        let mut short = vec![0.0f32; 2];
+        assert!(backend
+            .matvec_multi(
+                "test-multi-bad",
+                DType::Q8_0,
+                &data,
+                rows,
+                &xs,
+                n_tokens,
+                &mut short
+            )
+            .is_err());
     }
 
     #[test]

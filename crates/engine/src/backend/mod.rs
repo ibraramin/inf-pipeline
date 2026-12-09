@@ -1,19 +1,21 @@
 //! Pluggable compute backend (CPU reference and wgpu GPU).
 //!
 //! The engines dispatch single-vector matvecs through [`Backend::matvec`]
-//! when a backend is attached; qwen3 prefill (`matvec_multi`) stays on the
-//! CPU path (counted). P4b-a landed: attention decode runs on the GPU KV
-//! store, the gated delta net recurrent step runs behind [`GdnStore`], and
-//! RMSNorm/RoPE/KV are wired into both engines via this trait. Errors from
-//! backend kernels propagate — there is no silent CPU fallback for the
-//! wired paths (unsupported-dtype matvec and qwen3 prefill fallbacks stay
-//! explicit and counted in the engines).
+//! and batched prefill projections through [`Backend::matvec_multi`] when a
+//! backend is attached and supports the dtype. P4b-a landed: attention
+//! decode runs on the GPU KV store, the gated delta net recurrent step runs
+//! behind [`GdnStore`], and RMSNorm/RoPE/KV are wired into both engines via
+//! this trait. Errors from backend kernels propagate — there is no silent
+//! CPU fallback for the wired paths (unsupported-dtype matvec/matvec_multi
+//! and reference-f32 fallbacks stay explicit and counted in the engines;
+//! qwen3 prefill routes through `matvec_multi` when supported, with no
+//! fallback count on that path).
 //! Still host when a backend is attached: per-head QK norms, embedding-row
-//! dequant, GDN conv/gates/L2/gated-norm, qwen3 prefill norms/RoPE/attention
-//! (its `matvec_multi` fallbacks are counted), and host sampling.
+//! dequant, GDN conv/gates/L2/gated-norm, qwen3 prefill norms/RoPE/attention,
+//! and host sampling.
 //!
-//! Still deferred: chunked prefill, GEMM/GPU prefill, per-layer dumps, and
-//! perf/VRAM gates. GPU KV sessions are capped at 8192 positions
+//! Still deferred: chunked prefill, per-layer dumps, and perf/VRAM gates.
+//! GPU KV sessions are capped at 8192 positions
 //! (`reserve_kv(..., min(context_length, 8192))` in the engines).
 
 pub mod wgpu_backend;
@@ -126,6 +128,61 @@ pub trait Backend: Send + Sync {
         x: &[f32],
         out: &mut [f32],
     ) -> Result<(), String>;
+    /// Batched matvec: `out[t * n_rows + r] = dot(row(r), xs[t])` for
+    /// `t in 0..n_tokens`, `xs` row-major (`n_tokens x n_cols`).
+    ///
+    /// Default implementation validates shapes mirroring
+    /// `ops::matvec_multi` and loops over [`Self::matvec`] per token.
+    /// Backends with a batched kernel override this.
+    #[allow(clippy::too_many_arguments)]
+    fn matvec_multi(
+        &self,
+        key: &str,
+        dtype: DType,
+        data: &[u8],
+        n_rows: usize,
+        xs: &[f32],
+        n_tokens: usize,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        if n_tokens == 0 {
+            return if xs.is_empty() && out.is_empty() {
+                Ok(())
+            } else {
+                Err("matvec_multi: zero tokens with non-empty buffers".to_string())
+            };
+        }
+        if !xs.len().is_multiple_of(n_tokens) {
+            return Err(format!(
+                "matvec_multi: {} activation values do not split into {n_tokens} tokens",
+                xs.len()
+            ));
+        }
+        let n_cols = xs.len() / n_tokens;
+        let expected_out = n_tokens
+            .checked_mul(n_rows)
+            .ok_or_else(|| "matvec_multi: output length overflow".to_string())?;
+        if out.len() != expected_out {
+            return Err(format!(
+                "matvec_multi: out has {} values, expected {expected_out} ({n_tokens}x{n_rows})",
+                out.len()
+            ));
+        }
+        if n_rows == 0 {
+            return Ok(());
+        }
+        for t in 0..n_tokens {
+            self.matvec(
+                key,
+                dtype,
+                data,
+                n_rows,
+                &xs[t * n_cols..(t + 1) * n_cols],
+                &mut out[t * n_rows..(t + 1) * n_rows],
+            )?;
+        }
+        Ok(())
+    }
     fn rmsnorm(&self, x: &[f32], w: &[f32], eps: f32) -> Result<Vec<f32>, String>;
     /// Partial RoPE: pairs `(i, i + rot_dim/2)` for `i < rot_dim/2` within
     /// the first `rot_dim` of each head; heads are `head_stride` apart in
@@ -709,6 +766,20 @@ impl Backend for CpuBackend {
     ) -> Result<(), String> {
         check_matvec(dtype, data, n_rows, x, out)?;
         ops::matvec(dtype, data, n_rows, x, out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn matvec_multi(
+        &self,
+        _key: &str,
+        dtype: DType,
+        data: &[u8],
+        n_rows: usize,
+        xs: &[f32],
+        n_tokens: usize,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        ops::matvec_multi(dtype, data, n_rows, xs, n_tokens, out)
     }
 
     fn rmsnorm(&self, x: &[f32], w: &[f32], eps: f32) -> Result<Vec<f32>, String> {

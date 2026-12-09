@@ -17,6 +17,7 @@ use crate::chat::{ChatMessage, ChatTemplate};
 use crate::gguf::{Gguf, GgufError, GgufMeta, TensorInfo};
 use crate::kv_cache::KvCache;
 use crate::ops::{self, RopeTable};
+use crate::parity::TraceSink;
 use crate::quant;
 use crate::tokenizer::{TokenizerAdapter, TokenizerError};
 
@@ -274,6 +275,8 @@ pub struct Qwen3Engine {
     backend: Option<std::sync::Arc<dyn crate::backend::Backend>>,
     backend_fallbacks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     fallback_logged: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Optional per-layer trace sink (post-layer residual stream records).
+    layer_trace: Option<TraceSink>,
 }
 
 impl Qwen3Engine {
@@ -370,6 +373,7 @@ impl Qwen3Engine {
             backend: None,
             backend_fallbacks: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             fallback_logged: std::sync::Mutex::new(std::collections::HashSet::new()),
+            layer_trace: None,
         })
     }
 
@@ -384,20 +388,38 @@ impl Qwen3Engine {
         self
     }
 
-    /// Route single-vector matvecs through `backend` (decode kernels too;
-    /// prefill stays CPU and is counted).
+    /// Route matvecs through `backend` (decode kernels and prefill
+    /// `matvec_multi` alike, when the dtype is supported).
     pub fn with_backend(mut self, backend: std::sync::Arc<dyn crate::backend::Backend>) -> Self {
         self.backend = Some(backend);
         self
     }
 
+    /// Install (or clear) the per-layer trace sink.
+    ///
+    /// Records are the post-layer residual stream (`x` after the FFN residual
+    /// add), named `layer_{index}`. Token-path (`step_hidden`) records are
+    /// per-token `[n_embd]`; batched prefill (`block_forward`) records are
+    /// `[n_tokens, n_embd]` — `compare_layers.py` requires like-for-like paths.
+    pub fn set_layer_trace(&mut self, sink: Option<TraceSink>) {
+        self.layer_trace = sink;
+    }
+
+    /// Push one layer record if a sink is installed; clones `data` only then.
+    fn trace_layer(&self, layer: usize, shape: Vec<u32>, data: &[f32]) {
+        if self.layer_trace.is_some() {
+            crate::parity::trace_push(
+                &self.layer_trace,
+                &format!("layer_{layer}"),
+                shape,
+                data.to_vec(),
+            );
+        }
+    }
+
     /// Count/log a backend->CPU fallback (unsupported dtype or prefill).
     /// Counter increments on every call; the stderr line prints once per
     /// distinct `what`.
-    fn note_backend_fallback(&self, what: &str) {
-        self.note_backend_fallback_key(what, what);
-    }
-
     fn note_backend_fallback_key(&self, key: &str, message: &str) {
         self.backend_fallbacks
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -410,8 +432,9 @@ impl Qwen3Engine {
         }
     }
 
-    /// Number of matvec calls that fell back to CPU while a backend was
-    /// attached; also counts qwen3 prefill `matvec_multi` calls.
+    /// Number of matvec/matvec_multi calls that fell back to CPU while a
+    /// backend was attached (unsupported dtype only; supported prefill
+    /// `matvec_multi` goes through the backend and is not counted).
     pub fn cpu_fallback_count(&self) -> usize {
         self.backend_fallbacks
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -480,7 +503,9 @@ impl Qwen3Engine {
     }
 
     /// Batched projection for prefill: `n_tokens` activation rows at once.
-    /// Stays on CPU even when a GPU backend is attached (counted).
+    /// Routes through the attached backend when present, not in
+    /// reference-f32 mode, and the dtype is supported (no fallback count);
+    /// otherwise the counted CPU fallback / dequant path below applies.
     fn matvec_multi(
         &self,
         info: &TensorInfo,
@@ -495,8 +520,30 @@ impl Qwen3Engine {
                 got: format!("input {} / output {}", xs.len(), out.len()),
             });
         }
-        if self.backend.is_some() && !self.reference_f32 {
-            self.note_backend_fallback("prefill matvec_multi");
+        if !self.reference_f32 {
+            if let Some(backend) = &self.backend {
+                if backend.supports_dtype(info.dtype) {
+                    backend
+                        .matvec_multi(
+                            &info.name,
+                            info.dtype,
+                            self.tensor_bytes(info),
+                            info.n_rows,
+                            xs,
+                            n_tokens,
+                            out,
+                        )
+                        .map_err(Qwen3Error::Kernel)?;
+                    return Ok(());
+                }
+                self.note_backend_fallback_key(
+                    &format!("dtype {:?}", info.dtype),
+                    &format!(
+                        "dtype {:?} tensor {} (prefill matvec_multi)",
+                        info.dtype, info.name
+                    ),
+                );
+            }
         }
         if self.reference_f32 {
             for t in 0..n_tokens {
@@ -688,6 +735,10 @@ impl Qwen3Engine {
             for (xi, p) in x.iter_mut().zip(&proj) {
                 *xi += p;
             }
+            // Per-layer trace: post-FFN residual stream for all positions.
+            // Prefill record shape is [n_tokens, n_embd] (cf. per-token
+            // [n_embd] in step_hidden); compare like-for-like paths only.
+            self.trace_layer(layer, vec![n_tokens as u32, n_embd as u32], x);
         }
         Ok(())
     }
@@ -823,6 +874,10 @@ impl Qwen3Engine {
             for (xi, p) in x.iter_mut().zip(&proj) {
                 *xi += p;
             }
+            // Per-layer trace: post-FFN residual stream for this token.
+            // Token-path record shape is [n_embd] (cf. [n_tokens, n_embd] in
+            // block_forward); compare like-for-like paths only.
+            self.trace_layer(layer, vec![cfg.n_embd as u32], &x);
         }
 
         xn.copy_from_slice(&x);
@@ -857,14 +912,21 @@ impl Qwen3Engine {
     }
 
     /// Last-token hidden state, L2-normalized (embedding mode).
+    ///
+    /// Drives a fresh internal [`Qwen3Session`] exactly like decode, so
+    /// `reserve_kv` runs and a deferred `gpu_init_error` surfaces via
+    /// `check_gpu_init` instead of being silently bypassed; no external
+    /// session is mutated. With no backend the per-token work is identical
+    /// to the previous direct loop.
     pub fn embed(&self, tokens: &[u32]) -> Result<Vec<f32>, Qwen3Error> {
         if tokens.is_empty() {
             return Err(Qwen3Error::EmptyPrompt);
         }
-        let mut cache = self.new_cache();
+        let mut session = Qwen3Session::new(self);
+        session.check_gpu_init()?;
         let mut hidden = Vec::new();
         for (pos, &token) in tokens.iter().enumerate() {
-            hidden = self.step_hidden(token, pos, &mut cache, None)?;
+            hidden = self.step_hidden(token, pos, &mut session.cache, session.gpu_kv.as_deref())?;
         }
         Ok(l2_normalize(&hidden))
     }

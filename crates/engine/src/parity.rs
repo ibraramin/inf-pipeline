@@ -6,6 +6,9 @@
 //! file formats and process orchestration live in `scripts/parity.sh`.
 
 use std::fmt;
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 /// P1 cosine threshold from `docs/plans/0001-roadmap.md`.
 pub const P1_COSINE_MIN: f32 = 0.999;
@@ -275,6 +278,195 @@ impl GateReport {
     }
 }
 
+/// One named tensor record in an INFL v2 per-layer dump.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InflRecord {
+    /// Record (layer/tensor) name.
+    pub name: String,
+    /// Tensor shape, row-major; at least one dimension.
+    pub shape: Vec<u32>,
+    /// Row-major data; length must equal the product of `shape`.
+    pub data: Vec<f32>,
+}
+
+/// Shared sink collecting [`InflRecord`]s for a later INFL v2 write.
+pub type TraceSink = Arc<Mutex<Vec<InflRecord>>>;
+
+/// Append one record to `sink`; a no-op when `sink` is `None`.
+pub fn trace_push(sink: &Option<TraceSink>, name: &str, shape: Vec<u32>, data: Vec<f32>) {
+    if let Some(sink) = sink {
+        let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+        guard.push(InflRecord {
+            name: name.to_string(),
+            shape,
+            data,
+        });
+    }
+}
+
+fn infl_invalid(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn checked_dims_product(shape: &[u32]) -> io::Result<u32> {
+    let mut product: u32 = 1;
+    for &dim in shape {
+        product = product.checked_mul(dim).ok_or_else(|| {
+            infl_invalid(format!(
+                "INFL v2: dims product overflow for shape {shape:?}"
+            ))
+        })?;
+    }
+    Ok(product)
+}
+
+/// Write `records` in INFL v2 format (see module docs / spec):
+/// `"INFL"`, u32 version=2, u32 n_records, then per record u16 name_len +
+/// name, u32 ndim + dims, u32 n_elems, f32[n_elems] row-major. All LE.
+///
+/// Every record is validated before anything is written.
+pub fn write_infl_v2(path: &Path, records: &[InflRecord]) -> io::Result<()> {
+    for record in records {
+        if record.name.len() > usize::from(u16::MAX) {
+            return Err(infl_invalid(format!(
+                "INFL v2: record name too long ({} bytes): {:?}",
+                record.name.len(),
+                record.name
+            )));
+        }
+        if record.shape.is_empty() {
+            return Err(infl_invalid(format!(
+                "INFL v2: record {:?} has ndim 0 (must be >= 1)",
+                record.name
+            )));
+        }
+        let expected = checked_dims_product(&record.shape)?;
+        if record.data.len() != usize::try_from(expected).unwrap_or(usize::MAX) {
+            return Err(infl_invalid(format!(
+                "INFL v2: record {:?} data length {} != product of shape {:?} ({expected})",
+                record.name,
+                record.data.len(),
+                record.shape
+            )));
+        }
+    }
+    if records.len() > usize::try_from(u32::MAX).unwrap_or(usize::MAX) {
+        return Err(infl_invalid("INFL v2: too many records".to_string()));
+    }
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(b"INFL");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(records.len() as u32).to_le_bytes());
+    for record in records {
+        out.extend_from_slice(&(record.name.len() as u16).to_le_bytes());
+        out.extend_from_slice(record.name.as_bytes());
+        out.extend_from_slice(&(record.shape.len() as u32).to_le_bytes());
+        for &dim in &record.shape {
+            out.extend_from_slice(&dim.to_le_bytes());
+        }
+        out.extend_from_slice(&(record.data.len() as u32).to_le_bytes());
+        for value in &record.data {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    std::fs::write(path, out)
+}
+
+fn read_exact<'a>(data: &'a [u8], offset: &mut usize, n: usize) -> io::Result<&'a [u8]> {
+    let end = offset
+        .checked_add(n)
+        .ok_or_else(|| infl_invalid("INFL v2: truncated data (offset overflow)".to_string()))?;
+    let slice = data.get(*offset..end).ok_or_else(|| {
+        infl_invalid(format!(
+            "INFL v2: truncated data (need {n} bytes at offset {}, file is {} bytes)",
+            *offset,
+            data.len()
+        ))
+    })?;
+    *offset = end;
+    Ok(slice)
+}
+
+fn read_u16(data: &[u8], offset: &mut usize) -> io::Result<u16> {
+    let b = read_exact(data, offset, 2)?;
+    Ok(u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn read_u32(data: &[u8], offset: &mut usize) -> io::Result<u32> {
+    let b = read_exact(data, offset, 4)?;
+    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// Read an INFL v2 file written by [`write_infl_v2`].
+pub fn read_infl_v2(path: &Path) -> io::Result<Vec<InflRecord>> {
+    let data = std::fs::read(path)?;
+    let mut offset = 0usize;
+    let magic = read_exact(&data, &mut offset, 4)?;
+    if magic != b"INFL" {
+        return Err(infl_invalid(format!(
+            "INFL v2: bad magic {magic:?} (expected \"INFL\")"
+        )));
+    }
+    let version = read_u32(&data, &mut offset)?;
+    if version != 2 {
+        return Err(infl_invalid(format!(
+            "INFL v2: unsupported version {version}; INFL v1 has a different layout and is not readable by this reader"
+        )));
+    }
+    let n_records = read_u32(&data, &mut offset)?;
+    let mut records = Vec::new();
+    for index in 0..n_records {
+        let name_len = usize::from(read_u16(&data, &mut offset)?);
+        let name_bytes = read_exact(&data, &mut offset, name_len)?;
+        let name = String::from_utf8(name_bytes.to_vec()).map_err(|e| {
+            infl_invalid(format!(
+                "INFL v2: record {index} name is not valid UTF-8: {e}"
+            ))
+        })?;
+        let ndim = read_u32(&data, &mut offset)?;
+        if ndim == 0 {
+            return Err(infl_invalid(format!(
+                "INFL v2: record {index} ({name:?}) has ndim 0 (must be >= 1)"
+            )));
+        }
+        let mut shape = Vec::new();
+        for _ in 0..ndim {
+            shape.push(read_u32(&data, &mut offset)?);
+        }
+        let n_elems = read_u32(&data, &mut offset)?;
+        let expected = checked_dims_product(&shape).map_err(|e| {
+            infl_invalid(format!(
+                "INFL v2: record {index} ({name:?}): {}",
+                e.get_ref()
+                    .map(|m| m.to_string())
+                    .unwrap_or_else(|| e.to_string())
+            ))
+        })?;
+        if n_elems != expected {
+            return Err(infl_invalid(format!(
+                "INFL v2: record {index} ({name:?}) n_elems {n_elems} != product of shape {shape:?} ({expected})"
+            )));
+        }
+        let mut values = Vec::new();
+        for _ in 0..n_elems {
+            let b = read_exact(&data, &mut offset, 4)?;
+            values.push(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        }
+        records.push(InflRecord {
+            name,
+            shape,
+            data: values,
+        });
+    }
+    if offset != data.len() {
+        return Err(infl_invalid(format!(
+            "INFL v2: {} trailing bytes after last record",
+            data.len() - offset
+        )));
+    }
+    Ok(records)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,5 +551,110 @@ mod tests {
         assert!(!report.passes());
         assert_eq!(report.top1_matches(), 4);
         assert!(report.summary().ends_with("FAIL\n"));
+    }
+
+    fn temp_infl(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("infl_v2_{tag}_{}.bin", std::process::id()))
+    }
+
+    #[test]
+    fn infl_v2_roundtrip_two_records() {
+        let records = vec![
+            InflRecord {
+                name: "layer_0".to_string(),
+                shape: vec![3],
+                data: vec![1.0, -2.5, 3.25],
+            },
+            InflRecord {
+                name: "layer_1".to_string(),
+                shape: vec![2, 2],
+                data: vec![0.0, 1.5, -0.5, 4.0],
+            },
+        ];
+        let path = temp_infl("roundtrip");
+        let result = write_infl_v2(&path, &records)
+            .and_then(|()| read_infl_v2(&path))
+            .map_err(|e| e.to_string());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(result.unwrap(), records);
+    }
+
+    #[test]
+    fn infl_v2_empty_records_roundtrip() {
+        let path = temp_infl("empty");
+        let result = write_infl_v2(&path, &[])
+            .and_then(|()| read_infl_v2(&path))
+            .map_err(|e| e.to_string());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(result.unwrap(), Vec::<InflRecord>::new());
+    }
+
+    #[test]
+    fn infl_v2_reader_rejects_v1_header() {
+        let path = temp_infl("v1");
+        let mut bytes = b"INFL".to_vec();
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        let err = std::fs::write(&path, &bytes)
+            .map_err(|e| e.to_string())
+            .and_then(|()| read_infl_v2(&path).map(|_| ()).map_err(|e| e.to_string()))
+            .unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(err.contains("INFL v1"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn infl_v2_reader_rejects_truncated_file() {
+        let path = temp_infl("truncated");
+        let records = vec![InflRecord {
+            name: "layer_0".to_string(),
+            shape: vec![2, 2],
+            data: vec![1.0, 2.0, 3.0, 4.0],
+        }];
+        let err = write_infl_v2(&path, &records)
+            .and_then(|()| {
+                let mut bytes = std::fs::read(&path)?;
+                bytes.truncate(bytes.len() - 3);
+                std::fs::write(&path, &bytes)?;
+                read_infl_v2(&path).map(|_| ())
+            })
+            .unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            err.to_string().contains("truncated"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn infl_v2_writer_rejects_data_shape_mismatch() {
+        let path = temp_infl("mismatch");
+        let _ = std::fs::remove_file(&path);
+        let records = vec![InflRecord {
+            name: "layer_0".to_string(),
+            shape: vec![2, 2],
+            data: vec![1.0, 2.0, 3.0],
+        }];
+        let err = write_infl_v2(&path, &records).unwrap_err();
+        assert!(
+            !path.exists(),
+            "writer must validate before writing anything"
+        );
+        assert!(
+            err.to_string().contains("data length"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn trace_push_noop_on_none_and_pushes_on_some() {
+        trace_push(&None, "layer_0", vec![1], vec![1.0]);
+        let sink: TraceSink = Arc::new(Mutex::new(Vec::new()));
+        trace_push(&Some(sink.clone()), "layer_0", vec![2], vec![1.0, 2.0]);
+        let guard = sink.lock().unwrap();
+        assert_eq!(guard.len(), 1);
+        assert_eq!(guard[0].name, "layer_0");
+        assert_eq!(guard[0].shape, vec![2]);
+        assert_eq!(guard[0].data, vec![1.0, 2.0]);
     }
 }

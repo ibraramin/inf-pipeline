@@ -11,6 +11,9 @@ struct Params {
     row_start: u32,
     n_cols: u32,
     blocks_per_row: u32,
+    n_tokens: u32,
+    act_stride: u32,
+    out_stride: u32,
 };
 @group(0) @binding(3) var<uniform> params: Params;
 
@@ -19,9 +22,10 @@ fn byte_w(off: u32) -> u32 {
     return (word >> ((off & 3u) * 8u)) & 0xffu;
 }
 
-fn byte_a(off: u32) -> u32 {
-    let word = act[off >> 2u];
-    return (word >> ((off & 3u) * 8u)) & 0xffu;
+fn byte_a(off: u32, tok_base: u32) -> u32 {
+    let total = tok_base + off;
+    let word = act[total >> 2u];
+    return (word >> ((total & 3u) * 8u)) & 0xffu;
 }
 
 fn decode_f16(h: u32) -> f32 {
@@ -79,12 +83,12 @@ fn w_elem(row: u32, col: u32) -> f32 {
     return d * f32(sm.x) * f32(nib) - dmin * f32(sm.y);
 }
 
-fn a_elem(col: u32) -> f32 {
+fn a_elem(col: u32, tok_base: u32) -> f32 {
     let blk = col / 256u;
     let base = blk * 292u;
-    let bits = u32(byte_a(base)) | (u32(byte_a(base + 1u)) << 8u) | (u32(byte_a(base + 2u)) << 16u) | (u32(byte_a(base + 3u)) << 24u);
+    let bits = u32(byte_a(base, tok_base)) | (u32(byte_a(base + 1u, tok_base)) << 8u) | (u32(byte_a(base + 2u, tok_base)) << 16u) | (u32(byte_a(base + 3u, tok_base)) << 24u);
     let d = bitcast<f32>(bits);
-    let q = as_i8(u32(byte_a(base + 4u + (col % 256u))));
+    let q = as_i8(u32(byte_a(base + 4u + (col % 256u), tok_base)));
     return d * f32(q);
 }
 
@@ -93,13 +97,14 @@ var<workgroup> sh: array<f32, 128>;
 @compute @workgroup_size(128)
 fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let row = wg.x;
-    if (row >= params.n_rows_chunk) { return; }
+    if (row >= params.n_rows_chunk || wg.y >= params.n_tokens) { return; }
     let tid = lid.x;
+    let tok_base = wg.y * params.act_stride * 4u;
     var partial = 0.0;
     var col = tid;
     loop {
         if (col >= params.n_cols) { break; }
-        partial += w_elem(row, col) * a_elem(col);
+        partial += w_elem(row, col) * a_elem(col, tok_base);
         col += 128u;
     }
     sh[tid] = partial;
@@ -114,6 +119,6 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid:
         offset >>= 1u;
     }
     if (tid == 0u) {
-        out[params.row_start + row] = sh[0];
+        out[params.out_stride * wg.y + params.row_start + row] = sh[0];
     }
 }

@@ -38,6 +38,7 @@ use std::path::Path;
 use crate::backend::{GdnStore, KvStore};
 use crate::gguf::{Gguf, GgufError, GgufMeta, TensorInfo};
 use crate::ops;
+use crate::parity::TraceSink;
 use crate::quant;
 
 /// ggml architecture name this runtime implements.
@@ -537,6 +538,8 @@ pub struct Qwen35Engine {
     backend: Option<std::sync::Arc<dyn crate::backend::Backend>>,
     backend_fallbacks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     fallback_logged: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Optional per-layer trace sink (post-layer residual stream records).
+    layer_trace: Option<TraceSink>,
 }
 
 impl Qwen35Engine {
@@ -713,6 +716,7 @@ impl Qwen35Engine {
             backend: None,
             backend_fallbacks: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             fallback_logged: std::sync::Mutex::new(std::collections::HashSet::new()),
+            layer_trace: None,
         })
     }
 
@@ -727,6 +731,28 @@ impl Qwen35Engine {
     pub fn with_backend(mut self, backend: std::sync::Arc<dyn crate::backend::Backend>) -> Self {
         self.backend = Some(backend);
         self
+    }
+
+    /// Install (or clear) the per-layer trace sink.
+    ///
+    /// Records are the post-layer residual stream (`x` after the FFN residual
+    /// add), named `layer_{index}`. Token-path (`forward_token`) records are
+    /// per-token `[n_embd]`; batched prefill records are `[T, n_embd]` —
+    /// `compare_layers.py` requires like-for-like paths.
+    pub fn set_layer_trace(&mut self, sink: Option<TraceSink>) {
+        self.layer_trace = sink;
+    }
+
+    /// Push one layer record if a sink is installed; clones `data` only then.
+    fn trace_layer(&self, layer: usize, shape: Vec<u32>, data: &[f32]) {
+        if self.layer_trace.is_some() {
+            crate::parity::trace_push(
+                &self.layer_trace,
+                &format!("layer_{layer}"),
+                shape,
+                data.to_vec(),
+            );
+        }
     }
 
     /// Count/log a backend->CPU fallback (unsupported dtype or prefill).
@@ -1035,6 +1061,10 @@ impl Qwen35Engine {
             for (xi, p) in x.iter_mut().zip(&scratch.proj) {
                 *xi += p;
             }
+            // Per-layer trace: post-FFN residual stream for this token.
+            // Token-path record shape is [n_embd] (cf. [T, n_embd] in
+            // forward_prefill_batched_inner); compare like-for-like paths only.
+            self.trace_layer(layer_index, vec![cfg.n_embd as u32], &x);
         }
 
         cache.advance();
@@ -1187,6 +1217,167 @@ impl Qwen35Engine {
             }
         }
         self.matvec(&w.out, &scratch.gdn_out, &mut scratch.proj)?;
+        Ok(())
+    }
+
+    /// Batched CPU-only gated delta-net block for a whole token sequence.
+    ///
+    /// `xn_all` is `[T x n_embd]`, `proj_all` is `[T x n_embd]`. Mirrors
+    /// [`Self::gdn_block`] per token — projections, depthwise conv over the
+    /// sequence on a working copy of the conv history (written back at the
+    /// end, so taps/order/final history match the recurrent path exactly),
+    /// split + L2 norm + gates — then runs [`delta_step_chunked`] per value
+    /// head over the gathered sequences. Never touches any GPU store; the
+    /// caller guarantees the CPU path.
+    fn gdn_block_batched(
+        &self,
+        layer_index: usize,
+        w: &GdnWeights,
+        state: &mut GdnState,
+        xn_all: &[f32],
+        proj_all: &mut [f32],
+    ) -> Result<(), Qwen35Error> {
+        let cfg = &self.config;
+        let t_count = xn_all.len() / cfg.n_embd;
+        debug_assert_eq!(xn_all.len(), t_count * cfg.n_embd);
+        debug_assert_eq!(proj_all.len(), t_count * cfg.n_embd);
+        let conv_dim = cfg.conv_dim();
+        let key_dim = cfg.key_dim();
+        let state_dim = cfg.ssm_state;
+        let v_heads = cfg.ssm_v_heads;
+        let value_dim = cfg.value_dim();
+        let n_embd = cfg.n_embd;
+        let skip = cfg.conv_kernel - 1;
+
+        let mut qkv_raw = vec![0.0f32; t_count * conv_dim];
+        let mut z_all = vec![0.0f32; t_count * value_dim];
+        let mut beta_all = vec![0.0f32; t_count * v_heads];
+        let mut alpha_all = vec![0.0f32; t_count * v_heads];
+        for t in 0..t_count {
+            let xn = &xn_all[t * n_embd..(t + 1) * n_embd];
+            self.matvec(&w.qkv, xn, &mut qkv_raw[t * conv_dim..(t + 1) * conv_dim])?;
+            self.matvec(&w.z, xn, &mut z_all[t * value_dim..(t + 1) * value_dim])?;
+            self.matvec(&w.beta, xn, &mut beta_all[t * v_heads..(t + 1) * v_heads])?;
+            self.matvec(&w.alpha, xn, &mut alpha_all[t * v_heads..(t + 1) * v_heads])?;
+        }
+
+        // Depthwise conv over the sequence on a working copy of the history.
+        let mut history = state.conv[layer_index]
+            .as_ref()
+            .ok_or_else(|| {
+                Qwen35Error::BadConfig(format!("layer {layer_index} has no conv state"))
+            })?
+            .clone();
+        let mut conv_all = vec![0.0f32; t_count * conv_dim];
+        for t in 0..t_count {
+            for channel in 0..conv_dim {
+                let kernel = &w.conv1d[channel * cfg.conv_kernel..(channel + 1) * cfg.conv_kernel];
+                let raw = qkv_raw[t * conv_dim + channel];
+                let mut acc = 0.0f32;
+                if skip > 0 {
+                    let row = &history[channel * skip..(channel + 1) * skip];
+                    for (tap, &weight) in kernel[..skip].iter().enumerate() {
+                        acc += weight * row[tap];
+                    }
+                }
+                acc += kernel[skip] * raw;
+                conv_all[t * conv_dim + channel] = ops::silu(acc);
+                if skip > 0 {
+                    let row = &mut history[channel * skip..(channel + 1) * skip];
+                    for tap in 0..skip.saturating_sub(1) {
+                        row[tap] = row[tap + 1];
+                    }
+                    row[skip - 1] = raw;
+                }
+            }
+        }
+        state.conv[layer_index] = Some(history);
+
+        // Split q | k | v, L2-normalise q/k per head, then gates per token.
+        for t in 0..t_count {
+            let base = t * conv_dim;
+            for head in 0..cfg.ssm_groups {
+                l2_norm_inplace(
+                    &mut conv_all[base + head * state_dim..base + (head + 1) * state_dim],
+                    cfg.rms_eps,
+                );
+                let kbase = base + key_dim + head * state_dim;
+                l2_norm_inplace(&mut conv_all[kbase..kbase + state_dim], cfg.rms_eps);
+            }
+            for head in 0..v_heads {
+                beta_all[t * v_heads + head] = sigmoid(beta_all[t * v_heads + head]);
+                let alpha = softplus(alpha_all[t * v_heads + head] + w.dt_bias[head]);
+                alpha_all[t * v_heads + head] = alpha * w.a[head];
+            }
+        }
+
+        let scale = 1.0 / (state_dim as f32).sqrt();
+        let groups = cfg.ssm_groups;
+        let mut gdn_out_all = vec![0.0f32; t_count * value_dim];
+        for head in 0..v_heads {
+            let kv = head % groups;
+            let mut ks = vec![0.0f32; t_count * state_dim];
+            let mut qs = vec![0.0f32; t_count * state_dim];
+            let mut vs = vec![0.0f32; t_count * state_dim];
+            let mut gates = vec![0.0f32; t_count];
+            let mut betas = vec![0.0f32; t_count];
+            for t in 0..t_count {
+                let base = t * conv_dim;
+                let kv_start = kv * state_dim;
+                qs[t * state_dim..(t + 1) * state_dim]
+                    .copy_from_slice(&conv_all[base + kv_start..base + kv_start + state_dim]);
+                ks[t * state_dim..(t + 1) * state_dim].copy_from_slice(
+                    &conv_all[base + key_dim + kv_start..base + key_dim + kv_start + state_dim],
+                );
+                let v_start = head * state_dim;
+                vs[t * state_dim..(t + 1) * state_dim].copy_from_slice(
+                    &conv_all
+                        [base + 2 * key_dim + v_start..base + 2 * key_dim + v_start + state_dim],
+                );
+                gates[t] = alpha_all[t * v_heads + head];
+                betas[t] = beta_all[t * v_heads + head];
+            }
+            let mut outs = vec![0.0f32; t_count * state_dim];
+            let delta_state = state.delta[layer_index].as_mut().ok_or_else(|| {
+                Qwen35Error::BadConfig(format!("layer {layer_index} has no delta state"))
+            })?;
+            let s2 = state_dim * state_dim;
+            delta_step_chunked(
+                &mut delta_state[head * s2..(head + 1) * s2],
+                &ks,
+                &vs,
+                &qs,
+                &gates,
+                &betas,
+                scale,
+                GDN_CHUNK_SIZE,
+                &mut outs,
+            );
+            for t in 0..t_count {
+                let v_start = head * state_dim;
+                gdn_out_all[t * value_dim + v_start..t * value_dim + v_start + state_dim]
+                    .copy_from_slice(&outs[t * state_dim..(t + 1) * state_dim]);
+            }
+        }
+
+        // Gated RMSNorm per token/head, then the output projection per token.
+        for t in 0..t_count {
+            for head in 0..v_heads {
+                let range =
+                    t * value_dim + head * state_dim..t * value_dim + (head + 1) * state_dim;
+                ops::rmsnorm_inplace(&mut gdn_out_all[range.clone()], &w.norm, cfg.rms_eps);
+                let zrange =
+                    t * value_dim + head * state_dim..t * value_dim + (head + 1) * state_dim;
+                for (o, &z) in gdn_out_all[range].iter_mut().zip(&z_all[zrange]) {
+                    *o *= ops::silu(z);
+                }
+            }
+            self.matvec(
+                &w.out,
+                &gdn_out_all[t * value_dim..(t + 1) * value_dim],
+                &mut proj_all[t * n_embd..(t + 1) * n_embd],
+            )?;
+        }
         Ok(())
     }
 }
@@ -1412,31 +1603,53 @@ impl<'a> Qwen35Session<'a> {
         }
     }
 
+    /// Whether the CPU-only layer-wise batched prefill may be used:
+    /// no backend (or the reference-f32 path, which bypasses it) and no
+    /// GPU KV/GDN stores attached. Only then is the host chunked kernel
+    /// authoritative for the recurrent state.
+    fn cpu_batched_eligible(&self) -> bool {
+        (self.engine.backend.is_none() || self.engine.reference_f32)
+            && self.gpu_kv.is_none()
+            && self.gpu_gdn.iter().all(|store| store.is_none())
+    }
+
     /// Feed a prompt and return the final position's logits.
     ///
-    /// Tokens run one at a time for every block, so the delta-net recurrence is
-    /// exact by construction (llama.cpp's own CPU path is per-token as well; a
-    /// chunked prefill is a later optimisation and must reproduce this state
-    /// within 1e-4).
+    /// Two paths: on CPU-only sessions (no backend, or reference-f32, and
+    /// no GPU stores) the layer-wise batched prefill
+    /// ([`Self::forward_prefill_batched`]) runs the chunked delta-net
+    /// kernel over the whole sequence. GPU sessions keep the existing
+    /// token-by-token loop unchanged, so decode and GPU state handling
+    /// are untouched.
     pub fn prefill(&mut self, tokens: &[u32]) -> Result<Vec<f32>, Qwen35Error> {
         if tokens.is_empty() {
             return Err(Qwen35Error::EmptyPrompt);
         }
         let engine = self.engine;
         self.prevalidate(tokens)?;
-        let mut hidden = Vec::new();
-        for (index, &token) in tokens.iter().enumerate() {
-            hidden = self.forward(token)?;
-            if index + 1 < tokens.len() {
-                continue;
+        let hidden = if self.cpu_batched_eligible() {
+            let hidden_all = self.forward_prefill_batched(tokens)?;
+            hidden_all.into_iter().last().unwrap_or_default()
+        } else {
+            let mut hidden = Vec::new();
+            for (index, &token) in tokens.iter().enumerate() {
+                hidden = self.forward(token)?;
+                if index + 1 < tokens.len() {
+                    continue;
+                }
             }
-        }
+            hidden
+        };
         let mut normed = hidden;
         engine.backend_rmsnorm(&mut normed, &engine.output_norm, engine.config.rms_eps)?;
         engine.logits_from_hidden(&normed)
     }
 
     /// Run `tokens` and return logits for every position.
+    ///
+    /// Uses the same two paths as [`Self::prefill`]: CPU-only sessions go
+    /// through the layer-wise batched prefill, GPU sessions keep the
+    /// token-by-token loop.
     pub fn prefill_all(&mut self, tokens: &[u32]) -> Result<Vec<Vec<f32>>, Qwen35Error> {
         if tokens.is_empty() {
             return Err(Qwen35Error::EmptyPrompt);
@@ -1444,6 +1657,14 @@ impl<'a> Qwen35Session<'a> {
         let engine = self.engine;
         self.prevalidate(tokens)?;
         let mut out = Vec::with_capacity(tokens.len());
+        if self.cpu_batched_eligible() {
+            for hidden in self.forward_prefill_batched(tokens)? {
+                let mut normed = hidden;
+                engine.backend_rmsnorm(&mut normed, &engine.output_norm, engine.config.rms_eps)?;
+                out.push(engine.logits_from_hidden(&normed)?);
+            }
+            return Ok(out);
+        }
         for &token in tokens {
             let hidden = self.forward(token)?;
             let mut normed = hidden;
@@ -1451,6 +1672,220 @@ impl<'a> Qwen35Session<'a> {
             out.push(engine.logits_from_hidden(&normed)?);
         }
         Ok(out)
+    }
+
+    /// Layer-wise batched prefill (CPU-only): run `tokens` and return the
+    /// pre-final-norm hidden state per position.
+    ///
+    /// Full-attention layers run a per-token loop exactly as
+    /// `forward_token` does for that token at `start_pos + t` (host
+    /// partial-RoPE only, `cache.append` before host attention over the
+    /// cache, residual); gated-delta-net layers run the batched helper
+    /// over the whole sequence; the FFN runs per token. Prevalidation
+    /// (empty prompt, token ids, context bound, GPU init error) happens
+    /// before any mutation; a mid-prefill kernel error resets the
+    /// session, mirroring [`Self::forward`]. On success `pos` and
+    /// `cache.len()` advance by `tokens.len()`, exactly as the
+    /// token-by-token path leaves them.
+    fn forward_prefill_batched(&mut self, tokens: &[u32]) -> Result<Vec<Vec<f32>>, Qwen35Error> {
+        if tokens.is_empty() {
+            return Err(Qwen35Error::EmptyPrompt);
+        }
+        if let Some(error) = &self.gpu_init_error {
+            return Err(Qwen35Error::Kernel(error.clone()));
+        }
+        self.prevalidate(tokens)?;
+        match self.forward_prefill_batched_inner(tokens) {
+            Ok(hidden) => Ok(hidden),
+            Err(error) => {
+                self.reset();
+                Err(error)
+            }
+        }
+    }
+
+    fn forward_prefill_batched_inner(
+        &mut self,
+        tokens: &[u32],
+    ) -> Result<Vec<Vec<f32>>, Qwen35Error> {
+        let engine = self.engine;
+        let cfg = &engine.config;
+        let t_count = tokens.len();
+        let start_pos = self.pos;
+        let n_embd = cfg.n_embd;
+        let head_dim = cfg.head_dim;
+        let group = cfg.n_head / cfg.n_head_kv;
+        let attn_scale = 1.0 / (head_dim as f32).sqrt();
+
+        let mut hidden_all = vec![0.0f32; t_count * n_embd];
+        for (t, &token) in tokens.iter().enumerate() {
+            let row = engine.embedding_row(token)?;
+            hidden_all[t * n_embd..(t + 1) * n_embd].copy_from_slice(&row);
+        }
+
+        {
+            let cache = &mut self.cache;
+            let state = &mut self.state;
+            let scratch = &mut self.scratch;
+
+            for (layer_index, layer) in engine.layers.iter().enumerate() {
+                match &layer.attn {
+                    AttnWeights::Full(w) => {
+                        for t in 0..t_count {
+                            let pos = start_pos + t;
+                            scratch.scores.resize(pos + 1, 0.0);
+                            scratch
+                                .xn
+                                .copy_from_slice(&hidden_all[t * n_embd..(t + 1) * n_embd]);
+                            engine.backend_rmsnorm(
+                                &mut scratch.xn,
+                                &layer.attn_norm,
+                                cfg.rms_eps,
+                            )?;
+                            engine.matvec(&w.q, &scratch.xn, &mut scratch.qg)?;
+                            engine.matvec(&w.k, &scratch.xn, &mut scratch.k)?;
+                            engine.matvec(&w.v, &scratch.xn, &mut scratch.v)?;
+
+                            for head in 0..cfg.n_head {
+                                let base = head * 2 * head_dim;
+                                ops::rmsnorm_inplace(
+                                    &mut scratch.qg[base..base + head_dim],
+                                    &w.q_norm,
+                                    cfg.rms_eps,
+                                );
+                            }
+                            partial_rope(
+                                &mut scratch.qg,
+                                cfg.n_head,
+                                2 * head_dim,
+                                head_dim,
+                                cfg.rot_dim,
+                                cfg.rope_theta,
+                                pos,
+                            );
+                            for head in 0..cfg.n_head_kv {
+                                let base = head * head_dim;
+                                ops::rmsnorm_inplace(
+                                    &mut scratch.k[base..base + head_dim],
+                                    &w.k_norm,
+                                    cfg.rms_eps,
+                                );
+                            }
+                            partial_rope(
+                                &mut scratch.k,
+                                cfg.n_head_kv,
+                                head_dim,
+                                head_dim,
+                                cfg.rot_dim,
+                                cfg.rope_theta,
+                                pos,
+                            );
+
+                            cache.append(layer_index, &scratch.k, &scratch.v);
+
+                            scratch.attn.fill(0.0);
+                            let scores = &mut scratch.scores[..=pos];
+                            for head in 0..cfg.n_head {
+                                let kv_head = head / group;
+                                let q_base = head * 2 * head_dim;
+                                let q_head = &scratch.qg[q_base..q_base + head_dim];
+                                let gate = &scratch.qg[q_base + head_dim..q_base + 2 * head_dim];
+                                for (tt, score) in scores.iter_mut().enumerate() {
+                                    let key = cache.key(layer_index, tt);
+                                    let key_head =
+                                        &key[kv_head * head_dim..(kv_head + 1) * head_dim];
+                                    *score = ops::dot(q_head, key_head) * attn_scale;
+                                }
+                                ops::softmax_inplace(scores);
+                                let out_head =
+                                    &mut scratch.attn[head * head_dim..(head + 1) * head_dim];
+                                for (tt, &p) in scores.iter().enumerate() {
+                                    let value = cache.value(layer_index, tt);
+                                    let v_head =
+                                        &value[kv_head * head_dim..(kv_head + 1) * head_dim];
+                                    for (o, vv) in out_head.iter_mut().zip(v_head) {
+                                        *o += p * vv;
+                                    }
+                                }
+                                for (o, &g) in out_head.iter_mut().zip(gate) {
+                                    *o *= sigmoid(g);
+                                }
+                            }
+                            engine.matvec(&w.o, &scratch.attn, &mut scratch.proj)?;
+                            for (xi, p) in hidden_all[t * n_embd..(t + 1) * n_embd]
+                                .iter_mut()
+                                .zip(&scratch.proj)
+                            {
+                                *xi += p;
+                            }
+                        }
+                    }
+                    AttnWeights::Gdn(w) => {
+                        let mut xn_all = vec![0.0f32; t_count * n_embd];
+                        for t in 0..t_count {
+                            scratch
+                                .xn
+                                .copy_from_slice(&hidden_all[t * n_embd..(t + 1) * n_embd]);
+                            engine.backend_rmsnorm(
+                                &mut scratch.xn,
+                                &layer.attn_norm,
+                                cfg.rms_eps,
+                            )?;
+                            xn_all[t * n_embd..(t + 1) * n_embd].copy_from_slice(&scratch.xn);
+                        }
+                        let mut proj_all = vec![0.0f32; t_count * n_embd];
+                        engine.gdn_block_batched(layer_index, w, state, &xn_all, &mut proj_all)?;
+                        for t in 0..t_count {
+                            for (xi, p) in hidden_all[t * n_embd..(t + 1) * n_embd]
+                                .iter_mut()
+                                .zip(&proj_all[t * n_embd..(t + 1) * n_embd])
+                            {
+                                *xi += p;
+                            }
+                        }
+                    }
+                }
+
+                // FFN per token, exactly as in forward_token.
+                for t in 0..t_count {
+                    scratch
+                        .xn
+                        .copy_from_slice(&hidden_all[t * n_embd..(t + 1) * n_embd]);
+                    engine.backend_rmsnorm(&mut scratch.xn, &layer.post_norm, cfg.rms_eps)?;
+                    engine.matvec(&layer.ffn_gate, &scratch.xn, &mut scratch.ffn_gate)?;
+                    engine.matvec(&layer.ffn_up, &scratch.xn, &mut scratch.ffn_up)?;
+                    for i in 0..cfg.n_ff {
+                        scratch.ffn_act[i] = ops::silu(scratch.ffn_gate[i]) * scratch.ffn_up[i];
+                    }
+                    engine.matvec(&layer.ffn_down, &scratch.ffn_act, &mut scratch.proj)?;
+                    for (xi, p) in hidden_all[t * n_embd..(t + 1) * n_embd]
+                        .iter_mut()
+                        .zip(&scratch.proj)
+                    {
+                        *xi += p;
+                    }
+                }
+
+                // Per-layer trace: post-FFN residual stream for all tokens.
+                // Batched record shape is [T, n_embd] (cf. per-token [n_embd]
+                // in forward_token); compare like-for-like paths only.
+                engine.trace_layer(
+                    layer_index,
+                    vec![t_count as u32, n_embd as u32],
+                    &hidden_all,
+                );
+            }
+
+            for _ in 0..t_count {
+                cache.advance();
+            }
+        }
+        self.pos += t_count;
+
+        Ok(hidden_all
+            .chunks_exact(n_embd)
+            .map(|chunk| chunk.to_vec())
+            .collect())
     }
 
     /// Feed one token at the next position.
@@ -1667,6 +2102,165 @@ fn delta_step(
     }
     for (j, row) in m.chunks_exact(s).enumerate() {
         out[j] = dot_f64(row, q) as f32 * scale;
+    }
+}
+
+/// Chunk length for the chunked gated-delta-net prefill kernel.
+pub const GDN_CHUNK_SIZE: usize = 64;
+
+/// Chunked (chunk-64 style) gated delta-net step for one head.
+///
+/// `m` is the transposed state (`m[j * S + i] = S[i][j]`), `ks`/`vs`/`qs`/
+/// `outs` are `C * S` row-major per token, `gates`/`betas` have length `C`.
+/// Processes `chunk_size` tokens at a time (last chunk may be partial),
+/// with `f64` accumulation throughout each chunk. Within a chunk this
+/// solves the triangular (WY) system implied by unrolling
+/// [`delta_step`] and reproduces the recurrent step within tolerance.
+#[allow(clippy::too_many_arguments)]
+fn delta_step_chunked(
+    m: &mut [f32],
+    ks: &[f32],
+    vs: &[f32],
+    qs: &[f32],
+    gates: &[f32],
+    betas: &[f32],
+    scale: f32,
+    chunk_size: usize,
+    outs: &mut [f32],
+) {
+    if ks.is_empty() || m.is_empty() {
+        return;
+    }
+    let s = (m.len() as f64).sqrt() as usize;
+    debug_assert_eq!(s * s, m.len());
+    if s == 0 || s * s != m.len() {
+        return;
+    }
+    let total = ks.len() / s;
+    debug_assert_eq!(vs.len(), total * s);
+    debug_assert_eq!(qs.len(), total * s);
+    debug_assert_eq!(outs.len(), total * s);
+    debug_assert_eq!(gates.len(), total);
+    debug_assert_eq!(betas.len(), total);
+    let chunk_size = chunk_size.max(1);
+    let scale64 = f64::from(scale);
+    let dot64 = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(x, y)| x * y).sum() };
+
+    let mut chunk_start = 0usize;
+    while chunk_start < total {
+        let c = chunk_size.min(total - chunk_start);
+        // Cumulative gate within this chunk.
+        let mut gc = vec![0.0f64; c];
+        let mut acc = 0.0f64;
+        for t in 0..c {
+            acc += f64::from(gates[chunk_start + t]);
+            gc[t] = acc;
+        }
+        // L[i][j] = beta_i * dot(k_i, k_j) * exp(gc[i] - gc[j]), j < i.
+        let mut lmat = vec![0.0f64; c * c];
+        for i in 0..c {
+            let ki = &ks[(chunk_start + i) * s..(chunk_start + i + 1) * s];
+            let beta_i = f64::from(betas[chunk_start + i]);
+            for j in 0..i {
+                let kj = &ks[(chunk_start + j) * s..(chunk_start + j + 1) * s];
+                lmat[i * c + j] = beta_i * dot_f64(ki, kj) * (gc[i] - gc[j]).exp();
+            }
+        }
+        // Solve (I + L) U = beta * v  (forward substitution).
+        let mut umat = vec![0.0f64; c * s];
+        for i in 0..c {
+            let beta_i = f64::from(betas[chunk_start + i]);
+            let vi = &vs[(chunk_start + i) * s..(chunk_start + i + 1) * s];
+            for d in 0..s {
+                umat[i * s + d] = beta_i * f64::from(vi[d]);
+            }
+            for j in 0..i {
+                let coeff = lmat[i * c + j];
+                if coeff != 0.0 {
+                    for d in 0..s {
+                        umat[i * s + d] -= coeff * umat[j * s + d];
+                    }
+                }
+            }
+        }
+        // Solve (I + L) W = beta * exp(gc) * k  (forward substitution).
+        let mut wmat = vec![0.0f64; c * s];
+        for i in 0..c {
+            let beta_i = f64::from(betas[chunk_start + i]);
+            let exp_gc = gc[i].exp();
+            let ki = &ks[(chunk_start + i) * s..(chunk_start + i + 1) * s];
+            for d in 0..s {
+                wmat[i * s + d] = beta_i * exp_gc * f64::from(ki[d]);
+            }
+            for j in 0..i {
+                let coeff = lmat[i * c + j];
+                if coeff != 0.0 {
+                    for d in 0..s {
+                        wmat[i * s + d] -= coeff * wmat[j * s + d];
+                    }
+                }
+            }
+        }
+        // State at chunk start, in f64.
+        let m0: Vec<f64> = m.iter().map(|&x| f64::from(x)).collect();
+        // vprime[t] = U[t] - W[t] applied to m0 (per output row j).
+        let mut vprime = vec![0.0f64; c * s];
+        for t in 0..c {
+            let wt = &wmat[t * s..(t + 1) * s];
+            for j in 0..s {
+                let row = &m0[j * s..(j + 1) * s];
+                vprime[t * s + j] = umat[t * s + j] - dot64(row, wt);
+            }
+        }
+        // out[t][j] = exp(gc[t]) * scale * dot(m0_row_j, q_t)
+        //             + scale * sum_{l<=t} dot(q_t,k_l) * exp(gc[t]-gc[l]) * vprime[l][j]
+        for t in 0..c {
+            let qt: Vec<f64> = qs[(chunk_start + t) * s..(chunk_start + t + 1) * s]
+                .iter()
+                .map(|&x| f64::from(x))
+                .collect();
+            let mut qk = vec![0.0f64; t + 1];
+            for l in 0..=t {
+                let kl = &ks[(chunk_start + l) * s..(chunk_start + l + 1) * s];
+                let mut sum = 0.0f64;
+                for d in 0..s {
+                    sum += qt[d] * f64::from(kl[d]);
+                }
+                qk[l] = sum;
+            }
+            let exp_gc = gc[t].exp();
+            for j in 0..s {
+                let row = &m0[j * s..(j + 1) * s];
+                let mut inner = exp_gc * dot64(row, &qt);
+                for l in 0..=t {
+                    inner += qk[l] * (gc[t] - gc[l]).exp() * vprime[l * s + j];
+                }
+                outs[(chunk_start + t) * s + j] = (scale64 * inner) as f32;
+            }
+        }
+        // State update: decay by the whole chunk, then rank-1 updates.
+        let gc_last = gc[c - 1];
+        let mut mnew = m0;
+        let decay = gc_last.exp();
+        for value in mnew.iter_mut() {
+            *value *= decay;
+        }
+        for t in 0..c {
+            let factor = (gc_last - gc[t]).exp();
+            let kt = &ks[(chunk_start + t) * s..(chunk_start + t + 1) * s];
+            for j in 0..s {
+                let coeff = vprime[t * s + j] * factor;
+                if coeff != 0.0 {
+                    for i in 0..s {
+                        mnew[j * s + i] += coeff * f64::from(kt[i]);
+                    }
+                }
+            }
+        }
+        for (dest, &src) in m.iter_mut().zip(&mnew) {
+            *dest = src as f32;
+        }
+        chunk_start += c;
     }
 }
 
@@ -1950,5 +2544,139 @@ mod tests {
         assert!((acc - 53.0).abs() < 1e-6);
         history[0] = new_value;
         assert_eq!(history[0], 5.0);
+    }
+
+    /// Deterministic LCG producing values in `[lo, hi)` (no new deps).
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next_f32(&mut self, lo: f32, hi: f32) -> f32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let frac = ((self.0 >> 11) as f64) / ((1u64 << 53) as f64);
+            (f64::from(lo) + frac * (f64::from(hi) - f64::from(lo))) as f32
+        }
+    }
+
+    /// Run the recurrent reference and the chunked kernel over identical
+    /// inputs/state and assert 1e-4-relative agreement (outputs + state).
+    fn assert_chunked_matches_recurrent(
+        s: usize,
+        c: usize,
+        chunk_size: usize,
+        seed: u64,
+        zero_some: bool,
+    ) {
+        let mut rng = Lcg(seed);
+        let total = c;
+        let scale = 1.0 / (s as f32).sqrt();
+        let mut m0 = vec![0.0f32; s * s];
+        for v in m0.iter_mut() {
+            *v = rng.next_f32(-1.0, 1.0);
+        }
+        let mut ks = vec![0.0f32; total * s];
+        let mut vs = vec![0.0f32; total * s];
+        let mut qs = vec![0.0f32; total * s];
+        for v in ks.iter_mut() {
+            *v = rng.next_f32(-1.0, 1.0);
+        }
+        for v in vs.iter_mut() {
+            *v = rng.next_f32(-1.0, 1.0);
+        }
+        for v in qs.iter_mut() {
+            *v = rng.next_f32(-1.0, 1.0);
+        }
+        let mut gates = vec![0.0f32; total];
+        for g in gates.iter_mut() {
+            *g = rng.next_f32(-0.4, -0.01);
+        }
+        let mut betas = vec![0.0f32; total];
+        for b in betas.iter_mut() {
+            *b = rng.next_f32(0.05, 0.95);
+        }
+        if zero_some {
+            for t in (0..total).step_by(3) {
+                betas[t] = 0.0;
+                gates[t] = 0.0;
+            }
+        }
+
+        // Recurrent reference.
+        let mut m_ref = m0.clone();
+        let mut outs_ref = vec![0.0f32; total * s];
+        let mut delta = vec![0.0f32; s];
+        for t in 0..total {
+            delta_step(
+                &mut m_ref,
+                &ks[t * s..(t + 1) * s],
+                &vs[t * s..(t + 1) * s],
+                &qs[t * s..(t + 1) * s],
+                gates[t],
+                betas[t],
+                scale,
+                &mut delta,
+                &mut outs_ref[t * s..(t + 1) * s],
+            );
+        }
+
+        // Chunked kernel.
+        let mut m_chunk = m0.clone();
+        let mut outs_chunk = vec![0.0f32; total * s];
+        delta_step_chunked(
+            &mut m_chunk,
+            &ks,
+            &vs,
+            &qs,
+            &gates,
+            &betas,
+            scale,
+            chunk_size,
+            &mut outs_chunk,
+        );
+
+        let max_out = outs_ref.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        let tol_out = 1e-4 * max_out.max(1.0);
+        for (idx, (got, want)) in outs_chunk.iter().zip(&outs_ref).enumerate() {
+            assert!(
+                (got - want).abs() <= tol_out,
+                "output[{idx}] (chunk={chunk_size} C={total}): got {got}, want {want}, tol {tol_out}"
+            );
+        }
+        let max_state = m_ref.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        let tol_state = 1e-4 * max_state.max(1.0);
+        for (idx, (got, want)) in m_chunk.iter().zip(&m_ref).enumerate() {
+            assert!(
+                (got - want).abs() <= tol_state,
+                "state[{idx}] (chunk={chunk_size} C={total}): got {got}, want {want}, tol {tol_state}"
+            );
+        }
+        // The reference must be non-trivial for the comparison to mean anything.
+        assert!(max_out > 0.1, "reference output is trivial: max={max_out}");
+    }
+
+    #[test]
+    fn chunked_matches_recurrent_multi_chunk() {
+        assert_chunked_matches_recurrent(8, 130, 64, 0x1234_5678_9abc_def0, false);
+        assert_eq!(GDN_CHUNK_SIZE, 64);
+    }
+
+    #[test]
+    fn chunked_edges_match_recurrent() {
+        for (i, &c) in [1usize, 5, 63, 64, 65].iter().enumerate() {
+            assert_chunked_matches_recurrent(
+                8,
+                c,
+                64,
+                0x9e37_79b9_7f4a_7c15u64.wrapping_add(i as u64 + 1),
+                false,
+            );
+        }
+        // Chunk size 1 over a longer run.
+        assert_chunked_matches_recurrent(8, 70, 1, 0xfeed_face_cafe_beef, false);
+        // Segment with beta = 0 / gate = 0 sprinkled through.
+        assert_chunked_matches_recurrent(8, 70, 64, 0x0bad_5eed_0bad_5eed, true);
+        assert_chunked_matches_recurrent(8, 70, 1, 0x0bad_5eed_1234_5678, true);
     }
 }

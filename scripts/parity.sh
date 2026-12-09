@@ -100,7 +100,9 @@ python3 scripts/parity/compare_tokens.py "$OUT/tokens-oracle.txt" "$OUT/tokens-r
 "$ORACLE_BIN" --model "$MODEL" --ids-file "$OUT/prompt-ids.txt" \
   --out "$OUT/oracle.bin" --threads "$THREADS" --n-ctx 256
 target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/prompt-ids.txt" \
-  --backend "$BACKEND" --out "$OUT/rust.bin"
+  --backend "$BACKEND" --out "$OUT/rust.bin" 2>"$OUT/rust.stderr"
+FALLBACK_COUNT="$(grep -oE 'backend: [0-9]+ CPU fallback' "$OUT/rust.stderr" | grep -oE '[0-9]+' | head -n 1 || true)"
+FALLBACK_COUNT="${FALLBACK_COUNT:-0}"
 
 {
   echo "# parity report - $(basename "$MODEL")"
@@ -110,6 +112,7 @@ target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/prompt-ids
   echo "oracle: llama.cpp $COMMIT ($LLAMA_CPP)"
   echo "threads: $THREADS"
   echo "backend: $BACKEND"
+  echo "cpu_fallback_matvecs: $FALLBACK_COUNT (from rust.stderr; dumper prints the line only when > 0, so absent = 0)"
   echo "gate: final-position cosine >= $COSINE_FLOOR, top-1 >= $TOP1_MIN"
   echo
 } > "$OUT/report.txt"
@@ -132,13 +135,16 @@ python3 scripts/parity/compare_tokens.py "$OUT/chat-ids-oracle.txt" "$OUT/chat-i
 "$ORACLE_BIN" --model "$MODEL" --ids-file "$OUT/chat-ids-rust.txt" \
   --out "$OUT/chat-oracle.bin" --threads "$THREADS" --n-ctx 256
 target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/chat-ids-rust.txt" \
-  --backend "$BACKEND" --out "$OUT/chat-rust.bin"
+  --backend "$BACKEND" --out "$OUT/chat-rust.bin" 2>"$OUT/chat-rust.stderr"
+CHAT_FALLBACK_COUNT="$(grep -oE 'backend: [0-9]+ CPU fallback' "$OUT/chat-rust.stderr" | grep -oE '[0-9]+' | head -n 1 || true)"
+CHAT_FALLBACK_COUNT="${CHAT_FALLBACK_COUNT:-0}"
 python3 scripts/parity/compare_logits.py "$OUT/chat-oracle.bin" "$OUT/chat-rust.bin" \
   --min-cases 1 --top1-min 1 --cosine-floor "$COSINE_FLOOR" >> "$OUT/chat-template-report.txt"
 
 {
   echo
   echo "## Chat-template case (render ChatML, encode, score)"
+  echo "chat_cpu_fallback_matvecs: $CHAT_FALLBACK_COUNT (from chat-rust.stderr)"
   echo
   echo '```'
   cat "$OUT/chat-template-report.txt"
