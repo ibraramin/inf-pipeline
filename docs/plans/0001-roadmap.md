@@ -196,7 +196,16 @@ failure #1 stands). Census added: 288 blocking GDN head-steps/
 token, ≈542 blocking submit+readbacks/token, host-op inventory,
 attention@2k ≈50.3 MB KV/token estimate, TTFT@2k unmeasured.
 Next founder pick: (b) cudarc ADR+spike vs (c) renegotiate
-≥100 tok/s @2k.
+≥100 tok/s @2k. **Session 15 cudarc spike (ADR 0013):** founder
+picked (b) (toolkit gate: user-local pip-venv libnvrtc 12.9, no
+system install); direct CUDA Q4_K/Q5_K/Q6_K GEMV compiled at
+runtime by NVRTC via cudarc 0.19.10 (spike-only, correctness vs
+CPU `dot_row`) reaches byte-weighted median 8.42 ms/token
+(61.7 GB/s; five full runs 8.17–8.62 ms) — the same ≤7.5 ms
+milestone as (a3) is not met, converging with the wgpu gemv2
+plateau within noise (not a second gated attempt; failure #1
+stands). Next founder pick: (c) renegotiate ≥100 tok/s @2k vs
+(b2) deeper CUDA redesign commitment.
 
 ### P5 — Server and integration (S9)
 

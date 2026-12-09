@@ -393,3 +393,29 @@ unchanged, production routing unchanged (gemv2 spike-only).
 Next founder pick (ADR 0012): (b) cudarc ADR+spike vs
 (c) renegotiate. Evidence: `/var/tmp/opencode/p4-a3-spike/`.
 
+## P4 cudarc spike (Session 15, ADR 0013)
+
+Founder picked (b) at the Session 15 approval gate: direct CUDA
+GEMV kernels (Q4_K/Q5_K/Q6_K, packed layouts mirroring
+`quant.rs`) compiled at runtime by NVRTC via cudarc 0.19.10
+(spike-only behind the `cuda-spike` feature; libnvrtc 12.9 from
+a user-local pip venv, no toolkit installed, no production
+routing change), against the same ≤7.5 ms/token byte-weighted
+milestone as ADR 0012, correctness vs CPU `dot_row`. Bounded
+sweep (10 configurations, 11 measurements: naive thread-per-element 36.30 ms and
+shared-scale hoist 36.96 ms smoke — both discarded; warp-per-row
+redesign 10.25 ms smoke; + unroll 4 9.14 ms; block 128/512
+smoke 8.40/8.27 ms; cache hints adopted at 8.40 ms full; unroll 2
+discarded at 8.99 ms; Q6_K u32 path discarded at 8.67 ms).
+Final config (warp-per-row · unroll 4 · `__ldcs`/`__ldg` · Q6_K
+u16 assembly · block 512), full settings (tokens=64, batch 5,
+sync 12), five runs: **8.17–8.62 ms/token, median 8.42 ms
+(61.7 GB/s)**; per-dtype batch Q6_K 60.2–61.7, Q5_K 59.9–62.1,
+Q4_K 59.1–68.6 GB/s; byte-weighted sync 9.79–10.39 ms/token;
+cosine vs CPU printed 1.000000 in every run. **Milestone not
+met** — CUDA converges with the tuned wgpu gemv2 plateau
+(61.9 GB/s, ADR 0012) within noise. Not a second gated attempt;
+P4 stays at failure #1, VRAM PASS unchanged. Next founder pick
+(ADR 0013): (c) renegotiate vs (b2) deeper CUDA redesign
+commitment. Evidence: `/var/tmp/opencode/p4-cudarc-spike/`.
+

@@ -6,6 +6,22 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 15, P4 cudarc spike, ADR 0013)
+
+- `crates/engine/examples/cuda_gemv_spike.{rs,cu}`: direct CUDA
+  Q4_K/Q5_K/Q6_K GEMV spike behind the optional `cuda-spike`
+  feature (cudarc `=0.19.10`, NVRTC runtime compilation from a
+  user-local pip venv; no toolkit installed, production
+  routing unchanged). Founder-picked (b) with the ADR 0012
+  ≤7.5 ms/token byte-weighted milestone carried over:
+  bounded 10-configuration sweep, final config byte-weighted median
+  **8.42 ms/token (61.7 GB/s)**, five full runs 8.17–8.62 ms,
+  cosine vs CPU `dot_row` 1.000000 — milestone not met, CUDA
+  converges with the wgpu gemv2 plateau (ADR 0012). Not a
+  second gated attempt; P4 stays at failure #1. Next founder
+  pick: renegotiate vs deeper CUDA redesign commitment (ADR
+  0013).
+
 ### Added (Session 12, P4 perf sync-removal spike, ADR 0010)
 
 - `crates/engine/examples/gpu_sync_spike.rs`: sync `matvec` vs
