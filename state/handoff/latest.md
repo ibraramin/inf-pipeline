@@ -89,10 +89,11 @@ user-facing visual surface changed.
 
 ## Risks and blockers
 
-- **Founder P4 perf next pick pending** ((c) renegotiate
-  vs (b3-2) attention spike vs (d) native-Vulkan stack,
-  per ADR 0016) — blocks closing P4 and any second
-  gated attempt / P5 GPU claim, not other work.
+- **P4 perf pick DECIDED (c) renegotiate** 2026-12-10
+  (founder-delegated; see Next actions) — execution
+  (founder NORTH-STAR edit + ADR 0017) pending next
+  session; until it lands, failure #1 stands and no
+  P5 GPU claim, though other work is unblocked.
 - Three kernel structures now miss decode-shaped lines
   (batch gemv2, CUDA warp-per-row, single-token gemv1);
   the subgroup lever is blocked in Naga 31; attention
@@ -116,12 +117,16 @@ user-facing visual surface changed.
 
 ## Next actions
 
-1. **Founder P4 perf next pick** — (c) renegotiate
-   ≥100 tok/s @2k vs (b3-2) attention-rewrite spike
-   (necessary, not sufficient) vs (d) subgroup-capable
-   native-Vulkan stack spike (`docs/adr/0016-p4-b3-gemv1-kill.md`
-   §Consequences). Required before any second
-   perf-gate attempt.
+1. **P4 closeout via (c) — DECIDED 2026-12-10**
+   (founder delegated the ADR 0016 pick to the
+   orchestrator; recorded in `session-state.json`
+   decisions). Next session: (1) founder applies the
+   `NORTH-STAR.md:50` edit (target → "stretch:
+   ≥100 tok/s (not a v1.0 gate; ADR 0017)"); (2) ADR 0017
+   closes P4 on parity+VRAM, failure #1 retained;
+   (3) roadmap/BENCHMARKS/CHANGELOG/state updates,
+   task gate + panel, commit. (d) native-Vulkan =
+   deferred stretch, recorded not dropped.
 2. P5 (server/integration) may proceed on CPU parity
    evidence; it must not claim the ≥100 tok/s GPU gate.
 3. Fetch Qwen3-Embedding-0.6B before P6; schedule

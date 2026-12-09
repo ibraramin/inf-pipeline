@@ -39,12 +39,12 @@ Work in `Inf-Pipeline-Fixed/` only.
 
 ## Next
 
-1. **Founder P4 perf next pick (ADR 0016 §Consequences):**
-   (c) renegotiate ≥100 tok/s @2k (schedule) vs
-   (b3-2) attention-rewrite spike (necessary, not
-   sufficient) vs (d) subgroup-capable native-Vulkan
-   stack spike (north-star wgpu-contract clarification).
-   Required before any second gated attempt / P5 GPU claim.
+1. **P4 closeout via (c) — DECIDED 2026-12-10**
+   (founder-delegated orchestrator pick, recorded in
+   session-state): founder applies NORTH-STAR.md:50
+   edit ("stretch: ≥100 tok/s (not a v1.0 gate;
+   ADR 0017)"), then ADR 0017 closes P4 on
+   parity+VRAM. (d) native-Vulkan = deferred stretch.
 2. P5 (server/integration) on CPU evidence; fetch
    Qwen3-Embedding-0.6B before P6; AVX-512/NEON need hardware.
 3. Schedule re-estimate for P5–P10 (audit follow-up, still
