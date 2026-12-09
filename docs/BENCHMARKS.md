@@ -336,3 +336,27 @@ spike vs wgpu GEMV kernel-rewrite spike vs renegotiate. Evidence:
 perf attempt; the P4 gate stays open at failure #1, VRAM PASS
 unchanged.
 
+## P4 a2 GEMV kernel-rewrite spike (Session 13, ADR 0011)
+
+Founder picked (a2) at the Session 13 approval gate: bounded WGSL
+GEMV rewrite, pre-stated milestone ≥52 GB/s effective streaming on
+the ADR 0010 spike tensors. gemv2 kernels (superblock-cooperative:
+WG64, 16 threads/superblock, 8 rows/workgroup, SWAR decode, scales
+once per chunk; spike-only `matvec_gemv2`, production routing
+unchanged) reach batch **54.8–61.9 GB/s** on token_embd Q6_K
+(208,588,800 B; current 11.0–11.4) and **55.1–59.3 GB/s** on
+attn_qkv Q5_K (4,325,376 B; current 7.6–7.8), cosine 1.000000,
+across 4 runs + per-dtype — milestone PASS on both mandatory tensors. Largest
+Q4_K tensor (blk.3 attn_q, 2,359,296 B): **48.29 GB/s** batch
+(current 6.92), below the line. Per-dtype byte totals (script
+cross-checked against the 521,555,200 B/token total): Q6_K
+246,435,840 B, Q4_K 168,689,664 B, Q5_K 103,809,024 B,
+F32+Q8_0 2,620,672 B (no gemv2 variant). Byte-weighted GEMV-only
+bound at per-dtype batch rates: 9.30–9.87 ms/token ≈ 99–105 tok/s
+*before* attention@2k/GDN/host time — the gate is not proven, and
+reaching it with ~2.5 ms of non-GEMV headroom needs ≥69 GB/s
+byte-weighted. Not a second gated attempt; P4 stays open at
+failure #1, VRAM PASS unchanged. Next founder pick in ADR 0011
+(orchestrator recommends a bounded tuning round (a3) first).
+Evidence: `/var/tmp/opencode/p4-a2-spike/`.
+

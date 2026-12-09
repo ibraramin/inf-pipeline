@@ -176,7 +176,16 @@ sync-removal-only (kernel throughput 7.7–11.1 GB/s effective on Qwen3.5 tensor
 readback latency) — kill criterion fired, that redesign as scoped
 is rejected (not a second gated attempt; gate still failure #1).
 Next founder pick: cudarc ADR+spike vs wgpu GEMV kernel-rewrite
-spike vs renegotiate.
+spike vs renegotiate. **Session 13 a2 spike (ADR 0011):** founder
+picked the kernel-rewrite spike; gemv2 superblock kernels pass the
+pre-stated ≥52 GB/s milestone on embed Q6_K (54.8–60.3 GB/s) and
+attn_qkv Q5_K (56.7–59.3 GB/s) batch, cosine 1.000000 — but the
+largest real Q4_K tensor streams 48.29 GB/s and the byte-weighted
+GEMV-only bound is 9.3–9.8 ms/token (~99–105 tok/s before
+attention@2k/GDN/host), so the gate is not proven (not a second
+gated attempt; failure #1 stands). Next founder pick: (a3) gemv2
+tuning to ≤7.5 ms/token byte-weighted vs device-resident redesign
+now vs cudarc vs renegotiate.
 
 ### P5 — Server and integration (S9)
 

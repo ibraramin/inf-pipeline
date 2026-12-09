@@ -3,10 +3,10 @@
   "project": "Inf-Pipeline",
   "goal": "A fully local AI workspace proving the whole LLM pipeline: from-scratch Rust inference engine (CPU + wgpu GPU) for Qwen3.5-0.8B, citation-grounded RAG, Tauri desktop app, Windows/Linux installers, config-first customization \u2014 every claim backed by a runnable parity, benchmark or evaluation gate.",
   "north_star_ref": "docs/NORTH-STAR.md",
-  "current_phase": "P4 perf spike done (ADR 0010): sync-removal-only redesign rejected by kill criterion - founder pick b/a2/c pending - P4 open on perf item only",
-  "phase_status": "p4_perf_spike_kill_fired_founder_pick_pending",
-  "sessions_completed": 12,
-  "sessions_since_alignment_audit": 2,
+  "current_phase": "P4 a2 GEMV-rewrite spike done (ADR 0011): milestone pass on mandatory tensors, gate not proven (byte-weighted GEMV-only ~99-105 tok/s, Q4_K 48.29 GB/s) - founder pick a3/redesign/b/c pending - P4 open on perf item only",
+  "phase_status": "p4_a2_spike_milestone_pass_founder_pick_pending",
+  "sessions_completed": 13,
+  "sessions_since_alignment_audit": 3,
   "last_alignment_audit": "2026-12-09",
   "decisions": [
     "2026-12-08: New monorepo Inf-Pipeline; engine crate derives from tiny-infer (MIT, attribution in THIRD-PARTY.md) \u2014 ADR 0001.",
@@ -74,7 +74,10 @@
     "2026-12-09: P4b-b landed (3267b22 + 216982e + c05b9e5): CPU chunked GDN prefill (chunk-64 triangular solve, f64; outputs+state within 1e-4*max(1,max|ref|) of recurrent; GPU sessions stay recurrent), batched-token WGSL GEMM for qwen3 matvec_multi (Qwen3 GPU parity 0.996688 fallback stamped 0), embed() surfaces gpu_init_error, per-layer INFL v2 dump harness (CPU-vs-GPU 24 layers >=0.999076, no divergence), parity.sh stamps cpu_fallback_matvecs (numbered-line parse + unknown hardening). 138 tests under INF_REQUIRE_GPU=1, fmt/clippy/modes/bench/perf-check PASS. Panel closed: R1/R2/Q1/Q2 + fresh lanes APPROVE/APPROVED after fixes, zero blockers.",
     "2026-12-09: P4 perf gate tok/s NOT met on the first gated attempt: GPU decode median 4.80 tok/s (4.86/3.73/4.80, short-prompt runs; per-op blocking readbacks dominate) vs >=100 @2k; VRAM PASS 1541 MiB per-process <2GB at the 8192 KV cap; TTFT@2k unmeasured. P4a/P4b-a numbers were informative-only, so this is failure #1 - founder decision pending (wgpu sync-removal redesign vs cudarc fallback ADR vs renegotiate) before any second gated attempt; no silent CPU-only flagship.",
     "2026-12-09: Founder P4 perf pick = (a) wgpu sync-removal redesign, spike-first form proposed at S12 approval gate: bounded ablation with pre-agreed kill criterion (sync-removal-only upper-bound projection <100 tok/s => reject as scoped), before committing to the architectural redesign.",
-    "2026-12-09: P4 sync-removal spike result (ADR 0010, gpu_sync_spike): kill criterion FIRED. Qwen3.5-0.8B Q4_K_M projected upper bound 14.9 tok/s median (r1 15.0, r2 14.9) (embed Q6_K 21.2, attn_qkv Q5_K 14.8-15.0, two runs agree); Qwen3-0.6B 31.5. Batched GEMV ~ sync GEMV per token (7.7-11.1 GB/s effective on Qwen3.5 tensors vs >=52 GB/s needed for 100 tok/s at 521,555,200 tensor bytes/token) - kernel throughput, not readback latency, binds GEMV. Non-GEMV census: rmsnorm 0.062ms, rope 0.062ms, attention@127 0.205ms, GDN step/head 0.326ms (~94ms/token over ~288 per-head steps). Spike is not a second gated attempt; P4 gate stays failure #1. Next founder pick: cudarc ADR+spike vs wgpu GEMV kernel-rewrite spike vs renegotiate."
+    "2026-12-09: P4 sync-removal spike result (ADR 0010, gpu_sync_spike): kill criterion FIRED. Qwen3.5-0.8B Q4_K_M projected upper bound 14.9 tok/s median (r1 15.0, r2 14.9) (embed Q6_K 21.2, attn_qkv Q5_K 14.8-15.0, two runs agree); Qwen3-0.6B 31.5. Batched GEMV ~ sync GEMV per token (7.7-11.1 GB/s effective on Qwen3.5 tensors vs >=52 GB/s needed for 100 tok/s at 521,555,200 tensor bytes/token) - kernel throughput, not readback latency, binds GEMV. Non-GEMV census: rmsnorm 0.062ms, rope 0.062ms, attention@127 0.205ms, GDN step/head 0.326ms (~94ms/token over ~288 per-head steps). Spike is not a second gated attempt; P4 gate stays failure #1. Next founder pick: cudarc ADR+spike vs wgpu GEMV kernel-rewrite spike vs renegotiate.",
+    "2026-12-09: Founder P4 perf pick = (a2) wgpu GEMV kernel-rewrite spike at the Session 13 approval gate (research-first: llama.cpp Vulkan mul_mat_vec superblock pattern, wgpu 31 limits, 3050M peak 192 GB/s so 52 GB/s = 27% of peak; no CUDA toolkit present on this machine: nvcc not found). Pre-stated milestone: >=52 GB/s effective batch streaming on token_embd Q6_K + attn_qkv Q5_K, cosine >0.999; spike-only (no production routing change).",
+    "2026-12-09: P4 a2 spike result (ADR 0011, gpu_gemv_spike, gemv2 superblock kernels WG64/16 threads-per-superblock/8 rows-per-WG/SWAR): milestone PASS on both mandatory tensors across 4 runs + per-dtype (embed Q6_K batch 54.84-61.92 GB/s, attn_qkv Q5_K 55.1-59.3, cosine 1.000000; current kernels 11.0-11.4 / 7.6-7.8). Largest real Q4_K tensor measured 48.29 GB/s batch (below 52; 32% of tensor bytes). Byte-weighted GEMV-only bound 9.30-9.87 ms/token (98.7-104.5 tok/s incl. F32/Q8_0 assumption) BEFORE attention@2k/GDN/host - gate NOT proven; >=69 GB/s byte-weighted needed for a 7.5 ms GEMV budget. Spike is not a second gated attempt; failure #1 stands. Next founder pick: (a3) gemv2 tuning round [orchestrator recommendation] vs device-resident redesign now vs cudarc vs renegotiate.",
+    "2026-12-09: Session 13 parallel review panel closed: round 1 R1 APPROVE, R2 CHANGES_REQUESTED (eager gemv2 pipelines could fail production init on a rejecting adapter), Q1 BLOCKED + Q2 CHANGES_REQUESTED (evidence persistence/provenance), fresh CHANGES_REQUESTED (ADR projection range excluded post-fix run). Fixes: gemv2 pipelines optional/non-fatal at init + doc(hidden) matvec_gemv2 + F32/BF16 unsupported asserts; persisted git-scope-final.txt; clean byte-weighted.txt; timestamped task gate with code hashes (OK 4/4, 139 tests); ADR range corrected to 109.7-113.3 tok/s across five final-config runs. Reconfirmation: R2 APPROVED, Q1 APPROVED, Q2 APPROVED, fresh APPROVE; zero unresolved blockers. Residual non-blocking note: adapter pipeline-validation failure behavior unexercised (3050M evidence only)."
   ],
   "open_risks": [
     "Gated DeltaNet correctness (fp32 gates/state, conv tap order, chunk vs recurrent equivalence) \u2014 mitigated by llama.cpp parity and an equivalence test; fallback to recurrent-only prefill if needed (P3).",
@@ -109,7 +112,8 @@
     "P4 perf decision pending founder (docs/parity/p4b-b-gate.md): tok/s gate failed first gated attempt at 4.80 tok/s median - options are wgpu device-resident redesign, cudarc fallback ADR (north-star 'no CUDA-only' clarification needed), or scope renegotiation; P5 must not claim the GPU perf gate.",
     "GPU chunked GDN prefill and qwen3 prefill attention/norms/RoPE remain unimplemented (CPU chunked path + GEMM projections only); GEMM multi-token unit evidence covers Q4_K/Q8_0 only, other dtypes share the verified dispatch without a dedicated multi-token test.",
     "P4 perf: sync-removal-only wgpu redesign rejected by spike kill criterion (ADR 0010) - any GPU path must first prove >=52 GB/s effective GEMV weight streaming on the 3050M (current WGSL GEMV 7.7-11.1 GB/s on Qwen3.5 tensors, 13.8 GB/s best observed); cudarc and wgpu-kernel-rewrite both unproven on this criterion. Founder pick pending; P5 must not claim the GPU perf gate.",
-    "Either GPU path still needs: batched-per-layer GDN dispatch (today per-head step syncs ~94ms/token), persistent activation buffers (rmsnorm/rope/attention/GDN upload fresh buffers + per-readback staging allocation), and a host-op inventory (conv/L2-norm/gates/sampling) - none measured in the spike's optimistic bound."
+    "Either GPU path still needs: batched-per-layer GDN dispatch (today per-head step syncs ~94ms/token), persistent activation buffers (rmsnorm/rope/attention/GDN upload fresh buffers + per-readback staging allocation), and a host-op inventory (conv/L2-norm/gates/sampling) - none measured in the spike's optimistic bound.",
+    "P4 a2 spike (ADR 0011): gemv2 passes the pre-stated >=52 GB/s milestone on Q6_K embed + Q5_K attn_qkv (batch metric, 4 runs + per-dtype) but largest real Q4_K tensor streams 48.29 GB/s and byte-weighted GEMV-only time is 9.30-9.87 ms/token (98.7-104.5 tok/s before attention@2k/GDN/host) - a device-resident redesign at current gemv2 rates credibly misses the gate once non-GEMV time is added (>=69 GB/s byte-weighted needed for a 7.5ms GEMV budget). F32/Q8_0 bytes (0.5%) have no gemv2 variant. Founder pick a3/redesign/b/c pending; P5 must not claim the GPU perf gate."
   ],
   "blocked_by": [],
   "next_actions": [
@@ -134,7 +138,9 @@
     "crates/engine/examples/dump_layers.rs + scripts/parity/compare_layers.py + INFL v2 in crates/engine/src/parity.rs (per-layer dump harness, P4b-b)",
     "/var/tmp/opencode/p4b-b/evidence/ (138 tests, clippy, fmt, parity logs, fallback-stamps, modes/bench/perf-check, gpu-gen runs, vram-sample3, dump-layers bins + compare) and /var/tmp/opencode/parity/*p4bb*/",
     "Founder P4 perf next pick (ADR 0010): (b) cudarc fallback ADR+spike (north-star 'no CUDA-only' clarification; cudarc additional to wgpu) vs (a2) wgpu GEMV kernel-rewrite spike (>=52 GB/s effective milestone) vs (c) renegotiate >=100 tok/s @2k target. Required before any second gated perf attempt or P5 GPU claim.",
-    "P4 spike evidence: crates/engine/examples/gpu_sync_spike.rs + /var/tmp/opencode/p4-spike/ (gpu-sync-spike{,-r2}.txt, gpu-sync-spike-qwen3.txt, decode confirmation 4.79 tok/s, workspace-tests-summary 138 passed)."
+    "P4 spike evidence: crates/engine/examples/gpu_sync_spike.rs + /var/tmp/opencode/p4-spike/ (gpu-sync-spike{,-r2}.txt, gpu-sync-spike-qwen3.txt, decode confirmation 4.79 tok/s, workspace-tests-summary 138 passed).",
+    "Founder P4 perf next pick (ADR 0011): (a3) gemv2 tuning round (target byte-weighted GEMV <=7.5 ms/token, >=69 GB/s over quantized bytes incl. Q4_K) [orchestrator recommendation] vs device-resident redesign now vs (b) cudarc ADR+spike vs (c) renegotiate. Required before any second gated perf attempt or P5 GPU claim.",
+    "P4 a2 spike evidence: crates/engine/examples/gpu_gemv_spike.rs + gemv2_{q4_k,q5_k,q6_k}.wgsl + spike-only matvec_gemv2 (production routing unchanged) + /var/tmp/opencode/p4-a2-spike/ (gpu-gemv-spike{,-r2,-orchestrator,-perdtype}.txt, dtype-bytes.txt, byte-weighted.txt, 139 tests)."
   ],
   "artifacts": [
     "docs/NORTH-STAR.md (founder-approved)",
@@ -207,7 +213,10 @@
     "/var/tmp/opencode/p4b/evidence/ (workspace-tests-full 127, fmt-clippy, gpu-gen)",
     "docs/adr/0010-p4-perf-spike.md (founder pick (a) spike-first; kill criterion fired; sync-removal-only rejected)",
     "crates/engine/examples/gpu_sync_spike.rs (sync-vs-batched GEMV ablation + --ops-bench census)",
-    "/var/tmp/opencode/p4-spike/ (spike runs r1/r2 + qwen3 corroboration + baseline decode + tests summary)"
+    "/var/tmp/opencode/p4-spike/ (spike runs r1/r2 + qwen3 corroboration + baseline decode + tests summary)",
+    "docs/adr/0011-p4-gemv2-spike.md (founder pick (a2); milestone pass on mandatory tensors, Q4_K 48.29 GB/s below line, byte-weighted GEMV-only bound ~99-105 tok/s, gate not proven)",
+    "crates/engine/examples/gpu_gemv_spike.rs + crates/engine/src/backend/shaders/gemv2_{q4_k,q5_k,q6_k}.wgsl + spike-only WgpuBackend::matvec_gemv2 (gemv2 superblock kernels; production matvec/matvec_multi routing unchanged)",
+    "/var/tmp/opencode/p4-a2-spike/ (spike runs r1/r2/orchestrator/per-dtype, dtype byte totals, byte-weighted bound, 139-test + fmt/clippy/task-gate logs)"
   ],
   "last_updated": "2026-12-09"
 }
