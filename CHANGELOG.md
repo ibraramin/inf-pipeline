@@ -6,6 +6,40 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 10, P4b-a GPU attention + GDN)
+
+- GPU attention decode (`attention_decode.wgsl`) on the `KvStore`
+  trait: one workgroup per query head, grouped heads
+  (`kv_head = h / group`), parallel softmax into a lazily grown
+  scores scratch, and the Qwen3.5 sigmoid output gate in-kernel;
+  `KvStore` gained `truncate` + `attention_decode`, with
+  `CpuKvStore` as the reference implementation.
+- GPU GDN recurrent delta step (`gdn_step.wgsl`) behind a per-layer
+  `GdnStore` trait (`Backend::reserve_gdn`): decay → delta → rank-1
+  update → output, grouped q/k (`head % groups`), f32 GPU
+  accumulation vs f64 on CPU (disclosed); `CpuGdnStore` reference.
+  `GdnStore::reset` zeroes state first, unconditionally, then
+  surfaces pending errors; session `gpu_init_error` is sticky
+  across resets (poisoning, no silent CPU degradation).
+- Engine wiring: big RMSNorms (Qwen3.5 attn/post/output, Qwen3
+  decode attn/ffn/output), strided `Backend::rope` (`head_stride`,
+  incl. Qwen3.5 `[q | gate]` queries), and a GPU KV mirror capped
+  at 8192 positions in Qwen3.5 (full) and Qwen3 decode (host
+  `block_forward` prefill with counted `matvec_multi`, then
+  prefill→decode KV sync). Backend kernel errors propagate. Still
+  host: per-head QK norms, embedding dequant, GDN
+  conv/gates/L2/gated-norm, Qwen3 prefill norms/RoPE/attention,
+  sampling.
+- Parity vs llama.cpp `5c28615`: GPU BF16 min cosine 0.999994
+  (top-1 5/5, chat 0.999990); GPU Q4_K_M r2 0.998785 (top-1 5/5,
+  chat 0.998978; ADR 0009 floor 0.99); CPU Q4_K_M identical
+  (0.998932). Tests: 127 workspace passed under
+  `INF_REQUIRE_GPU=1` (119 lib, 24 backend); fmt/clippy clean. GPU
+  tok/s informative only (5.00 @64tok, 4.96 @32tok — per-step small
+  dispatches + readbacks); chunked prefill + ≤1e-4 equivalence,
+  GEMM/GPU prefill, per-layer dumps, and the ≥100 tok/s + VRAM
+  perf gate are deferred to P4b-b — see `docs/parity/p4b-a-gate.md`.
+
 ### Added (Session 9, P4a wgpu foundations)
 
 - Pluggable backend (`crates/engine/src/backend/`): `Backend`/`KvStore`

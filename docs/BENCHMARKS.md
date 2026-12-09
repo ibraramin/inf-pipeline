@@ -257,3 +257,31 @@ CPU-only script, Qwen3-0.6B Q4_K_M, 128 tokens, loaded-ish):
 `scripts/perf-check.sh` with `THREADS=16`: PASS (fused/dequant
 ratios within 50%).
 
+## P4b-a — GPU attention + GDN decode (Session 10)
+
+Gate report: `docs/parity/p4b-a-gate.md` (code commit `b0abd9e`).
+Parity vs llama.cpp `5c28615` (per-position methodology): GPU BF16
+min final cosine 0.999994 (top-1 5/5, chat 0.999990; strict 0.999
+floor); GPU Q4_K_M r2 min 0.998785 (top-1 5/5, chat 0.998978; ADR
+0009 floor 0.99); CPU Q4_K_M regression unchanged (0.998932, 5/5,
+chat 0.998750). Fallback-zero on the Qwen3.5 GPU path is deduced
+from CLI stderr, not stamped in the parity report (carried caveat;
+see the gate report). Unit gates: GPU attention vs CPU store cosine
+> 0.99999, GPU GDN 3-step out/state > 0.9999 (observed 1.0 for
+both); 127 workspace tests passed under `INF_REQUIRE_GPU=1`.
+
+**GPU decode (informative only — no perf gate claim):** CLI on the
+RTX 3050M with `--backend wgpu`: 5.00 tok/s at 64 tokens, 4.96 tok/s
+at 32 tokens (`/var/tmp/opencode/p4b/evidence/gpu-gen-stderr.txt`).
+These numbers are *below* P4a's because each attention/GDN step is
+a small per-head dispatch with fresh buffer uploads and a blocking
+readback; reducing that synchronisation is the P4b-b perf work, and
+the ≥100 tok/s @2k + VRAM < 2 GB @8k gate stays deferred to P4b-b.
+No VRAM @8k figure is claimed here either (the 8192-position GPU KV
+cap and its caveat are in the gate report).
+
+**CPU numbers unchanged (reference):** CPU parity identical to
+P3/P4a (above); CPU CLI 32.79 tok/s at 32 tokens. The CPU bench
+series and perf-check results recorded under P2/P3/P4a above are
+unmodified by P4b-a.
+

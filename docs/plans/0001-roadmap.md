@@ -154,7 +154,10 @@ suballocation, quantized GEMV, trait-level RMSNorm/RoPE/KV, and the
 The remainder — attention decode/prefill kernels, GDN recurrent +
 chunked kernels, GEMM/GPU prefill, engine wiring of RMSNorm/RoPE/KV,
 per-layer dumps, and the ≥100 tok/s @2k + VRAM < 2 GB @8k perf
-gate — is P4b. The gate text above is unchanged.
+gate — is P4b. The gate text above is unchanged. P4b-a then landed
+attention decode + the GDN recurrent step in `b0abd9e` (see
+`docs/parity/p4b-a-gate.md`); chunked prefill, GEMM/GPU prefill,
+per-layer dumps, and the perf gate remain P4b-b.
 
 ### P5 — Server and integration (S9)
 

@@ -3,10 +3,10 @@
   "project": "Inf-Pipeline",
   "goal": "A fully local AI workspace proving the whole LLM pipeline: from-scratch Rust inference engine (CPU + wgpu GPU) for Qwen3.5-0.8B, citation-grounded RAG, Tauri desktop app, Windows/Linux installers, config-first customization \u2014 every claim backed by a runnable parity, benchmark or evaluation gate.",
   "north_star_ref": "docs/NORTH-STAR.md",
-  "current_phase": "P4a done (0a08206) \u2014 P4b (attention/GDN/GEMM/perf) next",
-  "phase_status": "p4a_done_p4b_next",
-  "sessions_completed": 9,
-  "sessions_since_alignment_audit": 9,
+  "current_phase": "P4b-a done (b0abd9e) \u2014 P4b-b (chunked/GEMM/dumps/perf) next",
+  "phase_status": "p4b_a_done_p4b_b_next",
+  "sessions_completed": 10,
+  "sessions_since_alignment_audit": 10,
   "last_alignment_audit": "2026-12-08",
   "decisions": [
     "2026-12-08: New monorepo Inf-Pipeline; engine crate derives from tiny-infer (MIT, attribution in THIRD-PARTY.md) \u2014 ADR 0001.",
@@ -66,7 +66,10 @@
     "2026-12-09: ADR 0009 (founder-delegated disposition of all Q1 gate items): Q4_K_M gated at cosine >=0.99 with BF16 strict >=0.999 as the graph oracle; chunk-64 prefill deferred with its <=1e-4 item (recurrent ships); MTP cut for the 0.8B flagship (no nextn tensors; revisit only if a pin carries them); perf gate measured idle as median of >=3 repeats (met at 32.84 tok/s @16T). P3 closed under this disposition; P4 next. NORTH-STAR.md unchanged (founder-owned).",
     "2026-12-09: Session 9 opened in the stale Inf-Pipeline tree (S1 @a71c0fb); ground-truth check found the P3-closed base in sibling Inf-Pipeline-Fixed @2a0e4a7 and the session was moved there instead of re-deriving P1-P3. Founder approved the move + P4 split at the approval gate.",
     "2026-12-09: P4 split founder-approved: P4a foundations now (Backend trait, wgpu =31.0.1 device selection, slab weight upload, GPU KV, GEMV/RMSNorm/RoPE shaders, parity harness); attention/GDN/GEMM+GPU-prefill/per-layer dumps/perf+VRAM gates deferred to P4b. Landed in 0a08206; panel round2 R1/R2/Q1/Q2 + fresh all APPROVED.",
-    "2026-12-09: P4a engine contract: only single-vector matvec routes via Backend; unsupported dtypes and qwen3 matvec_multi prefill fall back to CPU explicitly (once-per-key log + cpu_fallback_count surfaced in CLI/dump_logits). Q5_K+BF16 GEMV added after panel round1 exposed 1692 Q5K fallbacks on Q4_K_M; final flagship fallback count 0. GPU parity BF16 0.999994/5-5, Q4_K_M 0.998880/4-5 (ADR 0009 floors); CPU parity bit-identical to P3."
+    "2026-12-09: P4a engine contract: only single-vector matvec routes via Backend; unsupported dtypes and qwen3 matvec_multi prefill fall back to CPU explicitly (once-per-key log + cpu_fallback_count surfaced in CLI/dump_logits). Q5_K+BF16 GEMV added after panel round1 exposed 1692 Q5K fallbacks on Q4_K_M; final flagship fallback count 0. GPU parity BF16 0.999994/5-5, Q4_K_M 0.998880/4-5 (ADR 0009 floors); CPU parity bit-identical to P3.",
+    "2026-12-09: Session 10 continued in the same session per founder instruction (cache low) instead of /new; alignment audit counter was 9 at start (<10, not due), now 10 \u2014 audit due at Session 11 start.",
+    "2026-12-09: P4b-a landed (b0abd9e): GPU attention-decode + GDN recurrent delta kernels behind KvStore/GdnStore traits, big-norm/RoPE/KV wiring in qwen35+qwen3 decode, per-layer GDN stores, 8192-position GPU KV session cap. Panel round2 unanimous APPROVED after fixes (qwen3 ffn_norm routing, GDN reset zero-first + sticky poison). GPU parity BF16 0.999994/5-5, Q4_K_M 0.998785/5-5; CPU identical.",
+    "2026-12-09: GDN 'counted fallback if mismatch' interpreted as dev-time tolerance gating (unit tests vs CPU store >0.9999 + parity gates); runtime mismatch detection would need shadow CPU state and is not implementable in scope \u2014 errors propagate instead (Q1 round2 accepted with reasoning recorded)."
   ],
   "open_risks": [
     "Gated DeltaNet correctness (fp32 gates/state, conv tap order, chunk vs recurrent equivalence) \u2014 mitigated by llama.cpp parity and an equivalence test; fallback to recurrent-only prefill if needed (P3).",
@@ -94,7 +97,9 @@
     "P3 roadmap gate as written is not passed (Q1 BLOCKED): chunk-64 <=1e-4 untested, Q4_K_M strict 0.999 missed by 0.00007, MTP absent; perf gate load-sensitive. Closing P3 verbatim needs kernel work and/or a founder rewording decision.",
     "P4a GPU tok/s is informative only (13.80 tok/s 128tok CLI, per-matvec sync); the >=100 tok/s @2k + VRAM<2GB@8k gate, GDN/attention kernels, chunked prefill <=1e-4, and per-layer dumps are all P4b \u2014 perf failure twice triggers the cudarc fallback decision per roadmap.",
     "Q4_K_M GPU parity top-1 is exactly at the 4/5 floor (case 0 mismatch 279 vs 7172); BF16 strict oracle (0.999994) carries graph correctness, per ADR 0009.",
-    "Parity report.txt stamps backend but not the fallback count (stderr only, printed when >0); P4b minor: capture dumper stderr or always print count."
+    "Parity report.txt stamps backend but not the fallback count (stderr only, printed when >0); P4b minor: capture dumper stderr or always print count.",
+    "P4b-b remainder: chunked GDN prefill (<=1e-4 equivalence open), GEMM/GPU prefill, per-layer dumps, >=100 tok/s + VRAM<2GB@8k gate unmeasured (P4b-a GPU CLI ~5 tok/s due to per-step sync); CUDA fallback decision if perf fails twice.",
+    "GPU session KV capped at 8192 positions (min(context,8192)); exceeding it errors rather than falling back \u2014 raise only with VRAM evidence in P4b-b."
   ],
   "blocked_by": [],
   "next_actions": [
@@ -109,7 +114,10 @@
     "Optional: chunk-64 GDN prefill with the <=1e-4 recurrent-equivalence test.",
     "P4b: attention decode/prefill + GDN recurrent kernels on GPU (match CPU), then chunked prefill with the <=1e-4 recurrent-equivalence item; wire RMSNorm/RoPE/KV into engines; GPU prefill GEMM (qwen3 matvec_multi).",
     "P4b: per-layer dump parity harness (trace hooks + INFL v2) localizing first GPU/CPU divergence; measure VRAM @8k and >=100 tok/s Q4_K_M @2k idle-median on the 3050M; CUDA fallback decision if perf fails twice.",
-    "Fetch Qwen3-Embedding-0.6B before P6 (embedding sanity still on chat baseline); AVX-512/NEON still blocked on hardware."
+    "Fetch Qwen3-Embedding-0.6B before P6 (embedding sanity still on chat baseline); AVX-512/NEON still blocked on hardware.",
+    "Session 11 start: north-star alignment audit (counter >=10) before executing.",
+    "P4b-b: chunked GDN prefill + equivalence test; GPU prefill GEMM (qwen3 matvec_multi) + prefill attention; per-layer dump harness (INFL v2).",
+    "P4b-b perf gate: >=100 tok/s Q4_K_M @2k idle-median, VRAM <2GB @8k on 3050M; capture dump stderr in parity.sh (fallback count in report) as a minor."
   ],
   "artifacts": [
     "docs/NORTH-STAR.md (founder-approved)",
@@ -175,7 +183,11 @@
     "scripts/parity.sh BACKEND=wgpu support + report backend header",
     "docs/parity/p4a-gate.md (P4a gate report + panel outcome)",
     "/var/tmp/opencode/parity/qwen3.5-0.8b-{bf16,q4_k_m}-gpu-p4a-r3/ + qwen3.5-0.8b-q4_k_m-p4a-final-cpu/",
-    "/var/tmp/opencode/p4a/evidence/ (workspace-tests-r3, parity-cpu-final, gpu-check-full, gpu-gen-r3, bench-series, modes-check, perf-check)"
+    "/var/tmp/opencode/p4a/evidence/ (workspace-tests-r3, parity-cpu-final, gpu-check-full, gpu-gen-r3, bench-series, modes-check, perf-check)",
+    "crates/engine/src/backend/shaders/{attention_decode,gdn_step}.wgsl + KvStore/GdnStore traits (P4b-a, b0abd9e)",
+    "docs/parity/p4b-a-gate.md (P4b-a gate report + panel outcome)",
+    "/var/tmp/opencode/parity/qwen3.5-0.8b-{bf16,q4_k_m}-gpu-p4b-r2/ + qwen3.5-0.8b-q4_k_m-p4b-r2-cpu/",
+    "/var/tmp/opencode/p4b/evidence/ (workspace-tests-full 127, fmt-clippy, gpu-gen)"
   ],
   "last_updated": "2026-12-09"
 }
