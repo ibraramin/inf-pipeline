@@ -627,6 +627,38 @@ mod tests {
     }
 
     #[test]
+    fn infl_v2_reader_rejects_bad_magic() {
+        let path = temp_infl("badmagic");
+        let mut bytes = b"NOPE".to_vec();
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        let err = std::fs::write(&path, &bytes)
+            .map_err(|e| e.to_string())
+            .and_then(|()| read_infl_v2(&path).map(|_| ()).map_err(|e| e.to_string()))
+            .unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(err.contains("bad magic"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn infl_v2_reader_rejects_trailing_bytes() {
+        let path = temp_infl("trailing");
+        let err = write_infl_v2(&path, &[])
+            .and_then(|()| {
+                let mut bytes = std::fs::read(&path)?;
+                bytes.extend_from_slice(&[9, 9, 9]);
+                std::fs::write(&path, &bytes)?;
+                read_infl_v2(&path).map(|_| ())
+            })
+            .unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            err.to_string().contains("trailing bytes"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
     fn infl_v2_writer_rejects_data_shape_mismatch() {
         let path = temp_infl("mismatch");
         let _ = std::fs::remove_file(&path);
