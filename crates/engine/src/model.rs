@@ -64,6 +64,15 @@ impl<'a> ModelSession<'a> {
 impl Model {
     /// Memory-map `path` and build the runtime named by `general.architecture`.
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self, String> {
+        Self::load_with_backend(path, None)
+    }
+
+    /// Like [`Self::load`], optionally attaching a compute backend to the
+    /// runtime (single-vector matvecs dispatch through it in P4a).
+    pub fn load_with_backend<P: AsRef<Path>>(
+        path: P,
+        backend: Option<std::sync::Arc<dyn crate::backend::Backend>>,
+    ) -> Result<Self, String> {
         let gguf = Gguf::open(path).map_err(|e| e.to_string())?;
         let arch = gguf
             .meta()
@@ -71,17 +80,33 @@ impl Model {
             .unwrap_or("")
             .to_string();
         match arch.as_str() {
-            crate::arch::qwen3::ARCHITECTURE => Qwen3Engine::from_gguf(gguf)
-                .map(|engine| Self::Qwen3(Box::new(engine)))
-                .map_err(|e| e.to_string()),
-            crate::arch::qwen35::ARCHITECTURE => Qwen35Engine::from_gguf(gguf)
-                .map(|engine| Self::Qwen35(Box::new(engine)))
-                .map_err(|e| e.to_string()),
+            crate::arch::qwen3::ARCHITECTURE => {
+                let mut engine = Qwen3Engine::from_gguf(gguf).map_err(|e| e.to_string())?;
+                if let Some(backend) = backend {
+                    engine = engine.with_backend(backend);
+                }
+                Ok(Self::Qwen3(Box::new(engine)))
+            }
+            crate::arch::qwen35::ARCHITECTURE => {
+                let mut engine = Qwen35Engine::from_gguf(gguf).map_err(|e| e.to_string())?;
+                if let Some(backend) = backend {
+                    engine = engine.with_backend(backend);
+                }
+                Ok(Self::Qwen35(Box::new(engine)))
+            }
             other => Err(format!(
                 "unsupported architecture {other:?} (supported: {}, {})",
                 crate::arch::qwen3::ARCHITECTURE,
                 crate::arch::qwen35::ARCHITECTURE
             )),
+        }
+    }
+
+    /// Matvecs that fell back to CPU while a backend was attached (P4a).
+    pub fn cpu_fallback_count(&self) -> usize {
+        match self {
+            Self::Qwen3(engine) => engine.cpu_fallback_count(),
+            Self::Qwen35(engine) => engine.cpu_fallback_count(),
         }
     }
 

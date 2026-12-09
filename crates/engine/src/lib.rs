@@ -26,6 +26,7 @@
 #![warn(unsafe_code)]
 
 pub mod arch;
+pub mod backend;
 pub mod bench_support;
 pub mod chat;
 pub mod gguf;
@@ -43,6 +44,7 @@ pub use arch::qwen3::{
     Qwen3Engine, RerankIds, RERANK_DEFAULT_INSTRUCTION,
 };
 pub use arch::qwen35::{Qwen35Config, Qwen35Engine, Qwen35Error, Qwen35Session};
+pub use backend::{Backend, BackendInfo, CpuBackend, WgpuBackend};
 pub use gguf::{DType, Gguf, GgufError, GgufMeta, MetaValue, TensorInfo, TensorView};
 pub use model::{Model, ModelSession};
 pub use tokenizer::TokenizerAdapter;
@@ -51,4 +53,13 @@ pub use tokenizer::TokenizerAdapter;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Short capability summary for `inf --version` and diagnostics.
-pub const CAPABILITIES: &[&str] = &["gguf", "qwen3-cpu", "qwen35-cpu", "tokenizer", "parity"];
+/// This is the compiled-in feature list, not probed hardware: `"wgpu"`
+/// means the GPU backend code is built in, not that an adapter exists.
+pub const CAPABILITIES: &[&str] = &[
+    "gguf",
+    "qwen3-cpu",
+    "qwen35-cpu",
+    "tokenizer",
+    "parity",
+    "wgpu",
+];

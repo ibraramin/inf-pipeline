@@ -3,7 +3,10 @@
 # differential over the generated 200-string corpus.
 #
 # Usage: scripts/parity.sh [--skip-oracle-build] [--allow-oracle-drift]
-# Env:   MODEL TOKENIZER LLAMA_CPP OUT THREADS COSINE_FLOOR TOP1_MIN
+# Env:   MODEL TOKENIZER LLAMA_CPP OUT THREADS COSINE_FLOOR TOP1_MIN BACKEND
+# P4a note: with BACKEND=wgpu, prefill (matvec_multi) and unsupported-dtype
+# projections (e.g. Q4_0) may run on CPU; those fallbacks are counted and
+# printed to stderr by the engine/dumper.
 #
 # Artifacts are written under /var/tmp/opencode/parity/<run>/ by default.
 set -euo pipefail
@@ -21,6 +24,11 @@ OUT="${OUT:-/var/tmp/opencode/parity/$DEFAULT_RUN}"
 THREADS="${THREADS:-16}"
 COSINE_FLOOR="${COSINE_FLOOR:-0.999}"
 TOP1_MIN="${TOP1_MIN:-4}"
+BACKEND="${BACKEND:-cpu}"
+case "$BACKEND" in
+  cpu|wgpu) ;;
+  *) echo "parity: BACKEND must be cpu or wgpu, got '$BACKEND'" >&2; exit 2 ;;
+esac
 EXPECTED_ORACLE_COMMIT="5c28615b8266246ce5859320fad5ca622682e4aa"
 SKIP_BUILD=0
 ALLOW_DRIFT=0
@@ -87,7 +95,7 @@ python3 scripts/parity/compare_tokens.py "$OUT/tokens-oracle.txt" "$OUT/tokens-r
 "$ORACLE_BIN" --model "$MODEL" --ids-file "$OUT/prompt-ids.txt" \
   --out "$OUT/oracle.bin" --threads "$THREADS" --n-ctx 256
 target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/prompt-ids.txt" \
-  --out "$OUT/rust.bin"
+  --backend "$BACKEND" --out "$OUT/rust.bin"
 
 {
   echo "# parity report - $(basename "$MODEL")"
@@ -96,6 +104,7 @@ target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/prompt-ids
   echo "tokenizer: $TOKENIZER"
   echo "oracle: llama.cpp $COMMIT ($LLAMA_CPP)"
   echo "threads: $THREADS"
+  echo "backend: $BACKEND"
   echo "gate: final-position cosine >= $COSINE_FLOOR, top-1 >= $TOP1_MIN"
   echo
 } > "$OUT/report.txt"
@@ -118,7 +127,7 @@ python3 scripts/parity/compare_tokens.py "$OUT/chat-ids-oracle.txt" "$OUT/chat-i
 "$ORACLE_BIN" --model "$MODEL" --ids-file "$OUT/chat-ids-rust.txt" \
   --out "$OUT/chat-oracle.bin" --threads "$THREADS" --n-ctx 256
 target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/chat-ids-rust.txt" \
-  --out "$OUT/chat-rust.bin"
+  --backend "$BACKEND" --out "$OUT/chat-rust.bin"
 python3 scripts/parity/compare_logits.py "$OUT/chat-oracle.bin" "$OUT/chat-rust.bin" \
   --min-cases 1 --top1-min 1 --cosine-floor "$COSINE_FLOOR" >> "$OUT/chat-template-report.txt"
 

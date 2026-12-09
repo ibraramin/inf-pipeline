@@ -270,6 +270,9 @@ pub struct Qwen3Engine {
     /// When true, every projection dequantizes weights to f32 and dots in f32.
     /// Used by the P2 self-parity gate as the numerical reference.
     reference_f32: bool,
+    backend: Option<std::sync::Arc<dyn crate::backend::Backend>>,
+    backend_fallbacks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    fallback_logged: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Qwen3Engine {
@@ -363,6 +366,9 @@ impl Qwen3Engine {
             layers,
             rope,
             reference_f32: false,
+            backend: None,
+            backend_fallbacks: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            fallback_logged: std::sync::Mutex::new(std::collections::HashSet::new()),
         })
     }
 
@@ -375,6 +381,37 @@ impl Qwen3Engine {
     pub fn with_reference_math(mut self, enabled: bool) -> Self {
         self.reference_f32 = enabled;
         self
+    }
+
+    /// Route single-vector matvecs through `backend` (P4a: prefill stays CPU).
+    pub fn with_backend(mut self, backend: std::sync::Arc<dyn crate::backend::Backend>) -> Self {
+        self.backend = Some(backend);
+        self
+    }
+
+    /// Count/log a backend->CPU fallback in P4a (unsupported dtype or
+    /// prefill). Counter increments on every call; the stderr line prints
+    /// once per distinct `what`.
+    fn note_backend_fallback(&self, what: &str) {
+        self.note_backend_fallback_key(what, what);
+    }
+
+    fn note_backend_fallback_key(&self, key: &str, message: &str) {
+        self.backend_fallbacks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut logged = self
+            .fallback_logged
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if logged.insert(key.to_string()) {
+            eprintln!("backend: {message} on CPU (P4a fallback, counted)");
+        }
+    }
+
+    /// Number of matvecs that fell back to CPU while a backend was attached.
+    pub fn cpu_fallback_count(&self) -> usize {
+        self.backend_fallbacks
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Model hyper-parameters.
@@ -407,6 +444,29 @@ impl Qwen3Engine {
                 got: format!("input {} / output {}", x.len(), out.len()),
             });
         }
+        if !self.reference_f32 {
+            if let Some(backend) = &self.backend {
+                if !backend.supports_dtype(info.dtype) {
+                    // Explicit fallback: counted + logged once per dtype.
+                    self.note_backend_fallback_key(
+                        &format!("dtype {:?}", info.dtype),
+                        &format!("dtype {:?} tensor {}", info.dtype, info.name),
+                    );
+                } else {
+                    backend
+                        .matvec(
+                            &info.name,
+                            info.dtype,
+                            self.tensor_bytes(info),
+                            info.n_rows,
+                            x,
+                            out,
+                        )
+                        .map_err(Qwen3Error::Kernel)?;
+                    return Ok(());
+                }
+            }
+        }
         if self.reference_f32 {
             ops::matvec_dequant_weights(info.dtype, self.tensor_bytes(info), info.n_rows, x, out)
                 .map_err(Qwen3Error::Kernel)
@@ -417,6 +477,7 @@ impl Qwen3Engine {
     }
 
     /// Batched projection for prefill: `n_tokens` activation rows at once.
+    /// Stays on CPU in P4a even when a GPU backend is attached.
     fn matvec_multi(
         &self,
         info: &TensorInfo,
@@ -430,6 +491,9 @@ impl Qwen3Engine {
                 expected: format!("{} rows of {}", n_tokens, info.n_rows * info.n_cols),
                 got: format!("input {} / output {}", xs.len(), out.len()),
             });
+        }
+        if self.backend.is_some() && !self.reference_f32 {
+            self.note_backend_fallback("prefill matvec_multi");
         }
         if self.reference_f32 {
             for t in 0..n_tokens {

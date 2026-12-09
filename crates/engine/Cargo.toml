@@ -17,6 +17,10 @@ memmap2 = "0.9"
 rayon = "1.12"
 # tokenizer.json adapter; the Qwen pre-tokenizer needs a real regex engine.
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+# GPU backend (ADR 0002): wgpu defaults compile platform backends
+# (Vulkan/Metal/DX12/GL...); runtime selects PRIMARY (Vulkan/DX12) only.
+wgpu = "=31.0.1"
+pollster = "0.4"
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }

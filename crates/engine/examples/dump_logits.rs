@@ -18,6 +18,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process::ExitCode;
 
+use inf_engine::backend::{Backend, WgpuBackend};
 use inf_engine::model::Model;
 use inf_engine::parity::argmax;
 use inf_engine::TokenizerAdapter;
@@ -35,7 +36,28 @@ struct Args {
     prompt: Option<String>,
     system: Option<String>,
     thinking: bool,
+    backend: String,
     text_out: Option<String>,
+}
+
+fn backend_name(args: &Args) -> &str {
+    if args.backend.is_empty() {
+        "cpu"
+    } else {
+        &args.backend
+    }
+}
+
+fn load_model(args: &Args, path: &str) -> Result<Model, String> {
+    if backend_name(args) == "wgpu" {
+        let backend = std::sync::Arc::new(
+            WgpuBackend::new().map_err(|e| format!("cannot create wgpu backend: {e}"))?,
+        );
+        eprintln!("backend: wgpu ({})", backend.info().device_name);
+        Model::load_with_backend(path, Some(backend))
+    } else {
+        Model::load(path)
+    }
 }
 
 fn main() -> ExitCode {
@@ -81,6 +103,17 @@ fn parse_args() -> Result<Args, String> {
             "--tokenize" => args.tokenize = true,
             "--render-chat" => args.render_chat = true,
             "--thinking" => args.thinking = true,
+            "--backend" => {
+                let v = value("--backend", &mut it)?;
+                match v.as_str() {
+                    "cpu" | "wgpu" => args.backend = v,
+                    other => {
+                        return Err(format!(
+                            "bad value for --backend: {other:?} (expected cpu or wgpu)"
+                        ))
+                    }
+                }
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -153,7 +186,7 @@ fn render_chat(args: &Args, out: &str) -> Result<(), String> {
     // The default system prompt depends on the architecture (Qwen3 injects one,
     // Qwen3.5 does not), so pick the template from the model when one is given.
     let mut template = match args.model.as_deref() {
-        Some(path) => Model::load(path)?.chat_template(),
+        Some(path) => load_model(args, path)?.chat_template(),
         None => inf_engine::chat::ChatTemplate::new(),
     }
     .thinking(args.thinking);
@@ -189,7 +222,7 @@ fn dump_logits(args: &Args, out: &str) -> Result<(), String> {
         return Err("no cases: pass --ids or --ids-file".to_string());
     }
 
-    let engine = Model::load(model_path)?;
+    let engine = load_model(args, model_path)?;
     let n_vocab = engine.n_vocab();
     eprintln!(
         "rust: arch {} vocab {n_vocab} ctx {}",
@@ -236,5 +269,9 @@ fn dump_logits(args: &Args, out: &str) -> Result<(), String> {
         );
     }
     writer.flush().map_err(|e| e.to_string())?;
+    let fallbacks = engine.cpu_fallback_count();
+    if fallbacks > 0 {
+        eprintln!("backend: {fallbacks} CPU fallback matvec(s) in P4a (see log above)");
+    }
     Ok(())
 }

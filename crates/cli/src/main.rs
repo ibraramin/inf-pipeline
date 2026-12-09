@@ -71,6 +71,7 @@ fn usage() {
          \x20 --min-p F            default 0.0\n\
          \x20 --seed N             sampler seed\n\
          \x20 --thinking           enable the reasoning block\n\
+         \x20 --backend NAME       cpu (default) or wgpu (run only)\n\
          \x20 --text-out PATH      write the visible answer to PATH\n\
          \n\
          embed options:\n\
@@ -116,6 +117,7 @@ struct RunArgs {
     thinking: bool,
     max_tokens: usize,
     sampler: SamplerParams,
+    backend: String,
     text_out: Option<PathBuf>,
 }
 
@@ -128,6 +130,7 @@ impl RunArgs {
         let mut thinking = false;
         let mut max_tokens = 128usize;
         let mut text_out = None;
+        let mut backend = "cpu".to_string();
         let mut sampler = SamplerParams::default();
 
         let mut i = 0;
@@ -159,6 +162,17 @@ impl RunArgs {
                     sampler.seed = parse_u64("--seed", &take_value(args, &mut i, "--seed")?)?
                 }
                 "--thinking" => thinking = true,
+                "--backend" => {
+                    let value = take_value(args, &mut i, "--backend")?;
+                    match value.as_str() {
+                        "cpu" | "wgpu" => backend = value,
+                        other => {
+                            return Err(format!(
+                                "bad value for --backend: {other:?} (expected cpu or wgpu)"
+                            ))
+                        }
+                    }
+                }
                 "--text-out" => {
                     text_out = Some(PathBuf::from(take_value(args, &mut i, "--text-out")?))
                 }
@@ -175,6 +189,7 @@ impl RunArgs {
             thinking,
             max_tokens,
             sampler,
+            backend,
             text_out,
         })
     }
@@ -182,8 +197,20 @@ impl RunArgs {
 
 fn cmd_run(args: &[String]) -> Result<(), String> {
     let args = RunArgs::parse(args)?;
-    let model = Model::load(&args.model)
-        .map_err(|e| format!("cannot load {}: {e}", args.model.display()))?;
+    let model = if args.backend == "wgpu" {
+        let backend = std::sync::Arc::new(
+            inf_engine::WgpuBackend::new()
+                .map_err(|e| format!("cannot create wgpu backend: {e}"))?,
+        );
+        eprintln!(
+            "backend: wgpu ({})",
+            inf_engine::Backend::info(&*backend).device_name
+        );
+        Model::load_with_backend(&args.model, Some(backend))
+    } else {
+        Model::load(&args.model)
+    }
+    .map_err(|e| format!("cannot load {}: {e}", args.model.display()))?;
     let tokenizer = TokenizerAdapter::from_file(&args.tokenizer)
         .map_err(|e| format!("cannot load {}: {e}", args.tokenizer.display()))?;
 
@@ -242,6 +269,10 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         fs::write(path, answer).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
 
+    let fallbacks = model.cpu_fallback_count();
+    if fallbacks > 0 {
+        eprintln!("backend: {fallbacks} CPU fallback matvec(s) in P4a (see log above)");
+    }
     let seconds = elapsed.as_secs_f64().max(1e-9);
     eprintln!(
         "inf run: prompt {} tokens, generated {} tokens, stop {stop_reason}, {:.2} tok/s",
@@ -368,6 +399,7 @@ mod tests {
         assert_eq!(args.sampler.temperature, 0.7);
         assert_eq!(args.sampler.top_k, 20);
         assert_eq!(args.sampler.top_p, 0.9);
+        assert_eq!(args.backend, "cpu");
         assert!(!args.thinking);
         assert_eq!(args.system, None);
     }

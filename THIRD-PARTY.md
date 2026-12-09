@@ -67,6 +67,7 @@ fixtures are numeric test data, not llama.cpp source. Regenerate with
 | `tokenizers` | Apache-2.0 | Byte-level BPE with the Qwen pre-tokenizer |
 | Oniguruma (vendored via `tokenizers`' `onig` feature) | BSD-2-Clause | Regex engine behind the Qwen pre-tokenizer |
 | `wgpu` + `naga` | MIT / Apache-2.0 | Portable GPU compute backend |
+| `pollster` | MIT / Apache-2.0 | Blocking executor for wgpu setup/readback futures |
 | `bytemuck`, `half`, `memmap2` | MIT / Apache-2.0 | Buffer views, f16, mmap |
 | `rayon` | MIT / Apache-2.0 | CPU worker pool for row-parallel matvec (ADR 0008; already transitive via `tokenizers`) |
 | `criterion` (dev-only) | Apache-2.0 / MIT | Kernel and decode benches |
