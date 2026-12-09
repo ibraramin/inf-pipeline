@@ -103,6 +103,9 @@ target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/prompt-ids
   --backend "$BACKEND" --out "$OUT/rust.bin" 2>"$OUT/rust.stderr"
 FALLBACK_COUNT="$(grep -oE 'backend: [0-9]+ CPU fallback' "$OUT/rust.stderr" | grep -oE '[0-9]+' | head -n 1 || true)"
 FALLBACK_COUNT="${FALLBACK_COUNT:-0}"
+if [ "$FALLBACK_COUNT" = "0" ] && grep -q '(CPU fallback, counted)' "$OUT/rust.stderr"; then
+  FALLBACK_COUNT="unknown (fallback lines present but no count line - see rust.stderr)"
+fi
 
 {
   echo "# parity report - $(basename "$MODEL")"
@@ -138,6 +141,9 @@ target/release/examples/dump_logits --model "$MODEL" --ids-file "$OUT/chat-ids-r
   --backend "$BACKEND" --out "$OUT/chat-rust.bin" 2>"$OUT/chat-rust.stderr"
 CHAT_FALLBACK_COUNT="$(grep -oE 'backend: [0-9]+ CPU fallback' "$OUT/chat-rust.stderr" | grep -oE '[0-9]+' | head -n 1 || true)"
 CHAT_FALLBACK_COUNT="${CHAT_FALLBACK_COUNT:-0}"
+if [ "$CHAT_FALLBACK_COUNT" = "0" ] && grep -q '(CPU fallback, counted)' "$OUT/chat-rust.stderr"; then
+  CHAT_FALLBACK_COUNT="unknown (fallback lines present but no count line - see chat-rust.stderr)"
+fi
 python3 scripts/parity/compare_logits.py "$OUT/chat-oracle.bin" "$OUT/chat-rust.bin" \
   --min-cases 1 --top1-min 1 --cosine-floor "$COSINE_FLOOR" >> "$OUT/chat-template-report.txt"
 
