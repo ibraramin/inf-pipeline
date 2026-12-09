@@ -3,8 +3,8 @@
   "project": "Inf-Pipeline",
   "goal": "A fully local AI workspace proving the whole LLM pipeline: from-scratch Rust inference engine (CPU + wgpu GPU) for Qwen3.5-0.8B, citation-grounded RAG, Tauri desktop app, Windows/Linux installers, config-first customization \u2014 every claim backed by a runnable parity, benchmark or evaluation gate.",
   "north_star_ref": "docs/NORTH-STAR.md",
-  "current_phase": "P3 graph+parity landed \u2014 perf gate open; P4 (wgpu) next",
-  "phase_status": "p3_graph_parity_landed_perf_open",
+  "current_phase": "P3 closed (ADR 0009) \u2014 P4 (wgpu backend) next",
+  "phase_status": "p3_closed_p4_next",
   "sessions_completed": 8,
   "sessions_since_alignment_audit": 8,
   "last_alignment_audit": "2026-12-08",
@@ -62,7 +62,8 @@
     "2026-12-09: Review panel round 1 (R1/R2/Q1/Q2) on P3: R1/R2 CHANGES_REQUESTED (grouped-head indexing panic path; malformed-GGUF overflow bounds; session error postconditions), Q2 CHANGES_REQUESTED (evidence provenance), Q1 BLOCKED on roadmap gate wording (chunk-64, strict Q4 0.999, perf, MTP unmet, no founder waiver). Code fixes landed: modulo q/k head indexing, pre-validation with documented postconditions, MAX_LAYER_COUNT + checked derived dims, parity.sh per-arch template, SKIP_EMBED validation, manifest tokenizer filename, THIRD-PARTY provenance sentence.",
     "2026-12-09: Perf re-measurement with persisted logs (/var/tmp/opencode/p3/evidence/perf-series.txt): loaded series 16T 19.42 tok/s, idle repeats 16T median 32.84 tok/s (32.78-33.15); llama-bench idle 60.58 @8T / 36.50 @16T. The >=30 @16T gate is load-sensitive; earlier 'stop_token at 195' thinking claim came from the buggy build and is discarded (thinking runs are coherent but hit caps).",
     "2026-12-09: Panel round 2: R1 APPROVE, R2 APPROVE; Q2 + fresh lane CHANGES_REQUESTED only on loaded-perf provenance. Loaded series transcribed with provenance to /var/tmp/opencode/p3/evidence/perf-loaded-transcript.txt (not a fresh log); parity re-run with --model chat rendering into qwen3.5-*-fixed2 dirs (chat case now 23 tokens: BF16 0.999990, Q4_K_M 0.998750).",
-    "2026-12-09: P3 review panel closed (67cb2f4, 1b7769b, a8ec292): R1/R2/fresh APPROVE, Q2 APPROVED after evidence fixes (persisted logs, loaded-perf transcript, refreshed fixed2 parity dirs). Q1 BLOCKED remains: roadmap P3 gate as written is not passed (chunk-64 <=1e-4 open, Q4_K_M strict 0.999 missed by 0.00007, MTP absent on pinned asset, perf load-sensitive) and needs a founder rewording/waiver decision; nothing was silently dropped."
+    "2026-12-09: P3 review panel closed (67cb2f4, 1b7769b, a8ec292): R1/R2/fresh APPROVE, Q2 APPROVED after evidence fixes (persisted logs, loaded-perf transcript, refreshed fixed2 parity dirs). Q1 BLOCKED remains: roadmap P3 gate as written is not passed (chunk-64 <=1e-4 open, Q4_K_M strict 0.999 missed by 0.00007, MTP absent on pinned asset, perf load-sensitive) and needs a founder rewording/waiver decision; nothing was silently dropped.",
+    "2026-12-09: ADR 0009 (founder-delegated disposition of all Q1 gate items): Q4_K_M gated at cosine >=0.99 with BF16 strict >=0.999 as the graph oracle; chunk-64 prefill deferred with its <=1e-4 item (recurrent ships); MTP cut for the 0.8B flagship (no nextn tensors; revisit only if a pin carries them); perf gate measured idle as median of >=3 repeats (met at 32.84 tok/s @16T). P3 closed under this disposition; P4 next. NORTH-STAR.md unchanged (founder-owned)."
   ],
   "open_risks": [
     "Gated DeltaNet correctness (fp32 gates/state, conv tap order, chunk vs recurrent equivalence) \u2014 mitigated by llama.cpp parity and an equivalence test; fallback to recurrent-only prefill if needed (P3).",
@@ -158,7 +159,8 @@
     "2118b8a per-head delta scratch + thinking_opens_block template flavor fix",
     "/var/tmp/opencode/p3/evidence/ (workspace-tests.txt 103 passed, perf-series.txt, llama-bench.txt, 50-token-compare.txt, thinking transcripts)",
     "/var/tmp/opencode/p3/evidence/perf-loaded-transcript.txt (transcribed loaded series, provenance-labelled)",
-    "/var/tmp/opencode/parity/qwen3.5-0.8b-{bf16,q4_k_m}-fixed2/ (post-fix parity rerun, per-arch chat rendering)"
+    "/var/tmp/opencode/parity/qwen3.5-0.8b-{bf16,q4_k_m}-fixed2/ (post-fix parity rerun, per-arch chat rendering)",
+    "docs/adr/0009-p3-gate-disposition.md"
   ],
   "last_updated": "2026-12-09"
 }

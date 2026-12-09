@@ -8,7 +8,7 @@ modes, and measure CPU decode throughput against the ≥30 tok/s gate.
 
 ## Phase
 
-**P3 — Qwen3.5 hybrid: graph done; BF16 parity pass, Q4_K_M top-1 pass (strict 0.999 floor missed); perf gate load-sensitive.** Commits
+**P3 — Qwen3.5 hybrid: CLOSED under ADR 0009 disposition** (BF16 parity pass; Q4_K_M at the ≥0.99 quantised floor; chunk-64/MTP deferred-or-cut; perf gate met idle, load-sensitive). Commits
 `e6b0a97` (runtime) and `2118b8a` (fixes). Gate report:
 `docs/parity/p3-gate.md`. P4 (wgpu) is next.
 

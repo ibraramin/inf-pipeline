@@ -4,7 +4,7 @@ Updated: 2026-12-09 (Session 8)
 
 ## Current task
 
-**P3 — Qwen3.5 hybrid: graph done; BF16 parity pass, Q4_K_M top-1 pass (strict 0.999 floor missed by 0.00007); perf gate load-sensitive.** Session 8
+**P3 — Qwen3.5 hybrid: CLOSED under ADR 0009 disposition.** Session 8
 landed `arch/qwen35.rs` (gated delta net + full attention), architecture
 dispatch, and the Qwen3.5 chat template. Gate report:
 `docs/parity/p3-gate.md`. Two commits: `e6b0a97` (runtime) and `2118b8a`

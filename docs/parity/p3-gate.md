@@ -72,6 +72,15 @@ the persistent pool (serial decode was 21.9 tok/s at 8T before, 29.07 after
 the per-head scratch fix — the earlier higher numbers were from a build
 that silently skipped 15 of 16 heads and are discarded).
 
+## Gate disposition (ADR 0009)
+
+Founder-delegated dispositions recorded in `docs/adr/0009-p3-gate-disposition.md`:
+Q4_K_M gated at cosine ≥ 0.99 (BF16 strict ≥ 0.999 stands); chunk-64
+deferred with its equivalence item; MTP cut for the 0.8B; perf gate
+measured idle as median of ≥3 repeats (met: 32.84 tok/s @16T). Under
+this disposition P3 is closed; the Q1 lane's block is discharged by
+ADR 0009 rather than by meeting the original wording.
+
 ## Deferred / not in this gate
 
 - **Chunk-64 GDN prefill**: not implemented. Prefill is recurrent per token

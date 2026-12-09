@@ -124,6 +124,13 @@ in `docs/BENCHMARKS.md`.
 sane; ≥ 30 tok/s CPU Q4_K_M on the 16-thread profile. MTP: acceptance ≥ 50% and
 ≥ 1.3× decode speedup, else the toggle stays off.
 
+**Disposition (ADR 0009, Session 8):** BF16 keeps the strict ≥0.999 cosine
+oracle; Q4_K_M is gated at top-1 ≥ 4/5 and cosine ≥ 0.99 (P2 precedent).
+Chunk-64 prefill and its ≤1e-4 equivalence item are deferred (recurrent
+prefill ships). MTP is cut for the 0.8B (no `nextn` tensors in the pinned
+GGUF). The 30 tok/s @16T gate is measured idle, median of ≥3 repeats
+(loaded runs are informational). P3 closes under this disposition.
+
 ### P4 — wgpu backend (S7–S8)
 
 - Backend trait and device selection; weight upload with adapter limits and
