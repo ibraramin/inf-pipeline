@@ -6,6 +6,35 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 9, P4a wgpu foundations)
+
+- Pluggable backend (`crates/engine/src/backend/`): `Backend`/`KvStore`
+  traits, `CpuBackend`, and `WgpuBackend` (`wgpu = "=31.0.1"`,
+  `pollster 0.4`; discrete-GPU-first on PRIMARY/Vulkan+DX12 runtime
+  backends), with a slab suballocator (256-aligned minimum, adapter
+  binding-size chunking, 65535 dispatch cap, `max_buffer_size`
+  checks), a composite-key weight cache (single-model invariant),
+  and a GPU KV store with `Drop` accounting.
+- WGSL GEMV for Q8_0/Q4_K/Q5_K/Q6_K/F32/BF16 plus trait-level
+  RMSNorm and partial RoPE. Engines route only single-vector matvec
+  through the backend; unsupported dtypes and Qwen3 prefill
+  `matvec_multi` are counted/logged CPU fallbacks
+  (`Model::cpu_fallback_count`). Norms/RoPE/KV/GDN/attention remain
+  on CPU in P4a; host sampling unchanged.
+- `inf run --backend cpu|wgpu`, `dump_logits --backend`, and
+  `scripts/parity.sh` `BACKEND` env + report header line;
+  `crates/engine/examples/gpu_check.rs` compares the backend
+  against `ops::matvec` (24 sampled real tensors, worst cosine
+  1.000000).
+- Parity vs llama.cpp `5c28615`: GPU BF16 min cosine 0.999994
+  (top-1 5/5, chat 0.999990); GPU Q4_K_M 0.998880 (top-1 4/5, chat
+  0.998611; ADR 0009 floor 0.99); CPU Q4_K_M regression identical to
+  P3 (0.998932). Tests: 121 workspace passed / 0 failed / 3 ignored
+  under `INF_REQUIRE_GPU=1`; fmt/clippy clean. GPU tok/s is
+  informative only (13.80 @128tok): attention/GDN kernels, GPU
+  prefill, per-layer dumps and the ≥100 tok/s + VRAM perf gate are
+  deferred to P4b — see `docs/parity/p4a-gate.md`.
+
 ### Added (Session 8, P3 Qwen3.5 hybrid)
 
 - `crates/engine/src/arch/qwen35.rs`: Qwen3.5 runtime — gated delta-net layers

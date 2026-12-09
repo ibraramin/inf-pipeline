@@ -221,3 +221,39 @@ file (tg64, `llama-bench.txt`): 57.14 @4T, 60.58 @8T, 58.89 @12T,
 parallel delta-rule heads are already in; the remaining gap is
 projection dispatch / delta-rule vectorisation.
 
+## P4a — wgpu foundations (Session 9)
+
+Gate report: `docs/parity/p4a-gate.md` (code commit `0a08206`).
+Parity vs llama.cpp `5c28615` (per-position methodology): GPU BF16
+min final cosine 0.999994 (top-1 5/5, chat 0.999990; strict 0.999
+floor); GPU Q4_K_M min 0.998880 (top-1 4/5 — case 0: 279 vs 7172 —
+chat 0.998611; ADR 0009 floor 0.99); CPU Q4_K_M regression identical
+to P3 (0.998932, 5/5, chat 0.998750). Fallback count 0 on both
+flagship wgpu runs (stderr evidence; see the caveat in
+`p4a-gate.md`). `gpu_check` sampled 24 real tensors, worst cosine
+1.000000.
+
+**VRAM accounting** is available but no @8k number is measured yet
+(deferred to P4b with the perf gate): `BackendInfo` reports `kind`,
+`device_name`, `backend`, `max_storage_buffer_binding_size`,
+`max_buffer_size`, `vram_bytes` (reserved weight slabs plus the KV
+reservation counter) and `live_tensor_bytes`; `Backend::vram_bytes()`
+and `KvStore::bytes()` expose the same accounting, and the GPU KV
+store releases its reservation on `Drop`. There is no measured
+VRAM @8k figure in P4a — `vram_bytes` at 8k context is a P4b
+measurement.
+
+**GPU decode (informative only — the ≥100 tok/s @2k gate is
+deferred to P4b):** CLI on the RTX 3050M with `--backend wgpu`:
+13.80 tok/s at 128 tokens, 11.97 tok/s at 64 tokens. The P4a trait
+path uploads/reads back per matvec (synchronous per-call
+readback), and prefill paths differ per architecture (Qwen3
+`matvec_multi` stays on CPU, counted), so these numbers are not
+comparable to a graphed GPU decode.
+
+**CPU bench series** (`/var/tmp/opencode/p4a/evidence/bench-series.txt`,
+CPU-only script, Qwen3-0.6B Q4_K_M, 128 tokens, loaded-ish):
+4T ~32–34 tok/s, 8T ~32–34 tok/s, 16T ~25.5–27.4 tok/s.
+`scripts/perf-check.sh` with `THREADS=16`: PASS (fused/dequant
+ratios within 50%).
+

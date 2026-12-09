@@ -147,6 +147,15 @@ fallback contract — CUDA via `cudarc` to keep the flagship GPU-accelerated; if
 no GPU backend can run the hybrid model within budget, stop and renegotiate
 scope with the founder (record the decision in an ADR).
 
+**P4a carve-out (Session 9, founder-approved split):** P4a landed in
+`0a08206` — backend trait, device selection, weight upload/slab
+suballocation, quantized GEMV, trait-level RMSNorm/RoPE/KV, and the
+`BACKEND=wgpu` parity harness (see `docs/parity/p4a-gate.md`).
+The remainder — attention decode/prefill kernels, GDN recurrent +
+chunked kernels, GEMM/GPU prefill, engine wiring of RMSNorm/RoPE/KV,
+per-layer dumps, and the ≥100 tok/s @2k + VRAM < 2 GB @8k perf
+gate — is P4b. The gate text above is unchanged.
+
 ### P5 — Server and integration (S9)
 
 - `inf-server`: `POST /v1/chat/completions` (SSE), `/v1/embeddings`,
