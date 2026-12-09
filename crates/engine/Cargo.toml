@@ -21,6 +21,14 @@ tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 # (Vulkan/Metal/DX12/GL...); runtime selects PRIMARY (Vulkan/DX12) only.
 wgpu = "=31.0.1"
 pollster = "0.4"
+# P4 cudarc spike only (ADR 0013): optional, never in default builds.
+# Dynamic loading (no CUDA libs needed at build time) + NVRTC runtime
+# kernel compilation; CUDA 12.9 binding surface matches the pip-wheel
+# libnvrtc used to run the spike.
+cudarc = { version = "=0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "cuda-12090", "fallback-dynamic-loading"], optional = true }
+
+[features]
+cuda-spike = ["dep:cudarc"]
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
@@ -29,3 +37,7 @@ serde_json = "1"
 [[bench]]
 name = "decode"
 harness = false
+
+[[example]]
+name = "cuda_gemv_spike"
+required-features = ["cuda-spike"]
