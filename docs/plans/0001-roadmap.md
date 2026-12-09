@@ -205,7 +205,22 @@ CPU `dot_row`) reaches byte-weighted median 8.42 ms/token
 milestone as (a3) is not met, converging with the wgpu gemv2
 plateau within noise (not a second gated attempt; failure #1
 stands). Next founder pick: (c) renegotiate ≥100 tok/s @2k vs
-(b2) deeper CUDA redesign commitment.
+(b2) deeper CUDA redesign commitment. **Session 16
+comparator + (b2-wgpu) device spike (ADR 0014/0015):**
+founder picked comparator-first; pinned llama.cpp Vulkan
+decodes the same GGUF at 134.00 ± 1.54 tok/s @d2048 on the
+3050M (≈69.5 GB/s end-to-end equivalent), so the plateau is
+kernel-structure-bound and the feasibility case for (c)
+was withdrawn. Founder re-picked (b2-wgpu) spike-first; the
+decode-shaped device-resident chain spike (single-token
+dependent GEMV chain, batched GDN 1 dispatch/layer,
+attention@2k, norms/RoPE; spike-only, production routing
+unchanged) **KILLs both pre-stated lines in all six runs**
+(GEMV 16.49–20.57 ms/token vs ≤7.5; other ops 38.02–41.42
+vs ≤2.5; recording measured ≤1.4 ms and excluded still
+fails; not a second gated attempt, failure #1 stands).
+Next founder pick: (b3) single-token-shaped kernel spike
+vs (c) renegotiate (schedule grounds) vs (b2-cuda).
 
 ### P5 — Server and integration (S9)
 

@@ -1,29 +1,38 @@
 # Active context
 
-Updated: 2026-12-09 (Session 15, P4 cudarc spike done — milestone NOT met, founder pick (c)/(b2) pending)
+Updated: 2026-12-09 (Session 16, P4 comparator + (b2-wgpu) device spike KILL — founder pick (b3)/(c)/(b2-cuda) pending)
 
 ## Current task
 
-**P4 perf: (b) cudarc spike DONE (ADR 0013). P4 remains open on
-the perf item only** (failure #1 stands; spikes were not gated
-attempts). Work in `Inf-Pipeline-Fixed/` only.
+**P4 perf: comparator DONE (ADR 0014), (b2-wgpu) device
+spike DONE — KILL (ADR 0015). P4 remains open on the perf
+item only** (failure #1 stands; spikes/comparator were not
+gated attempts). Work in `Inf-Pipeline-Fixed/` only.
 
 ## Recent decisions
 
-- Founder picked (b) at the S15 approval gate: cudarc ADR+spike
-  with the same ≤7.5 ms/token byte-weighted milestone as ADR
-  0012. Toolkit gate: user-local pip venv libnvrtc 12.9
-  (no system install; nvcc wheel rejected — ptxas only).
-- Bounded sweep (10 configurations, 11 measurements; naive
-  36.30 ms → warp-per-row + unroll 4 + cache hints + block 512
-  final, spike-only behind `cuda-spike`, production routing
-  unchanged): **median 8.42 ms/token (61.7 GB/s)**, five full
-  runs 8.17–8.62 ms, sync 9.79–10.39 ms, cosine vs CPU
-  `dot_row` 1.000000 (post-panel hardening adds batch-token +
-  RMS-amplitude checks; final5 corroborates at 8.407 ms).
-  **Milestone not met** — converges with wgpu gemv2 plateau.
-- Panel closed: R1 CONFIRMED, Q2 CONFIRMED, fresh APPROVE,
-  R2/Q1 APPROVE-family round 1; zero unresolved blockers.
+- Founder picked comparator-first at the ADR 0013 gate:
+  pinned llama.cpp `5c28615` Vulkan build (separate
+  `/var/tmp` tree, user-local headers, CPU build untouched)
+  decodes the same GGUF at **140.95 tok/s tg128, 134.00
+  tok/s @d2048** on the 3050M (CPU control 39.14) —
+  plateau is kernel-structure-bound, not hardware-bound;
+  (c) feasibility case withdrawn.
+- Founder re-picked (b2-wgpu) spike-first. Decode-shaped
+  device chain spike (one submit/token, persistent buffers,
+  batched GDN 1 dispatch/layer, spike-only API + 2 shaders +
+  example; production routing unchanged): **KILL both
+  pre-stated lines in all 6 runs** — GEMV chain
+  16.49–20.57 ms/token (25.2–31.5 GB/s; record ≤1.4 ms),
+  GDN 5.52–6.07 + attention@2048 26.94–27.03 + norms/RoPE
+  5.47–8.65 ms; projected 55.27–62.00 ms vs ≤10. Batch-tuned
+  gemv2 does not transfer to single-token shapes.
+  Correctness anchors incl. CPU `dot_row` ≥0.999991.
+- Panel closed: R1/R2 APPROVE_WITH_NOTES + fresh
+  APPROVE_WITH_NOTES; Q1/Q2 APPROVED after fixes
+  (dot_row anchor, record split, printed margins,
+  doc(hidden), per-chain act scratch, deferred KV len).
+  Gate OK 3/3, 141 tests.
 
 ## In progress
 
@@ -32,18 +41,21 @@ attempts). Work in `Inf-Pipeline-Fixed/` only.
 
 ## Next
 
-1. **Founder P4 perf next pick (ADR 0013 §Consequences):**
-   (c) renegotiate ≥100 tok/s @2k (orchestrator recommendation)
-   vs (b2) deeper CUDA redesign commitment. Required before
-   any second gated attempt or P5 GPU claim.
+1. **Founder P4 perf next pick (ADR 0015 §Consequences):**
+   (b3) single-token-shaped WGSL kernel spike vs
+   (c) renegotiate ≥100 tok/s @2k (schedule grounds) vs
+   (b2-cuda). Required before any second gated attempt
+   or P5 GPU claim.
 2. P5 (server/integration) on CPU evidence; fetch
    Qwen3-Embedding-0.6B before P6; AVX-512/NEON need hardware.
-3. Schedule re-estimate for P5–P10 (audit follow-up, still owed;
-   S15 of ~18 nominal).
+3. Schedule re-estimate for P5–P10 (audit follow-up, still
+   owed; S16 of ~18 nominal).
 
 ## Blockers
 
 - Perf path pick (above) blocks closing P4, not other work.
-  Parity/VRAM from P4b-b unchanged (BF16 GPU 0.999994/5-5 strict,
-  Q4_K_M GPU 0.998785/5-5, VRAM 1541 MiB PASS). Evidence:
-  `/var/tmp/opencode/p4-cudarc-spike/`, `/var/tmp/opencode/p4-cudarc/venv/`.
+  Parity/VRAM from P4b-b unchanged (BF16 GPU 0.999994/5-5
+  strict, Q4_K_M GPU 0.998785/5-5, VRAM 1541 MiB PASS).
+  Evidence: `/var/tmp/opencode/p4-comparator/`,
+  `/var/tmp/opencode/p4-device-spike/`,
+  `/var/tmp/opencode/llama.cpp/build-vulkan/`.

@@ -6,6 +6,29 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 16, P4 comparator + (b2-wgpu) device spike, ADR 0014/0015)
+
+- llama.cpp Vulkan comparator (ADR 0014, measurement only,
+  no repo code): pinned `5c28615` built with Vulkan in
+  `/var/tmp` (user-local headers, CPU build untouched)
+  decodes Qwen3.5-0.8B Q4_K_M at **134.00 ± 1.54 tok/s**
+  @d2048 on the RTX 3050M — the ≈62 GB/s spike plateau is
+  kernel-structure-bound, not hardware-bound; the (c)
+  renegotiate recommendation was withdrawn on feasibility
+  grounds. Founder re-pick: (b2-wgpu) spike-first.
+- `crates/engine/examples/gpu_device_spike.rs` + spike-only
+  `DeviceChain` device-resident API, `gdn_step_batched.wgsl`
+  (1 dispatch/layer for 18×16 GDN heads) and
+  `quantize_q8k.wgsl` in the wgpu backend (production
+  routing unchanged): decode-shaped single-token chain
+  measures GEMV **16.49–20.57 ms/token** (25.2–31.5 GB/s)
+  and GDN+attention@2k+norms/RoPE **38.02–41.42 ms/token**
+  vs pre-stated ≤7.5 / ≤2.5 ms kill lines — **KILL** in all
+  six runs (ADR 0015). Batch-tuned gemv2 does not transfer
+  to single-token shapes; not a second gated attempt, P4
+  stays at failure #1. Next founder pick: single-token-shaped
+  kernel spike vs renegotiate vs deeper CUDA.
+
 ### Added (Session 15, P4 cudarc spike, ADR 0013)
 
 - `crates/engine/examples/cuda_gemv_spike.{rs,cu}`: direct CUDA

@@ -419,3 +419,51 @@ P4 stays at failure #1, VRAM PASS unchanged. Next founder pick
 (ADR 0013): (c) renegotiate vs (b2) deeper CUDA redesign
 commitment. Evidence: `/var/tmp/opencode/p4-cudarc-spike/`.
 
+
+## P4 llama.cpp Vulkan comparator (Session 16, ADR 0014)
+
+Founder picked "comparator first" at the ADR 0013 gate over
+(c) renegotiate vs (b2) deeper CUDA: measure pinned
+llama.cpp `5c28615` with GPU offload on the 3050M before
+re-picking (existing CPU build untouched; separate
+`build-vulkan` tree, user-local Khronos header clones in
+`/var/tmp`, no system install; `GGML_VK_VISIBLE_DEVICES=1`,
+`-ngl 99`, verbose-confirmed NVIDIA device + KV on Vulkan0):
+**tg128 140.95 ± 1.41 tok/s** (r5, pp512), **tg128 @d2048
+134.00 ± 1.54 tok/s** (r5), pp2048 5534.80 ± 109.85 tok/s
+(≈0.37 s prefill, indicative only), CPU control same binary
+tg128 39.14 ± 1.18 tok/s. At 518,934,528 B/token, 134 tok/s
+@2k implies ≈69.5 GB/s end-to-end streaming equivalent —
+the ≈62 GB/s spike plateau is kernel/graph-structure-bound,
+not hardware-bound. `llama-bench` tg is not this project's
+`bench.sh` gate. Founder re-pick: (b2-wgpu) spike-first
+(ADR 0015). Evidence: `/var/tmp/opencode/p4-comparator/`.
+
+## P4 (b2-wgpu) device-resident spike (Session 16, ADR 0015)
+
+Founder picked (b2-wgpu) after ADR 0014: spike-first test
+of whether llama's Vulkan advantage transfers to wgpu,
+decode-shaped (single-token dependent chain, one submit per
+token, persistent buffers, cached bind groups; spike-only
+`DeviceChain`/`SpikeKvStore`/`BatchedGdnStore` API + new
+`gdn_step_batched.wgsl` — 18 layers × 16 heads in 1 dispatch
+per layer — + device `quantize_q8k.wgsl`, production routing
+unchanged). Pre-stated kill lines: GEMV chain ≤7.5 ms/token
+and batched-GDN + attention@2k + norms/RoPE ≤2.5 ms/token.
+Six runs (median-of-7, warmup 3; record phase timed
+separately and included in verdict totals): Part A GEMV
+chain (all 151 quantized tensors, exactly 518,934,528 B)
+**16.49–20.57 ms/token (25.2–31.5 GB/s)**, record 1.0–1.4 ms;
+Part B batched GDN 5.52–6.07 ms; Part C attention@2048
+(6 layers) 26.94–27.03 ms (≈1.9 GB/s effective on the
+48 MiB KV working set — current kernel structure, correctly
+scoped); Part D RMSNorm+RoPE (397+12 ops) 5.47–8.65 ms;
+projected total 55.27–62.00 ms/token. **KILL on both lines
+in every run**, recording excluded still fails. Correctness:
+CPU `dot_row` anchors cosine ≥0.999991 (rel-RMS ≤4.2e-3),
+sync/batched/attention/norm anchors 1.000000. Batch-tuned
+gemv2 (61.9 GB/s @tokens=64) does not transfer to
+single-token shapes. Not a second gated attempt; P4 stays
+at failure #1. Next founder pick (ADR 0015): (b3)
+single-token-shaped kernel spike vs (c) renegotiate vs
+(b2-cuda). Evidence: `/var/tmp/opencode/p4-device-spike/`.
