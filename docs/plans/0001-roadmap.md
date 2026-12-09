@@ -185,7 +185,18 @@ GEMV-only bound is 9.3–9.8 ms/token (~99–105 tok/s before
 attention@2k/GDN/host), so the gate is not proven (not a second
 gated attempt; failure #1 stands). Next founder pick: (a3) gemv2
 tuning to ≤7.5 ms/token byte-weighted vs device-resident redesign
-now vs cudarc vs renegotiate.
+now vs cudarc vs renegotiate. **Session 14 a3 tuning (ADR 0012):**
+founder picked (a3); bounded sweep (WG/ROWS shapes, packed
+scales, integer dot, vec4 dm/sw, direct Q6 loads) reaches median
+8.38 ms/token byte-weighted (61.9 GB/s; orchestrator-confirmed
+8.49–8.51 ms), Q4_K best 55.89 GB/s (final runs 51.0–55.8),
+small-projection sync rates only 16–32 GB/s — the pre-stated
+≤7.5 ms/token kill criterion fired (not a second gated attempt;
+failure #1 stands). Census added: 288 blocking GDN head-steps/
+token, ≈542 blocking submit+readbacks/token, host-op inventory,
+attention@2k ≈50.3 MB KV/token estimate, TTFT@2k unmeasured.
+Next founder pick: (b) cudarc ADR+spike vs (c) renegotiate
+≥100 tok/s @2k.
 
 ### P5 — Server and integration (S9)
 

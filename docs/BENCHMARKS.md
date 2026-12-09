@@ -360,3 +360,36 @@ failure #1, VRAM PASS unchanged. Next founder pick in ADR 0011
 (orchestrator recommends a bounded tuning round (a3) first).
 Evidence: `/var/tmp/opencode/p4-a2-spike/`.
 
+## P4 a3 gemv2 tuning round (Session 14, ADR 0012)
+
+Founder picked (a3) at the Session 14 approval gate: bounded
+tuning to byte-weighted GEMV ≤7.5 ms/token (≥69 GB/s over the
+518,934,528 quantized bytes/token incl. Q4_K), kill criterion
+stated before measurement. Sweep (≈10 configs + repeats, batch
+tokens=64, cosine 1.000000 in every retained run): shape sweeps
+(WG 32/64/128 × ROWS 4/8/16: 9.58–13.19 ms weighted; ROWS=12
+adopted post-optimization as the final config), packed
+scales (9.00 ms), + integer dot (8.88 ms), + vec4 dm/sw and direct
+Q6 loads (8.53 ms). Final config WG64 · ROWS 12 · packed scales ·
+integer dot · vec4 dm/sw · direct Q6 loads, five runs:
+**8.15–8.61 ms/token, median 8.38 ms (61.9 GB/s)**; orchestrator
+reruns on the final files r1/r2 8.51/8.49 ms + post-fix r3
+8.55 ms (≈61.0 GB/s; Q6 67.7–70.2, Q5_K 59.1–61.6, Q4_K
+51.0–52.6 GB/s). Q4_K never reaches the line
+(best observed 55.89 GB/s; final-config runs 53.08–55.80;
+≈+12% weighted over the ADR 0011 baseline). Single-token sync
+rates (small-shape latency, final config): embed Q6_K
+82.5–87.6 GB/s, attn_qkv Q5_K 18.4–31.5, attn_q Q4_K 15.8–20.6 —
+small projections are sync-bound well below batched rates.
+**Kill criterion fired** — even the best single run (8.15 ms,
+63.7 GB/s) misses ≤7.5 ms. A failed "fast f16 decode" variant
+(cosine 0.108, root-caused and discarded) is recorded in the
+persisted logs. Session 14 census (read-only): 288 blocking GDN
+head-steps/token ≈93.9 ms, ≈542 blocking submit+readbacks/token,
+host-resident conv/norms/gates/sampling, attention@2k ≈50.3 MB
+KV/token unique-read estimate (unmeasured), TTFT@2k unmeasured.
+Not a second gated attempt; P4 stays at failure #1, VRAM PASS
+unchanged, production routing unchanged (gemv2 spike-only).
+Next founder pick (ADR 0012): (b) cudarc ADR+spike vs
+(c) renegotiate. Evidence: `/var/tmp/opencode/p4-a3-spike/`.
+
