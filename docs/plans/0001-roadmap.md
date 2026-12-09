@@ -157,7 +157,19 @@ per-layer dumps, and the ≥100 tok/s @2k + VRAM < 2 GB @8k perf
 gate — is P4b. The gate text above is unchanged. P4b-a then landed
 attention decode + the GDN recurrent step in `b0abd9e` (see
 `docs/parity/p4b-a-gate.md`); chunked prefill, GEMM/GPU prefill,
-per-layer dumps, and the perf gate remain P4b-b.
+per-layer dumps, and the perf gate remain P4b-b. **P4b-b then
+landed the code** (`3267b22` + `216982e`, Session 11, after the
+due alignment audit `0699d0d`): CPU chunked GDN prefill wired
+(GPU sessions recurrent — chunked ≤1e-4 equivalence proven for
+the CPU kernel/path), batched-token WGSL GEMM for Qwen3 prefill
+(fallback 0 stamped), per-layer INFL v2 dumps (no CPU↔GPU
+divergence at 0.999), and `parity.sh` fallback stamping. **Perf
+gate NOT met:** GPU decode median 4.80 tok/s vs ≥100 @2k (first
+gated attempt; P4a/P4b-a numbers were informative-only), VRAM
+PASS (1541 MiB < 2 GB @8k cap). P4 stays open on the perf item
+only — founder decision required (wgpu sync-removal redesign vs
+cudarc fallback ADR vs renegotiate) before a second gated
+attempt. See `docs/parity/p4b-b-gate.md`.
 
 ### P5 — Server and integration (S9)
 

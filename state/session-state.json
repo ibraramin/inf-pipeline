@@ -3,10 +3,10 @@
   "project": "Inf-Pipeline",
   "goal": "A fully local AI workspace proving the whole LLM pipeline: from-scratch Rust inference engine (CPU + wgpu GPU) for Qwen3.5-0.8B, citation-grounded RAG, Tauri desktop app, Windows/Linux installers, config-first customization \u2014 every claim backed by a runnable parity, benchmark or evaluation gate.",
   "north_star_ref": "docs/NORTH-STAR.md",
-  "current_phase": "Session 11 alignment audit done - P4b-b (chunked/GEMM/dumps/perf) in progress",
-  "phase_status": "p4b_b_in_progress",
-  "sessions_completed": 10,
-  "sessions_since_alignment_audit": 0,
+  "current_phase": "P4b-b code landed - perf gate NOT met (founder decision pending) - P4 open on perf item only",
+  "phase_status": "p4b_b_done_perf_gate_failed_decision_pending",
+  "sessions_completed": 11,
+  "sessions_since_alignment_audit": 1,
   "last_alignment_audit": "2026-12-09",
   "decisions": [
     "2026-12-08: New monorepo Inf-Pipeline; engine crate derives from tiny-infer (MIT, attribution in THIRD-PARTY.md) \u2014 ADR 0001.",
@@ -70,7 +70,9 @@
     "2026-12-09: Session 10 continued in the same session per founder instruction (cache low) instead of /new; alignment audit counter was 9 at start (<10, not due), now 10 \u2014 audit due at Session 11 start.",
     "2026-12-09: P4b-a landed (b0abd9e): GPU attention-decode + GDN recurrent delta kernels behind KvStore/GdnStore traits, big-norm/RoPE/KV wiring in qwen35+qwen3 decode, per-layer GDN stores, 8192-position GPU KV session cap. Panel round2 unanimous APPROVED after fixes (qwen3 ffn_norm routing, GDN reset zero-first + sticky poison). GPU parity BF16 0.999994/5-5, Q4_K_M 0.998785/5-5; CPU identical.",
     "2026-12-09: GDN 'counted fallback if mismatch' interpreted as dev-time tolerance gating (unit tests vs CPU store >0.9999 + parity gates); runtime mismatch detection would need shadow CPU state and is not implementable in scope \u2014 errors propagate instead (Q1 round2 accepted with reasoning recorded).",
-    "2026-12-09: Session 11 north-star alignment audit (counter 10, due): compared roadmap P4-P10 vs docs/NORTH-STAR.md; no phase retired or reprioritised - P4b-b serves the GPU correctness/perf/VRAM metrics and P5-P10 map to the v1.0 definition. Flagged for founder (no edit made): stale Phase 0 stage wording, mean-cosine >=0.999 vs ADR 0009 BF16-strict/Q4>=0.99 protocol, and 'no CUDA-only backend' vs roadmap cudarc fallback clause. Schedule risk: Session 11 of ~18 nominal with P5-P10 remaining - re-estimate at EOL. Counter reset to 0."
+    "2026-12-09: Session 11 north-star alignment audit (counter 10, due): compared roadmap P4-P10 vs docs/NORTH-STAR.md; no phase retired or reprioritised - P4b-b serves the GPU correctness/perf/VRAM metrics and P5-P10 map to the v1.0 definition. Flagged for founder (no edit made): stale Phase 0 stage wording, mean-cosine >=0.999 vs ADR 0009 BF16-strict/Q4>=0.99 protocol, and 'no CUDA-only backend' vs roadmap cudarc fallback clause. Schedule risk: Session 11 of ~18 nominal with P5-P10 remaining - re-estimate at EOL. Counter reset to 0.",
+    "2026-12-09: P4b-b landed (3267b22 + 216982e + c05b9e5): CPU chunked GDN prefill (chunk-64 triangular solve, f64; outputs+state within 1e-4*max(1,max|ref|) of recurrent; GPU sessions stay recurrent), batched-token WGSL GEMM for qwen3 matvec_multi (Qwen3 GPU parity 0.996688 fallback stamped 0), embed() surfaces gpu_init_error, per-layer INFL v2 dump harness (CPU-vs-GPU 24 layers >=0.999076, no divergence), parity.sh stamps cpu_fallback_matvecs (numbered-line parse + unknown hardening). 138 tests under INF_REQUIRE_GPU=1, fmt/clippy/modes/bench/perf-check PASS. Panel closed: R1/R2/Q1/Q2 + fresh lanes APPROVE/APPROVED after fixes, zero blockers.",
+    "2026-12-09: P4 perf gate tok/s NOT met on the first gated attempt: GPU decode median 4.80 tok/s (4.86/3.73/4.80, short-prompt runs; per-op blocking readbacks dominate) vs >=100 @2k; VRAM PASS 1541 MiB per-process <2GB at the 8192 KV cap; TTFT@2k unmeasured. P4a/P4b-a numbers were informative-only, so this is failure #1 - founder decision pending (wgpu sync-removal redesign vs cudarc fallback ADR vs renegotiate) before any second gated attempt; no silent CPU-only flagship."
   ],
   "open_risks": [
     "Gated DeltaNet correctness (fp32 gates/state, conv tap order, chunk vs recurrent equivalence) \u2014 mitigated by llama.cpp parity and an equivalence test; fallback to recurrent-only prefill if needed (P3).",
@@ -101,7 +103,9 @@
     "Parity report.txt stamps backend but not the fallback count (stderr only, printed when >0); P4b minor: capture dumper stderr or always print count.",
     "P4b-b remainder: chunked GDN prefill (<=1e-4 equivalence open), GEMM/GPU prefill, per-layer dumps, >=100 tok/s + VRAM<2GB@8k gate unmeasured (P4b-a GPU CLI ~5 tok/s due to per-step sync); CUDA fallback decision if perf fails twice.",
     "GPU session KV capped at 8192 positions (min(context,8192)); exceeding it errors rather than falling back \u2014 raise only with VRAM evidence in P4b-b.",
-    "Alignment audit 2026-12-09: schedule - Session 11 of ~18 nominal sessions with P5-P10 remaining; roadmap per-phase session estimates are stale and need re-estimation at P4b-b closeout, not silent slip."
+    "Alignment audit 2026-12-09: schedule - Session 11 of ~18 nominal sessions with P5-P10 remaining; roadmap per-phase session estimates are stale and need re-estimation at P4b-b closeout, not silent slip.",
+    "P4 perf decision pending founder (docs/parity/p4b-b-gate.md): tok/s gate failed first gated attempt at 4.80 tok/s median - options are wgpu device-resident redesign, cudarc fallback ADR (north-star 'no CUDA-only' clarification needed), or scope renegotiation; P5 must not claim the GPU perf gate.",
+    "GPU chunked GDN prefill and qwen3 prefill attention/norms/RoPE remain unimplemented (CPU chunked path + GEMM projections only); GEMM multi-token unit evidence covers Q4_K/Q8_0 only, other dtypes share the verified dispatch without a dedicated multi-token test."
   ],
   "blocked_by": [],
   "next_actions": [
@@ -120,7 +124,11 @@
     "Session 11 start: north-star alignment audit (counter >=10) before executing.",
     "P4b-b: chunked GDN prefill + equivalence test; GPU prefill GEMM (qwen3 matvec_multi) + prefill attention; per-layer dump harness (INFL v2).",
     "P4b-b perf gate: >=100 tok/s Q4_K_M @2k idle-median, VRAM <2GB @8k on 3050M; capture dump stderr in parity.sh (fallback count in report) as a minor.",
-    "P4b-b closeout: re-estimate remaining P5-P10 session budget against actuals (alignment-audit follow-up, 2026-12-09)."
+    "P4b-b closeout: re-estimate remaining P5-P10 session budget against actuals (alignment-audit follow-up, 2026-12-09).",
+    "Founder P4 perf decision (ADR): wgpu sync-removal redesign vs cudarc fallback vs renegotiate target - required before P5 or any second perf-gate attempt (docs/parity/p4b-b-gate.md).",
+    "docs/parity/p4b-b-gate.md + BENCHMARKS P4b-b section (Session 11 gate: perf tok/s NOT met first gated attempt, VRAM PASS)",
+    "crates/engine/examples/dump_layers.rs + scripts/parity/compare_layers.py + INFL v2 in crates/engine/src/parity.rs (per-layer dump harness, P4b-b)",
+    "/var/tmp/opencode/p4b-b/evidence/ (138 tests, clippy, fmt, parity logs, fallback-stamps, modes/bench/perf-check, gpu-gen runs, vram-sample3, dump-layers bins + compare) and /var/tmp/opencode/parity/*p4bb*/"
   ],
   "artifacts": [
     "docs/NORTH-STAR.md (founder-approved)",

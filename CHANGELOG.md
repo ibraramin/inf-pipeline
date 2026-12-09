@@ -6,6 +6,43 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 11, P4b-b chunked/GEMM/dumps + alignment audit)
+
+- Session 11 north-star alignment audit (due, counter 10): no
+  phase retired/reprioritised; founder wording flags recorded
+  (stale Phase 0 stage, cosine metric vs ADR 0009, CUDA-only
+  non-goal vs cudarc fallback clause); counter reset. Audit
+  committed (`0699d0d`) before any P4b-b code.
+- Chunked GDN prefill (CPU): `delta_step_chunked` (chunk-64,
+  triangular/WY forward-substitution solves, f64) +
+  `gdn_block_batched` + layer-wise batched prefill for CPU
+  sessions; recurrent↔chunked outputs/state within
+  `1e-4 · max(1, max|ref|)` (unit tests C=130/edges + model-level
+  CPU parity 0.998923 vs recurrent 0.998932). GPU sessions stay
+  recurrent per token — GPU chunked kernel not implemented.
+- GPU GEMM prefill: `Backend::matvec_multi` with batched-token
+  dispatch over the six GEMV WGSL shaders (one upload/submit/
+  readback per projection); Qwen3 prefill projections route to
+  GPU with no fallback count when supported (Qwen3-0.6B Q4_K_M
+  GPU parity 0.996688, fallback stamped 0); Qwen3 prefill
+  attention/norms/RoPE still host. `embed()` now surfaces
+  `gpu_init_error` via an internal session.
+- Per-layer dump harness: trace hooks on both engines,
+  `Model::set_layer_trace`, INFL v2 format (`parity.rs`,
+  strict reader/writer), `dump_layers` example, and
+  `compare_layers.py` first-divergence compare (CPU↔GPU Q4_K_M:
+  all 24 layers ≥ 0.999076, no divergence).
+- `scripts/parity.sh` captures dumper stderr and stamps
+  `cpu_fallback_matvecs` in `report.txt` (closes the P4a/P4b-a
+  deduced-not-stamped caveat). Parity: BF16 GPU 0.999994,
+  Q4_K_M GPU 0.998785, CPU 0.998923; 138 tests under
+  `INF_REQUIRE_GPU=1`; fmt/clippy/modes/bench/perf-check PASS.
+- **Perf gate NOT met:** GPU decode median 4.80 tok/s (3 runs)
+  vs ≥100 @2k (first gated attempt — founder decision pending:
+  wgpu sync redesign vs cudarc fallback vs renegotiate); VRAM
+  PASS at 1541 MiB per-process (< 2 GB @8192 KV cap). See
+  `docs/parity/p4b-b-gate.md`.
+
 ### Added (Session 10, P4b-a GPU attention + GDN)
 
 - GPU attention decode (`attention_decode.wgsl`) on the `KvStore`

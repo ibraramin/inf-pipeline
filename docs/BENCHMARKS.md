@@ -285,3 +285,33 @@ P3/P4a (above); CPU CLI 32.79 tok/s at 32 tokens. The CPU bench
 series and perf-check results recorded under P2/P3/P4a above are
 unmodified by P4b-a.
 
+## P4b-b — chunked GDN, GPU GEMM, dumps, perf gate (Session 11)
+
+Gate report: `docs/parity/p4b-b-gate.md` (code `3267b22` +
+`216982e`; audit `0699d0d` first). Parity vs llama.cpp `5c28615`:
+GPU BF16 0.999994 (5/5, strict floor), GPU Q4_K_M 0.998785 (5/5),
+CPU Q4_K_M 0.998923 (5/5; batched chunked-f64 prefill path, was
+0.998932 recurrent), Qwen3-0.6B Q4_K_M GPU 0.996688 (5/5) — all
+with `cpu_fallback_matvecs: 0` now **stamped** in `report.txt`
+(Qwen3 GPU prefill moves from counted CPU `matvec_multi` to the
+batched-token WGSL GEMM). Per-layer CPU↔GPU dump compare: all 24
+layers ≥ 0.999076 cosine, `first_divergence: none`. Tests: 138
+workspace passed under `INF_REQUIRE_GPU=1`; fmt/clippy clean;
+modes-check, bench series, and `THREADS=16` perf-check PASS (no
+baseline re-record; CPU decode kernels unchanged). CPU flagship
+16T spot runs this session: ~28–29 tok/s loaded (informative;
+decode path unchanged, idle-protocol ADR 0009 measurement stands
+at 32.84).
+
+**Perf gate: tok/s NOT met (first gated attempt).** GPU decode
+(3050M, Q4_K_M, seed 42, 128-token runs): 4.86 / 3.73 / 4.80
+tok/s, median **4.80** vs ≥100 @2k — per-op blocking readbacks
+dominate (~10–12 syncs/layer/token); short-prompt runs are an
+upper-bound-style measurement for @2k, disclosed as such in the
+gate report. **VRAM PASS:** per-process 1541 MiB (whole-GPU
+1556 MiB) sampled during a wgpu run with the 8192-position KV
+cap resident — < 2 GB. TTFT @2k unmeasured. Founder decision
+pending (wgpu sync-removal redesign vs cudarc fallback ADR vs
+renegotiate) before any second gated attempt; see the gate
+report.
+
