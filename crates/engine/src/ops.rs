@@ -181,6 +181,16 @@ impl RopeTable {
         self.cos.len() / self.half
     }
 
+    /// Cos/sin rows for `pos` (each `half` long), for backend RoPE calls.
+    pub fn cos_sin(&self, pos: usize) -> (&[f32], &[f32]) {
+        assert!(pos < self.max_positions(), "RoPE position out of range");
+        let start = pos * self.half;
+        (
+            &self.cos[start..start + self.half],
+            &self.sin[start..start + self.half],
+        )
+    }
+
     /// Rotate `n_heads` heads of `head_dim` at absolute position `pos`.
     pub fn apply(&self, x: &mut [f32], n_heads: usize, pos: usize) {
         let head_dim = self.half * 2;

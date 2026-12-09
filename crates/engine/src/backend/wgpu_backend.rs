@@ -1,16 +1,21 @@
-//! wgpu GPU backend (P4a): GEMV for Q8_0/Q4_K/Q5_K/Q6_K/F32/BF16 weights, RMSNorm,
-//! partial RoPE and a GPU KV store.
+//! wgpu GPU backend: GEMV for Q8_0/Q4_K/Q5_K/Q6_K/F32/BF16 weights, RMSNorm,
+//! partial RoPE, attention decode over the GPU KV store, and the gated
+//! delta-net recurrent step.
 //!
-//! RMSNorm/RoPE upload fresh buffers per call in P4a (acceptable for the
-//! foundations slice; persistent activations land with the graph work).
-//! Weights go through a slab allocator with a per-key cache, so the engine
-//! uploads each tensor once and reuses it across tokens.
+//! RMSNorm/RoPE upload fresh buffers per call (acceptable for now;
+//! persistent activations land with the graph work). Weights go through a
+//! slab allocator with a per-key cache, so the engine uploads each tensor
+//! once and reuses it across tokens. Attention-decode scores scratch is
+//! allocated lazily on first use and grown (recreated) only when a larger
+//! position count arrives.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
-use crate::backend::{check_matvec, check_rope, Backend, BackendInfo, KvStore};
+use crate::backend::{
+    check_matvec, check_rope, validate_attention, Backend, BackendInfo, GdnStore, KvStore,
+};
 use crate::gguf::DType;
 use crate::quant::{self, Activation};
 
@@ -57,6 +62,27 @@ fn f32_slice_to_bytes(x: &[f32]) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out
+}
+
+/// Create a small uniform buffer holding `bytes` (16-byte aligned size).
+fn make_uniform_buffer(device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> wgpu::Buffer {
+    let size = align_up(bytes.len() as u64, 16).max(16);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("inf-params"),
+        size,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buffer, 0, bytes);
+    buffer
+}
+
+fn u32_words_to_bytes(words: &[u32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(words.len() * 4);
+    for w in words {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    bytes
 }
 
 /// Write `data` into `buffer` at `offset` in <=16 MiB chunks.
@@ -185,6 +211,8 @@ struct Pipelines {
     gemv_f32: wgpu::ComputePipeline,
     rmsnorm: wgpu::ComputePipeline,
     rope: wgpu::ComputePipeline,
+    attention_decode: wgpu::ComputePipeline,
+    gdn_step: wgpu::ComputePipeline,
 }
 
 fn make_pipeline(
@@ -306,6 +334,12 @@ impl WgpuBackend {
             gemv_f32: make_pipeline(&device, "gemv_f32", include_str!("shaders/gemv_f32.wgsl"))?,
             rmsnorm: make_pipeline(&device, "rmsnorm", include_str!("shaders/rmsnorm.wgsl"))?,
             rope: make_pipeline(&device, "rope", include_str!("shaders/rope.wgsl"))?,
+            attention_decode: make_pipeline(
+                &device,
+                "attention_decode",
+                include_str!("shaders/attention_decode.wgsl"),
+            )?,
+            gdn_step: make_pipeline(&device, "gdn_step", include_str!("shaders/gdn_step.wgsl"))?,
         };
 
         let max_buffer = limits.max_buffer_size;
@@ -782,6 +816,7 @@ impl Backend for WgpuBackend {
         Ok(result)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rope(
         &self,
         x: &mut [f32],
@@ -790,9 +825,10 @@ impl Backend for WgpuBackend {
         n_heads: usize,
         head_dim: usize,
         rot_dim: usize,
+        head_stride: usize,
     ) -> Result<(), String> {
         self.drain_uncaptured()?;
-        check_rope(x.len(), cos, sin, n_heads, head_dim, rot_dim)?;
+        check_rope(x.len(), cos, sin, n_heads, head_dim, rot_dim, head_stride)?;
         if x.is_empty() {
             return Ok(());
         }
@@ -808,6 +844,8 @@ impl Backend for WgpuBackend {
             u32::try_from(head_dim).map_err(|_| "rope: head_dim overflow".to_string())?;
         let rot_dim_u32 =
             u32::try_from(rot_dim).map_err(|_| "rope: rot_dim overflow".to_string())?;
+        let head_stride_u32 =
+            u32::try_from(head_stride).map_err(|_| "rope: head_stride overflow".to_string())?;
         let total_pairs = n_heads
             .checked_mul(half_rot)
             .ok_or_else(|| "rope: pair count overflow".to_string())?;
@@ -847,6 +885,7 @@ impl Backend for WgpuBackend {
                 head_dim_u32,
                 rot_dim_u32,
                 pair_start,
+                head_stride_u32,
             ]);
             let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("inf-rope"),
@@ -947,6 +986,65 @@ impl Backend for WgpuBackend {
             total_u64: total,
             kv_counter: Arc::clone(&self.kv_reserved_bytes),
             uncaptured: Arc::clone(&self.uncaptured),
+            attn_pipeline: self.pipelines.attention_decode.clone(),
+            len: Mutex::new(0),
+            scores: Mutex::new(None),
+            max_binding: self.limits.max_storage_buffer_binding_size,
+            max_buffer: self.limits.max_buffer_size,
+        }))
+    }
+
+    fn reserve_gdn(&self, n_heads: usize, state_dim: usize) -> Result<Box<dyn GdnStore>, String> {
+        if n_heads == 0 || state_dim == 0 {
+            return Err(format!(
+                "reserve_gdn: dimensions must be positive, got n_heads={n_heads} state_dim={state_dim}"
+            ));
+        }
+        // The WGSL kernel keeps one delta row in workgroup memory.
+        if state_dim > 256 {
+            return Err(format!(
+                "reserve_gdn: state_dim {state_dim} exceeds the supported 256"
+            ));
+        }
+        let per_head_elems = state_dim
+            .checked_mul(state_dim)
+            .ok_or_else(|| "reserve_gdn: size overflow".to_string())?;
+        let per_head_bytes = (per_head_elems as u64)
+            .checked_mul(4)
+            .ok_or_else(|| "reserve_gdn: size overflow".to_string())?;
+        if per_head_bytes > self.limits.max_buffer_size {
+            return Err(format!(
+                "reserve_gdn: per-head buffer {per_head_bytes} bytes exceeds max_buffer_size {}",
+                self.limits.max_buffer_size
+            ));
+        }
+        let total = per_head_bytes
+            .checked_mul(n_heads as u64)
+            .ok_or_else(|| "reserve_gdn: size overflow".to_string())?;
+        let zeros = vec![0u8; per_head_bytes as usize];
+        let mut buffers = Vec::with_capacity(n_heads);
+        for head in 0..n_heads {
+            let label = format!("inf-gdn-h{head}");
+            let buffer = create_storage_buffer(
+                &self.device,
+                &label,
+                per_head_bytes,
+                wgpu::BufferUsages::COPY_SRC,
+            )?;
+            self.queue.write_buffer(&buffer, 0, &zeros);
+            buffers.push(buffer);
+        }
+        self.kv_reserved_bytes.fetch_add(total, Ordering::Relaxed);
+        Ok(Box::new(WgpuGdnStore {
+            buffers,
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            n_heads,
+            state_dim,
+            pipeline: self.pipelines.gdn_step.clone(),
+            uncaptured: Arc::clone(&self.uncaptured),
+            total_u64: total,
+            kv_counter: Arc::clone(&self.kv_reserved_bytes),
         }))
     }
 
@@ -981,6 +1079,14 @@ pub struct WgpuKvStore {
     total_u64: u64,
     kv_counter: Arc<AtomicU64>,
     uncaptured: Arc<Mutex<Vec<String>>>,
+    attn_pipeline: wgpu::ComputePipeline,
+    /// Attention bound: positions `0..len` are valid.
+    len: Mutex<usize>,
+    /// Lazily allocated scores scratch: (buffer, n_head, per-head cap).
+    /// Grown (recreated) only when a call needs more room.
+    scores: Mutex<Option<(wgpu::Buffer, usize, usize)>>,
+    max_binding: u64,
+    max_buffer: u64,
 }
 
 impl WgpuKvStore {
@@ -1019,6 +1125,12 @@ impl KvStore for WgpuKvStore {
         let offset = self.offset(pos)?;
         let bytes = f32_slice_to_bytes(data);
         write_chunks(&self.queue, buffer, offset, &bytes);
+        {
+            let mut len = self.len.lock().unwrap_or_else(|p| p.into_inner());
+            if pos >= *len {
+                *len = pos + 1;
+            }
+        }
         Ok(())
     }
 
@@ -1033,6 +1145,386 @@ impl KvStore for WgpuKvStore {
 
     fn bytes(&self) -> usize {
         self.total_bytes
+    }
+
+    fn truncate(&self, len: usize) -> Result<(), String> {
+        if len > self.max_pos {
+            return Err(format!(
+                "kv truncate: len {len} exceeds {} positions",
+                self.max_pos
+            ));
+        }
+        let mut bound = self.len.lock().unwrap_or_else(|p| p.into_inner());
+        *bound = len;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attention_decode(
+        &self,
+        q: &[f32],
+        layer: usize,
+        pos: usize,
+        n_head: usize,
+        n_kv: usize,
+        head_dim: usize,
+        q_stride: usize,
+        gate_offset: u32,
+        scale: f32,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        drain_error_list(&self.uncaptured)?;
+        validate_attention(
+            layer,
+            pos,
+            n_head,
+            n_kv,
+            head_dim,
+            q_stride,
+            gate_offset,
+            q.len(),
+            out.len(),
+        )?;
+        if layer >= self.n_layer {
+            return Err(format!(
+                "kv attention: layer {layer} out of range ({} layers)",
+                self.n_layer
+            ));
+        }
+        if n_kv * head_dim != self.kv_dim {
+            return Err(format!(
+                "kv attention: n_kv*head_dim {} != kv_dim {}",
+                n_kv * head_dim,
+                self.kv_dim
+            ));
+        }
+        if pos >= self.max_pos {
+            return Err(format!(
+                "kv attention: pos {pos} out of range ({} positions)",
+                self.max_pos
+            ));
+        }
+        {
+            let bound = self.len.lock().unwrap_or_else(|p| p.into_inner());
+            if pos >= *bound {
+                return Err(format!(
+                    "kv attention: pos {pos} beyond written length {bound}"
+                ));
+            }
+        }
+        let n_head_u32 =
+            u32::try_from(n_head).map_err(|_| "kv attention: n_head overflow".to_string())?;
+        if n_head_u32 > MAX_DISPATCH_WORKGROUPS {
+            return Err(format!(
+                "kv attention: n_head {n_head} exceeds dispatch limit {MAX_DISPATCH_WORKGROUPS}"
+            ));
+        }
+        let per_head_needed = pos + 1;
+        let layer_bytes = (self.kv_dim as u64)
+            .checked_mul(self.max_pos as u64)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| "kv attention: size overflow".to_string())?;
+        if layer_bytes > self.max_binding {
+            return Err(format!(
+                "kv attention: layer buffer {layer_bytes} bytes exceeds storage binding cap {}",
+                self.max_binding
+            ));
+        }
+        let q_bytes = (q.len() as u64) * 4;
+        let out_bytes = (out.len() as u64) * 4;
+        for (what, bytes) in [("q", q_bytes), ("out", out_bytes)] {
+            if bytes > self.max_binding {
+                return Err(format!(
+                    "kv attention: {what} {bytes} bytes exceeds storage binding cap {}",
+                    self.max_binding
+                ));
+            }
+        }
+
+        // Scores scratch: reuse when it fits, else (re)create at the exact
+        // size this call needs (documented grow-only recreation).
+        let (scores_buffer, scores_cap) = {
+            let mut slot = self.scores.lock().unwrap_or_else(|p| p.into_inner());
+            let reusable = match &*slot {
+                Some((_, nh, cap)) => *nh == n_head && *cap >= per_head_needed,
+                None => false,
+            };
+            if reusable {
+                let (buffer, _, cap) = slot.as_ref().expect("reusable scores");
+                (buffer.clone(), *cap)
+            } else {
+                let elems = n_head
+                    .checked_mul(per_head_needed)
+                    .ok_or_else(|| "kv attention: scores size overflow".to_string())?;
+                let bytes = (elems as u64) * 4;
+                if bytes > self.max_binding || bytes > self.max_buffer {
+                    return Err(format!(
+                        "kv attention: scores {bytes} bytes exceeds binding/buffer caps {}/{}",
+                        self.max_binding, self.max_buffer
+                    ));
+                }
+                let buffer = create_storage_buffer(
+                    &self.device,
+                    "inf-attention-scores",
+                    bytes,
+                    wgpu::BufferUsages::empty(),
+                )?;
+                *slot = Some((buffer.clone(), n_head, per_head_needed));
+                (buffer, per_head_needed)
+            }
+        };
+
+        let q_buffer = create_storage_buffer(
+            &self.device,
+            "inf-attention-q",
+            q_bytes.max(4),
+            wgpu::BufferUsages::COPY_DST,
+        )?;
+        write_chunks(&self.queue, &q_buffer, 0, &f32_slice_to_bytes(q));
+        let out_buffer = create_storage_buffer(
+            &self.device,
+            "inf-attention-out",
+            out_bytes,
+            wgpu::BufferUsages::COPY_SRC,
+        )?;
+        let group = (n_head / n_kv) as u32;
+        let params_bytes = u32_words_to_bytes(&[
+            pos as u32,
+            head_dim as u32,
+            self.kv_dim as u32,
+            q_stride as u32,
+            gate_offset,
+            scores_cap as u32,
+            group,
+            scale.to_bits(),
+        ]);
+        let params = make_uniform_buffer(&self.device, &self.queue, &params_bytes);
+        let k_buffer = self.buffer(layer, true)?;
+        let v_buffer = self.buffer(layer, false)?;
+        let bind_layout = self.attn_pipeline.get_bind_group_layout(0);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("inf-attention"),
+            layout: &bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: q_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: k_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: v_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: scores_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: out_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("inf-attention"),
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("inf-attention"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.attn_pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(n_head_u32, 1, 1);
+        }
+        self.queue.submit(std::iter::once(encoder.finish()));
+        let result = read_f32_buffer(&self.device, &self.queue, &out_buffer, 0, out.len())?;
+        if result.len() != out.len() {
+            return Err("wgpu attention: readback length mismatch".to_string());
+        }
+        out.copy_from_slice(&result);
+        drain_error_list(&self.uncaptured)?;
+        Ok(())
+    }
+}
+
+/// GPU gated-delta-net store: one state buffer per head.
+pub struct WgpuGdnStore {
+    buffers: Vec<wgpu::Buffer>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    n_heads: usize,
+    state_dim: usize,
+    pipeline: wgpu::ComputePipeline,
+    uncaptured: Arc<Mutex<Vec<String>>>,
+    total_u64: u64,
+    kv_counter: Arc<AtomicU64>,
+}
+
+impl WgpuGdnStore {
+    fn buffer(&self, head: usize) -> Result<&wgpu::Buffer, String> {
+        if head >= self.n_heads {
+            return Err(format!(
+                "gdn: head {head} out of range ({} heads)",
+                self.n_heads
+            ));
+        }
+        Ok(&self.buffers[head])
+    }
+}
+
+impl GdnStore for WgpuGdnStore {
+    fn step(
+        &self,
+        head: usize,
+        k: &[f32],
+        v: &[f32],
+        q: &[f32],
+        gate: f32,
+        beta: f32,
+        scale: f32,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        drain_error_list(&self.uncaptured)?;
+        let state_buffer = self.buffer(head)?;
+        let s = self.state_dim;
+        if k.len() != s || v.len() != s || q.len() != s || out.len() != s {
+            return Err(format!(
+                "gdn step: k/v/q/out must have {s} values, got {}/{}/{}/{}",
+                k.len(),
+                v.len(),
+                q.len(),
+                out.len()
+            ));
+        }
+        let upload = |label: &str, data: &[f32]| -> Result<wgpu::Buffer, String> {
+            let buffer = create_storage_buffer(
+                &self.device,
+                label,
+                (data.len() as u64) * 4,
+                wgpu::BufferUsages::COPY_DST,
+            )?;
+            write_chunks(&self.queue, &buffer, 0, &f32_slice_to_bytes(data));
+            Ok(buffer)
+        };
+        let k_buffer = upload("inf-gdn-k", k)?;
+        let v_buffer = upload("inf-gdn-v", v)?;
+        let q_buffer = upload("inf-gdn-q", q)?;
+        let out_buffer = create_storage_buffer(
+            &self.device,
+            "inf-gdn-out",
+            (s as u64) * 4,
+            wgpu::BufferUsages::COPY_SRC,
+        )?;
+        let params_bytes =
+            u32_words_to_bytes(&[s as u32, gate.to_bits(), beta.to_bits(), scale.to_bits()]);
+        let params = make_uniform_buffer(&self.device, &self.queue, &params_bytes);
+        let bind_layout = self.pipeline.get_bind_group_layout(0);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("inf-gdn-step"),
+            layout: &bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: state_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: k_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: v_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: q_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: out_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("inf-gdn-step"),
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("inf-gdn-step"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        self.queue.submit(std::iter::once(encoder.finish()));
+        let result = read_f32_buffer(&self.device, &self.queue, &out_buffer, 0, s)?;
+        if result.len() != out.len() {
+            return Err("wgpu gdn: readback length mismatch".to_string());
+        }
+        out.copy_from_slice(&result);
+        drain_error_list(&self.uncaptured)?;
+        Ok(())
+    }
+
+    fn reset(&self) -> Result<(), String> {
+        // Zero FIRST, unconditionally: a stale uncaptured error must never
+        // leave the previous session's recurrent state in the buffers.
+        // The drain afterwards surfaces any pending error to the caller.
+        let zeros = vec![0u8; self.state_dim * self.state_dim * 4];
+        for buffer in &self.buffers {
+            self.queue.write_buffer(buffer, 0, &zeros);
+        }
+        drain_error_list(&self.uncaptured)
+    }
+
+    fn read_state(&self, head: usize) -> Result<Vec<f32>, String> {
+        drain_error_list(&self.uncaptured)?;
+        let buffer = self.buffer(head)?;
+        let result = read_f32_buffer(
+            &self.device,
+            &self.queue,
+            buffer,
+            0,
+            self.state_dim * self.state_dim,
+        )?;
+        drain_error_list(&self.uncaptured)?;
+        Ok(result)
+    }
+
+    fn state_dim(&self) -> usize {
+        self.state_dim
+    }
+
+    fn n_heads(&self) -> usize {
+        self.n_heads
+    }
+}
+
+impl Drop for WgpuGdnStore {
+    fn drop(&mut self) {
+        let total = self.total_u64;
+        let _ = self
+            .kv_counter
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                Some(current.saturating_sub(total))
+            });
     }
 }
 
@@ -1289,7 +1781,16 @@ mod tests {
             sin[i] = angle.sin();
         }
         let mut expected = x0.clone();
-        rope_partial_cpu(&mut expected, &cos, &sin, heads, head_dim, rot_dim).unwrap();
+        rope_partial_cpu(
+            &mut expected,
+            &cos,
+            &sin,
+            heads,
+            head_dim,
+            rot_dim,
+            head_dim,
+        )
+        .unwrap();
         // Manual expected (independent recomputation).
         for h in 0..heads {
             for i in 0..half {
@@ -1304,7 +1805,7 @@ mod tests {
         }
         let mut got = x0.clone();
         backend
-            .rope(&mut got, &cos, &sin, heads, head_dim, rot_dim)
+            .rope(&mut got, &cos, &sin, heads, head_dim, rot_dim, head_dim)
             .unwrap();
         for (a, b) in expected.iter().zip(&got) {
             assert!((a - b).abs() < 1e-4, "{a} vs {b}");
@@ -1327,7 +1828,7 @@ mod tests {
         // RopeTable uses (base + i, base + half + i): same as partial with rot=head_dim.
         let mut got2 = x0.clone();
         backend
-            .rope(&mut got2, &cos2, &sin2, heads, head_dim, head_dim)
+            .rope(&mut got2, &cos2, &sin2, heads, head_dim, head_dim, head_dim)
             .unwrap();
         for (a, b) in expected2.iter().zip(&got2) {
             assert!((a - b).abs() < 1e-4, "full: {a} vs {b}");
@@ -1495,11 +1996,375 @@ mod tests {
         // Bad rope shapes: odd rot_dim, and rot_dim > head_dim.
         let mut xv = vec![0.5f32; 128];
         assert!(backend
-            .rope(&mut xv, &[1.0; 31], &[0.0; 31], 1, 128, 63)
+            .rope(&mut xv, &[1.0; 31], &[0.0; 31], 1, 128, 63, 128)
             .is_err());
         assert!(backend
-            .rope(&mut xv, &[1.0; 128], &[0.0; 128], 1, 128, 256)
+            .rope(&mut xv, &[1.0; 128], &[0.0; 128], 1, 128, 256, 128)
             .is_err());
+        // head_stride smaller than head_dim errors.
+        assert!(backend
+            .rope(&mut xv, &[1.0; 32], &[0.0; 32], 1, 128, 64, 64)
+            .is_err());
+    }
+
+    #[test]
+    fn rope_stride_matches_cpu() {
+        let Some(backend) = try_backend() else { return };
+        let (heads, head_dim, rot_dim) = (4usize, 64usize, 32usize);
+        let stride = 2 * head_dim;
+        let half = rot_dim / 2;
+        let mut lcg = Lcg(31337);
+        let x0: Vec<f32> = (0..heads * stride).map(|_| lcg.next_f32()).collect();
+        let (cos, sin): (Vec<f32>, Vec<f32>) = (0..half)
+            .map(|i| {
+                let angle = 3.0f32 * 1.0 / 10000f32.powf(2.0 * i as f32 / rot_dim as f32);
+                (angle.cos(), angle.sin())
+            })
+            .unzip();
+        let mut expected = x0.clone();
+        rope_partial_cpu(&mut expected, &cos, &sin, heads, head_dim, rot_dim, stride).unwrap();
+        let mut got = x0.clone();
+        backend
+            .rope(&mut got, &cos, &sin, heads, head_dim, rot_dim, stride)
+            .unwrap();
+        for (a, b) in expected.iter().zip(&got) {
+            assert!((a - b).abs() < 1e-4, "{a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn attention_decode_matches_cpu_store() {
+        let Some(backend) = try_backend() else { return };
+        use crate::backend::CpuBackend;
+        let (n_head, n_kv, head_dim, n_pos) = (8usize, 2usize, 16usize, 6usize);
+        let kv_dim = n_kv * head_dim;
+        let max_pos = 16usize;
+        let mut lcg = Lcg(20240);
+        let keys: Vec<Vec<f32>> = (0..n_pos)
+            .map(|_| (0..kv_dim).map(|_| lcg.next_f32()).collect())
+            .collect();
+        let values: Vec<Vec<f32>> = (0..n_pos)
+            .map(|_| (0..kv_dim).map(|_| lcg.next_f32()).collect())
+            .collect();
+        let gpu_kv = backend.reserve_kv(1, kv_dim, max_pos).unwrap();
+        let cpu_kv = CpuBackend.reserve_kv(1, kv_dim, max_pos).unwrap();
+        for t in 0..n_pos {
+            gpu_kv.write(0, true, t, &keys[t]).unwrap();
+            gpu_kv.write(0, false, t, &values[t]).unwrap();
+            cpu_kv.write(0, true, t, &keys[t]).unwrap();
+            cpu_kv.write(0, false, t, &values[t]).unwrap();
+        }
+        let pos = n_pos - 1;
+        let scale = 1.0 / (head_dim as f32).sqrt();
+
+        // Grouped heads (8/2) with gate (q_stride = 2*head_dim).
+        let q_stride = 2 * head_dim;
+        let q: Vec<f32> = (0..n_head * q_stride).map(|_| lcg.next_f32()).collect();
+        let mut want = vec![0.0f32; n_head * head_dim];
+        cpu_kv
+            .attention_decode(
+                &q,
+                0,
+                pos,
+                n_head,
+                n_kv,
+                head_dim,
+                q_stride,
+                head_dim as u32,
+                scale,
+                &mut want,
+            )
+            .unwrap();
+        let mut got = vec![0.0f32; n_head * head_dim];
+        gpu_kv
+            .attention_decode(
+                &q,
+                0,
+                pos,
+                n_head,
+                n_kv,
+                head_dim,
+                q_stride,
+                head_dim as u32,
+                scale,
+                &mut got,
+            )
+            .unwrap();
+        let cos = parity::cosine(&want, &got).expect("cosine");
+        eprintln!("attention gated cosine {cos}");
+        assert!(
+            cos > 0.99999,
+            "gated attention cosine {cos} too low\ncpu={want:?}\ngpu={got:?}"
+        );
+
+        // No gate, plain stride.
+        let q2: Vec<f32> = (0..n_head * head_dim).map(|_| lcg.next_f32()).collect();
+        let mut want2 = vec![0.0f32; n_head * head_dim];
+        cpu_kv
+            .attention_decode(
+                &q2,
+                0,
+                pos,
+                n_head,
+                n_kv,
+                head_dim,
+                head_dim,
+                u32::MAX,
+                scale,
+                &mut want2,
+            )
+            .unwrap();
+        let mut got2 = vec![0.0f32; n_head * head_dim];
+        gpu_kv
+            .attention_decode(
+                &q2,
+                0,
+                pos,
+                n_head,
+                n_kv,
+                head_dim,
+                head_dim,
+                u32::MAX,
+                scale,
+                &mut got2,
+            )
+            .unwrap();
+        let cos2 = parity::cosine(&want2, &got2).expect("cosine");
+        assert!(
+            cos2 > 0.99999,
+            "plain attention cosine {cos2} too low\ncpu={want2:?}\ngpu={got2:?}"
+        );
+
+        // Earlier position (scores scratch reuse), truncate rewinds bound.
+        let mut early = vec![0.0f32; n_head * head_dim];
+        gpu_kv
+            .attention_decode(
+                &q2,
+                0,
+                2,
+                n_head,
+                n_kv,
+                head_dim,
+                head_dim,
+                u32::MAX,
+                scale,
+                &mut early,
+            )
+            .unwrap();
+        // Saved early result must match the CPU reference at pos 2, and
+        // must be reproduced exactly after a later larger-pos call reuses
+        // (and potentially grows) the scores scratch.
+        let early_first = early.clone();
+        let mut want_early = vec![0.0f32; n_head * head_dim];
+        cpu_kv
+            .attention_decode(
+                &q2,
+                0,
+                2,
+                n_head,
+                n_kv,
+                head_dim,
+                head_dim,
+                u32::MAX,
+                scale,
+                &mut want_early,
+            )
+            .unwrap();
+        let cos_early = parity::cosine(&want_early, &early_first).expect("cosine");
+        assert!(
+            cos_early > 0.99999,
+            "early-pos attention cosine {cos_early} too low\ncpu={want_early:?}\ngpu={early_first:?}"
+        );
+        let mut got2b = vec![0.0f32; n_head * head_dim];
+        gpu_kv
+            .attention_decode(
+                &q2,
+                0,
+                pos,
+                n_head,
+                n_kv,
+                head_dim,
+                head_dim,
+                u32::MAX,
+                scale,
+                &mut got2b,
+            )
+            .unwrap();
+        let mut early_again = vec![0.0f32; n_head * head_dim];
+        gpu_kv
+            .attention_decode(
+                &q2,
+                0,
+                2,
+                n_head,
+                n_kv,
+                head_dim,
+                head_dim,
+                u32::MAX,
+                scale,
+                &mut early_again,
+            )
+            .unwrap();
+        assert_eq!(
+            early_first, early_again,
+            "early-pos result changed after larger-pos scratch reuse"
+        );
+        gpu_kv.truncate(0).unwrap();
+        assert!(gpu_kv
+            .attention_decode(
+                &q2,
+                0,
+                0,
+                n_head,
+                n_kv,
+                head_dim,
+                head_dim,
+                u32::MAX,
+                scale,
+                &mut early,
+            )
+            .is_err());
+        // pos >= max_pos errors even after rewriting.
+        gpu_kv.write(0, true, 0, &keys[0]).unwrap();
+        assert!(gpu_kv
+            .attention_decode(
+                &q2,
+                0,
+                max_pos,
+                n_head,
+                n_kv,
+                head_dim,
+                head_dim,
+                u32::MAX,
+                scale,
+                &mut early,
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn gdn_step_matches_cpu_store_three_steps() {
+        let Some(backend) = try_backend() else { return };
+        use crate::backend::CpuBackend;
+        let (n_heads, s) = (2usize, 128usize);
+        let gpu = backend.reserve_gdn(n_heads, s).unwrap();
+        let cpu = CpuBackend.reserve_gdn(n_heads, s).unwrap();
+        assert_eq!(gpu.n_heads(), n_heads);
+        assert_eq!(gpu.state_dim(), s);
+        let mut lcg = Lcg(7777);
+        let scale = 1.0 / (s as f32).sqrt();
+        for step in 0..3 {
+            for head in 0..n_heads {
+                let k: Vec<f32> = (0..s).map(|_| lcg.next_f32() * 0.5).collect();
+                let v: Vec<f32> = (0..s).map(|_| lcg.next_f32()).collect();
+                let q: Vec<f32> = (0..s).map(|_| lcg.next_f32() * 0.5).collect();
+                let gate = -0.05 - 0.02 * step as f32;
+                let beta = 0.3 + 0.1 * head as f32;
+                let mut want = vec![0.0f32; s];
+                cpu.step(head, &k, &v, &q, gate, beta, scale, &mut want)
+                    .unwrap();
+                let mut got = vec![0.0f32; s];
+                gpu.step(head, &k, &v, &q, gate, beta, scale, &mut got)
+                    .unwrap();
+                let cos = parity::cosine(&want, &got).expect("cosine");
+                eprintln!("gdn step {step} head {head} out cosine {cos}");
+                assert!(
+                    cos > 0.9999,
+                    "gdn step {step} head {head} out cosine {cos} too low"
+                );
+            }
+        }
+        for head in 0..n_heads {
+            let want = cpu.read_state(head).unwrap();
+            let got = gpu.read_state(head).unwrap();
+            let cos = parity::cosine(&want, &got).expect("state cosine");
+            eprintln!("gdn state head {head} cosine {cos}");
+            assert!(cos > 0.9999, "gdn state head {head} cosine {cos} too low");
+        }
+        gpu.reset().unwrap();
+        let state = gpu.read_state(0).unwrap();
+        assert!(state.iter().all(|v| *v == 0.0), "reset state not zero");
+        // Oversized / degenerate reserves error.
+        assert!(backend.reserve_gdn(1, 257).is_err());
+        assert!(backend.reserve_gdn(0, 128).is_err());
+        assert!(backend.reserve_gdn(1, 0).is_err());
+        assert!(gpu
+            .step(
+                n_heads,
+                &[0.0; 128],
+                &[0.0; 128],
+                &[0.0; 128],
+                0.0,
+                0.5,
+                scale,
+                &mut vec![0.0; 128]
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn gdn_reset_zeroes_despite_pending_error() {
+        let Some(backend) = try_backend() else { return };
+        // Concrete store (same-module access reaches the uncaptured list).
+        let s = 8usize;
+        let zeros = vec![0u8; s * s * 4];
+        let buffers: Vec<wgpu::Buffer> = (0..2)
+            .map(|h| {
+                let buffer = create_storage_buffer(
+                    &backend.device,
+                    &format!("test-gdn-reset-h{h}"),
+                    (s * s * 4) as u64,
+                    wgpu::BufferUsages::COPY_SRC,
+                )
+                .unwrap();
+                backend.queue.write_buffer(&buffer, 0, &zeros);
+                buffer
+            })
+            .collect();
+        let store = WgpuGdnStore {
+            buffers,
+            device: backend.device.clone(),
+            queue: backend.queue.clone(),
+            n_heads: 2,
+            state_dim: s,
+            pipeline: backend.pipelines.gdn_step.clone(),
+            uncaptured: Arc::clone(&backend.uncaptured),
+            total_u64: 0,
+            kv_counter: Arc::clone(&backend.kv_reserved_bytes),
+        };
+        // Dirty both heads' state.
+        let kvq = [0.5f32; 8];
+        let mut out = [0.0f32; 8];
+        for head in 0..2 {
+            store
+                .step(head, &kvq, &kvq, &kvq, -0.1, 0.5, 0.35, &mut out)
+                .unwrap();
+            let state = store.read_state(head).unwrap();
+            assert!(
+                state.iter().any(|v| *v != 0.0),
+                "head {head} state should be dirty before reset"
+            );
+        }
+        // Simulate a pending uncaptured GPU error, then reset: zeroing must
+        // happen unconditionally, and reset must surface the drained error.
+        store
+            .uncaptured
+            .lock()
+            .unwrap()
+            .push("fake pending error".to_string());
+        let result = store.reset();
+        assert!(result.is_err(), "reset must surface the pending error");
+        assert!(
+            result.unwrap_err().contains("fake pending error"),
+            "reset error should name the drained error"
+        );
+        for head in 0..2 {
+            let state = store.read_state(head).unwrap();
+            assert!(
+                state.iter().all(|v| *v == 0.0),
+                "head {head} state must be zeroed despite the pending error"
+            );
+        }
     }
 
     #[test]

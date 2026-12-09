@@ -12,6 +12,7 @@
 use std::fmt;
 use std::path::Path;
 
+use crate::backend::KvStore;
 use crate::chat::{ChatMessage, ChatTemplate};
 use crate::gguf::{Gguf, GgufError, GgufMeta, TensorInfo};
 use crate::kv_cache::KvCache;
@@ -383,15 +384,16 @@ impl Qwen3Engine {
         self
     }
 
-    /// Route single-vector matvecs through `backend` (P4a: prefill stays CPU).
+    /// Route single-vector matvecs through `backend` (decode kernels too;
+    /// prefill stays CPU and is counted).
     pub fn with_backend(mut self, backend: std::sync::Arc<dyn crate::backend::Backend>) -> Self {
         self.backend = Some(backend);
         self
     }
 
-    /// Count/log a backend->CPU fallback in P4a (unsupported dtype or
-    /// prefill). Counter increments on every call; the stderr line prints
-    /// once per distinct `what`.
+    /// Count/log a backend->CPU fallback (unsupported dtype or prefill).
+    /// Counter increments on every call; the stderr line prints once per
+    /// distinct `what`.
     fn note_backend_fallback(&self, what: &str) {
         self.note_backend_fallback_key(what, what);
     }
@@ -404,11 +406,12 @@ impl Qwen3Engine {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if logged.insert(key.to_string()) {
-            eprintln!("backend: {message} on CPU (P4a fallback, counted)");
+            eprintln!("backend: {message} on CPU (CPU fallback, counted)");
         }
     }
 
-    /// Number of matvecs that fell back to CPU while a backend was attached.
+    /// Number of matvec calls that fell back to CPU while a backend was
+    /// attached; also counts qwen3 prefill `matvec_multi` calls.
     pub fn cpu_fallback_count(&self) -> usize {
         self.backend_fallbacks
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -477,7 +480,7 @@ impl Qwen3Engine {
     }
 
     /// Batched projection for prefill: `n_tokens` activation rows at once.
-    /// Stays on CPU in P4a even when a GPU backend is attached.
+    /// Stays on CPU even when a GPU backend is attached (counted).
     fn matvec_multi(
         &self,
         info: &TensorInfo,
@@ -517,6 +520,27 @@ impl Qwen3Engine {
             out,
         )
         .map_err(Qwen3Error::Kernel)
+    }
+
+    /// Big-norm RMSNorm through the attached backend when present (the
+    /// reference-f32 path bypasses it, mirroring `matvec`); per-head QK
+    /// norms stay on the host.
+    fn backend_rmsnorm(&self, x: &mut [f32], w: &[f32], eps: f32) -> Result<(), Qwen3Error> {
+        if self.backend.is_some() && !self.reference_f32 {
+            let backend = self.backend.as_ref().expect("backend checked");
+            let out = backend.rmsnorm(x, w, eps).map_err(Qwen3Error::Kernel)?;
+            if out.len() != x.len() {
+                return Err(Qwen3Error::Kernel(format!(
+                    "rmsnorm: backend returned {} values for {} inputs",
+                    out.len(),
+                    x.len()
+                )));
+            }
+            x.copy_from_slice(&out);
+        } else {
+            ops::rmsnorm_inplace(x, w, eps);
+        }
+        Ok(())
     }
 
     fn embedding_row(&self, token: u32) -> Result<Vec<f32>, Qwen3Error> {
@@ -673,6 +697,7 @@ impl Qwen3Engine {
         token: u32,
         pos: usize,
         cache: &mut KvCache,
+        gpu_kv: Option<&dyn KvStore>,
     ) -> Result<Vec<f32>, Qwen3Error> {
         let cfg = &self.config;
         if pos >= self.rope.max_positions() {
@@ -701,7 +726,7 @@ impl Qwen3Engine {
             let lw = &self.layers[layer];
 
             xn.copy_from_slice(&x);
-            ops::rmsnorm_inplace(&mut xn, &lw.attn_norm, cfg.rms_eps);
+            self.backend_rmsnorm(&mut xn, &lw.attn_norm, cfg.rms_eps)?;
             self.matvec(&lw.q, &xn, &mut q)?;
             self.matvec(&lw.k, &xn, &mut k)?;
             self.matvec(&lw.v, &xn, &mut v)?;
@@ -714,26 +739,71 @@ impl Qwen3Engine {
                 let base = head * head_dim;
                 ops::rmsnorm_inplace(&mut k[base..base + head_dim], &lw.k_norm, cfg.rms_eps);
             }
-            self.rope.apply(&mut q, cfg.n_head, pos);
-            self.rope.apply(&mut k, cfg.n_head_kv, pos);
+            if self.backend.is_some() && !self.reference_f32 {
+                let (cos, sin) = self.rope.cos_sin(pos);
+                let backend = self.backend.as_ref().expect("backend checked");
+                backend
+                    .rope(&mut q, cos, sin, cfg.n_head, head_dim, head_dim, head_dim)
+                    .map_err(Qwen3Error::Kernel)?;
+                backend
+                    .rope(
+                        &mut k,
+                        cos,
+                        sin,
+                        cfg.n_head_kv,
+                        head_dim,
+                        head_dim,
+                        head_dim,
+                    )
+                    .map_err(Qwen3Error::Kernel)?;
+            } else {
+                self.rope.apply(&mut q, cfg.n_head, pos);
+                self.rope.apply(&mut k, cfg.n_head_kv, pos);
+            }
             cache.append(layer, &k, &v);
+            if let Some(store) = gpu_kv {
+                store
+                    .write(layer, true, pos, &k)
+                    .map_err(Qwen3Error::Kernel)?;
+                store
+                    .write(layer, false, pos, &v)
+                    .map_err(Qwen3Error::Kernel)?;
+            }
 
-            attn.fill(0.0);
-            for head in 0..cfg.n_head {
-                let kv_head = head / group;
-                let q_head = &q[head * head_dim..(head + 1) * head_dim];
-                for (t, score) in scores.iter_mut().enumerate() {
-                    let key = cache.key(layer, t);
-                    *score = ops::dot(q_head, &key[kv_head * head_dim..(kv_head + 1) * head_dim])
-                        * scale;
-                }
-                ops::softmax_inplace(&mut scores);
-                let out_head = &mut attn[head * head_dim..(head + 1) * head_dim];
-                for (t, &p) in scores.iter().enumerate() {
-                    let value = cache.value(layer, t);
-                    let v_head = &value[kv_head * head_dim..(kv_head + 1) * head_dim];
-                    for (o, vv) in out_head.iter_mut().zip(v_head) {
-                        *o += p * vv;
+            if let Some(store) = gpu_kv {
+                store
+                    .attention_decode(
+                        &q,
+                        layer,
+                        pos,
+                        cfg.n_head,
+                        cfg.n_head_kv,
+                        head_dim,
+                        head_dim,
+                        u32::MAX,
+                        scale,
+                        &mut attn,
+                    )
+                    .map_err(Qwen3Error::Kernel)?;
+            } else {
+                attn.fill(0.0);
+                for head in 0..cfg.n_head {
+                    let kv_head = head / group;
+                    let q_head = &q[head * head_dim..(head + 1) * head_dim];
+                    for (t, score) in scores.iter_mut().enumerate() {
+                        let key = cache.key(layer, t);
+                        *score =
+                            ops::dot(q_head, &key[kv_head * head_dim..(kv_head + 1) * head_dim])
+                                * scale;
+                    }
+                    ops::softmax_inplace(&mut scores);
+                    let out_head = &mut attn[head * head_dim..(head + 1) * head_dim];
+                    for (t, &p) in scores.iter().enumerate() {
+                        let value = cache.value(layer, t);
+                        let v_head = &value[kv_head * head_dim..(kv_head + 1) * head_dim];
+                        for (o, vv) in out_head.iter_mut().zip(v_head) {
+                            *o += p * vv;
+                        }
                     }
                 }
             }
@@ -743,7 +813,7 @@ impl Qwen3Engine {
             }
 
             xn.copy_from_slice(&x);
-            ops::rmsnorm_inplace(&mut xn, &lw.ffn_norm, cfg.rms_eps);
+            self.backend_rmsnorm(&mut xn, &lw.ffn_norm, cfg.rms_eps)?;
             self.matvec(&lw.gate, &xn, &mut gate)?;
             self.matvec(&lw.up, &xn, &mut up)?;
             for i in 0..cfg.n_ff {
@@ -756,12 +826,18 @@ impl Qwen3Engine {
         }
 
         xn.copy_from_slice(&x);
-        ops::rmsnorm_inplace(&mut xn, &self.output_norm, cfg.rms_eps);
+        self.backend_rmsnorm(&mut xn, &self.output_norm, cfg.rms_eps)?;
         Ok(xn)
     }
 
-    fn step(&self, token: u32, pos: usize, cache: &mut KvCache) -> Result<Vec<f32>, Qwen3Error> {
-        let hidden = self.step_hidden(token, pos, cache)?;
+    fn step(
+        &self,
+        token: u32,
+        pos: usize,
+        cache: &mut KvCache,
+        gpu_kv: Option<&dyn KvStore>,
+    ) -> Result<Vec<f32>, Qwen3Error> {
+        let hidden = self.step_hidden(token, pos, cache, gpu_kv)?;
         self.logits_from_hidden(&hidden)
     }
 
@@ -788,7 +864,7 @@ impl Qwen3Engine {
         let mut cache = self.new_cache();
         let mut hidden = Vec::new();
         for (pos, &token) in tokens.iter().enumerate() {
-            hidden = self.step_hidden(token, pos, &mut cache)?;
+            hidden = self.step_hidden(token, pos, &mut cache, None)?;
         }
         Ok(l2_normalize(&hidden))
     }
@@ -951,15 +1027,67 @@ pub struct Qwen3Session<'a> {
     engine: &'a Qwen3Engine,
     cache: KvCache,
     pos: usize,
+    /// Backend KV store mirroring the host cache for decode (present only
+    /// when a backend is attached and the reference path is off). Prefill
+    /// itself stays on the host path; its rows are synced in afterwards.
+    gpu_kv: Option<Box<dyn KvStore>>,
+    /// Deferred `reserve_kv` failure from `new`; checked at first use.
+    gpu_init_error: Option<String>,
 }
 
 impl<'a> Qwen3Session<'a> {
     /// Empty session for `engine`.
     pub fn new(engine: &'a Qwen3Engine) -> Self {
+        // GPU KV sessions are capped at 8192 positions.
+        let mut gpu_kv: Option<Box<dyn KvStore>> = None;
+        let mut gpu_init_error: Option<String> = None;
+        if engine.backend.is_some() && !engine.reference_f32 {
+            let backend = engine.backend.as_ref().expect("backend checked");
+            let cap = engine.config.context_length.min(8192);
+            match backend.reserve_kv(engine.config.n_layer, engine.config.kv_dim(), cap) {
+                Ok(store) => gpu_kv = Some(store),
+                Err(e) => gpu_init_error = Some(e),
+            }
+        }
         Self {
             cache: engine.new_cache(),
             engine,
             pos: 0,
+            gpu_kv,
+            gpu_init_error,
+        }
+    }
+
+    fn check_gpu_init(&self) -> Result<(), Qwen3Error> {
+        if let Some(error) = &self.gpu_init_error {
+            return Err(Qwen3Error::Kernel(error.clone()));
+        }
+        Ok(())
+    }
+
+    /// Copy host-cache rows `0..upto` into the backend KV store (prefill
+    /// sync; decode keeps the store current write-by-write).
+    fn sync_gpu_kv(&self, upto: usize) -> Result<(), Qwen3Error> {
+        if let Some(store) = &self.gpu_kv {
+            for layer in 0..self.cache.n_layer() {
+                for p in 0..upto {
+                    store
+                        .write(layer, true, p, self.cache.key(layer, p))
+                        .map_err(Qwen3Error::Kernel)?;
+                    store
+                        .write(layer, false, p, self.cache.value(layer, p))
+                        .map_err(Qwen3Error::Kernel)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn truncate_gpu_kv(&self, len: usize) {
+        if let Some(store) = &self.gpu_kv {
+            // Best-effort rollback alongside the host cache; a stale store
+            // row is overwritten by the next decode at the same position.
+            let _ = store.truncate(len);
         }
     }
 
@@ -974,6 +1102,7 @@ impl<'a> Qwen3Session<'a> {
         if tokens.is_empty() {
             return Err(Qwen3Error::EmptyPrompt);
         }
+        self.check_gpu_init()?;
         let engine = self.engine;
         let n_embd = engine.config.n_embd;
         let mut x = vec![0.0f32; tokens.len() * n_embd];
@@ -985,6 +1114,7 @@ impl<'a> Qwen3Session<'a> {
         // advancing `pos`; roll the cache back so the session stays usable.
         if let Err(error) = engine.block_forward(tokens, self.pos, &mut self.cache, &mut x) {
             self.cache.truncate(self.pos);
+            self.truncate_gpu_kv(self.pos);
             return Err(error);
         }
 
@@ -996,9 +1126,17 @@ impl<'a> Qwen3Session<'a> {
             Ok(logits) => logits,
             Err(error) => {
                 self.cache.truncate(self.pos);
+                self.truncate_gpu_kv(self.pos);
                 return Err(error);
             }
         };
+        // Prefill ran on the host cache; sync its rows into the backend
+        // store so following decode steps attend over the prompt.
+        if let Err(error) = self.sync_gpu_kv(self.pos + tokens.len()) {
+            self.cache.truncate(self.pos);
+            self.truncate_gpu_kv(self.pos);
+            return Err(error);
+        }
         self.pos += tokens.len();
         Ok(logits)
     }
@@ -1008,13 +1146,16 @@ impl<'a> Qwen3Session<'a> {
     /// On error the KV cache is rolled back to the last good position, so a
     /// failed step does not poison the session.
     pub fn decode(&mut self, token: u32) -> Result<Vec<f32>, Qwen3Error> {
-        match self.engine.step(token, self.pos, &mut self.cache) {
+        self.check_gpu_init()?;
+        let gpu_kv = self.gpu_kv.as_deref();
+        match self.engine.step(token, self.pos, &mut self.cache, gpu_kv) {
             Ok(logits) => {
                 self.pos += 1;
                 Ok(logits)
             }
             Err(error) => {
                 self.cache.truncate(self.pos);
+                self.truncate_gpu_kv(self.pos);
                 Err(error)
             }
         }
@@ -1034,6 +1175,7 @@ impl<'a> Qwen3Session<'a> {
     pub fn reset(&mut self) {
         self.cache.reset();
         self.pos = 0;
+        self.truncate_gpu_kv(0);
     }
 }
 

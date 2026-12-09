@@ -35,6 +35,7 @@
 use std::fmt;
 use std::path::Path;
 
+use crate::backend::{GdnStore, KvStore};
 use crate::gguf::{Gguf, GgufError, GgufMeta, TensorInfo};
 use crate::ops;
 use crate::quant;
@@ -721,16 +722,16 @@ impl Qwen35Engine {
         self
     }
 
-    /// Route single-vector matvecs through `backend` (P4a: prefill stays CPU
-    /// in qwen3; qwen35 has no batched matvec yet).
+    /// Route single-vector matvecs through `backend` (decode kernels too;
+    /// qwen35 decode is per-token, qwen3 prefill stays CPU and is counted).
     pub fn with_backend(mut self, backend: std::sync::Arc<dyn crate::backend::Backend>) -> Self {
         self.backend = Some(backend);
         self
     }
 
-    /// Count/log a backend->CPU fallback in P4a (unsupported dtype or
-    /// prefill). Counter increments on every call; the stderr line prints
-    /// once per distinct `what`.
+    /// Count/log a backend->CPU fallback (unsupported dtype or prefill).
+    /// Counter increments on every call; the stderr line prints once per
+    /// distinct `what`.
     fn note_backend_fallback_key(&self, key: &str, message: &str) {
         self.backend_fallbacks
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -739,7 +740,7 @@ impl Qwen35Engine {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if logged.insert(key.to_string()) {
-            eprintln!("backend: {message} on CPU (P4a fallback, counted)");
+            eprintln!("backend: {message} on CPU (CPU fallback, counted)");
         }
     }
 
@@ -803,6 +804,28 @@ impl Qwen35Engine {
         }
     }
 
+    /// Big-norm RMSNorm through the attached backend when present (the
+    /// reference-f32 path bypasses it, mirroring `matvec`); otherwise the
+    /// host kernel. Per-head QK norms stay on the host (small width, one
+    /// fused call per head would not pay off).
+    fn backend_rmsnorm(&self, x: &mut [f32], w: &[f32], eps: f32) -> Result<(), Qwen35Error> {
+        if self.backend.is_some() && !self.reference_f32 {
+            let backend = self.backend.as_ref().expect("backend checked");
+            let out = backend.rmsnorm(x, w, eps).map_err(Qwen35Error::Kernel)?;
+            if out.len() != x.len() {
+                return Err(Qwen35Error::Kernel(format!(
+                    "rmsnorm: backend returned {} values for {} inputs",
+                    out.len(),
+                    x.len()
+                )));
+            }
+            x.copy_from_slice(&out);
+        } else {
+            ops::rmsnorm_inplace(x, w, eps);
+        }
+        Ok(())
+    }
+
     fn embedding_row(&self, token: u32) -> Result<Vec<f32>, Qwen35Error> {
         let info = &self.token_embd;
         let row = token as usize;
@@ -833,6 +856,7 @@ impl Qwen35Engine {
     /// before any mutation, and callers pre-validate both as well. A kernel
     /// failure deep inside a token may still leave earlier layers mutated;
     /// the session treats that case by resetting (see [`Qwen35Session::forward`]).
+    #[allow(clippy::too_many_arguments)]
     fn forward_token(
         &self,
         token: u32,
@@ -840,6 +864,8 @@ impl Qwen35Engine {
         cache: &mut HybridCache,
         state: &mut GdnState,
         scratch: &mut Scratch,
+        gpu_kv: Option<&dyn KvStore>,
+        gpu_gdn: &[Option<Box<dyn GdnStore>>],
     ) -> Result<Vec<f32>, Qwen35Error> {
         let cfg = &self.config;
         if pos >= cfg.context_length {
@@ -855,7 +881,7 @@ impl Qwen35Engine {
 
         for (layer_index, layer) in self.layers.iter().enumerate() {
             scratch.xn.copy_from_slice(&x);
-            ops::rmsnorm_inplace(&mut scratch.xn, &layer.attn_norm, cfg.rms_eps);
+            self.backend_rmsnorm(&mut scratch.xn, &layer.attn_norm, cfg.rms_eps)?;
 
             match &layer.attn {
                 AttnWeights::Full(w) => {
@@ -874,15 +900,31 @@ impl Qwen35Engine {
                             cfg.rms_eps,
                         );
                     }
-                    partial_rope(
-                        &mut scratch.qg,
-                        cfg.n_head,
-                        2 * head_dim,
-                        head_dim,
-                        cfg.rot_dim,
-                        cfg.rope_theta,
-                        pos,
-                    );
+                    if self.backend.is_some() && !self.reference_f32 {
+                        let (cos, sin) = partial_rope_tables(cfg.rot_dim, cfg.rope_theta, pos);
+                        let backend = self.backend.as_ref().expect("backend checked");
+                        backend
+                            .rope(
+                                &mut scratch.qg,
+                                &cos,
+                                &sin,
+                                cfg.n_head,
+                                head_dim,
+                                cfg.rot_dim,
+                                2 * head_dim,
+                            )
+                            .map_err(Qwen35Error::Kernel)?;
+                    } else {
+                        partial_rope(
+                            &mut scratch.qg,
+                            cfg.n_head,
+                            2 * head_dim,
+                            head_dim,
+                            cfg.rot_dim,
+                            cfg.rope_theta,
+                            pos,
+                        );
+                    }
                     for head in 0..cfg.n_head_kv {
                         let base = head * head_dim;
                         ops::rmsnorm_inplace(
@@ -891,47 +933,90 @@ impl Qwen35Engine {
                             cfg.rms_eps,
                         );
                     }
-                    partial_rope(
-                        &mut scratch.k,
-                        cfg.n_head_kv,
-                        head_dim,
-                        head_dim,
-                        cfg.rot_dim,
-                        cfg.rope_theta,
-                        pos,
-                    );
+                    if self.backend.is_some() && !self.reference_f32 {
+                        let (cos, sin) = partial_rope_tables(cfg.rot_dim, cfg.rope_theta, pos);
+                        let backend = self.backend.as_ref().expect("backend checked");
+                        backend
+                            .rope(
+                                &mut scratch.k,
+                                &cos,
+                                &sin,
+                                cfg.n_head_kv,
+                                head_dim,
+                                cfg.rot_dim,
+                                head_dim,
+                            )
+                            .map_err(Qwen35Error::Kernel)?;
+                    } else {
+                        partial_rope(
+                            &mut scratch.k,
+                            cfg.n_head_kv,
+                            head_dim,
+                            head_dim,
+                            cfg.rot_dim,
+                            cfg.rope_theta,
+                            pos,
+                        );
+                    }
 
                     cache.append(layer_index, &scratch.k, &scratch.v);
+                    if let Some(store) = gpu_kv {
+                        store
+                            .write(layer_index, true, pos, &scratch.k)
+                            .map_err(Qwen35Error::Kernel)?;
+                        store
+                            .write(layer_index, false, pos, &scratch.v)
+                            .map_err(Qwen35Error::Kernel)?;
+                    }
 
-                    scratch.attn.fill(0.0);
-                    let scores = &mut scratch.scores[..=pos];
-                    for head in 0..cfg.n_head {
-                        let kv_head = head / group;
-                        let q_base = head * 2 * head_dim;
-                        let q_head = &scratch.qg[q_base..q_base + head_dim];
-                        let gate = &scratch.qg[q_base + head_dim..q_base + 2 * head_dim];
-                        for (t, score) in scores.iter_mut().enumerate() {
-                            let key = cache.key(layer_index, t);
-                            let key_head = &key[kv_head * head_dim..(kv_head + 1) * head_dim];
-                            *score = ops::dot(q_head, key_head) * attn_scale;
-                        }
-                        ops::softmax_inplace(scores);
-                        let out_head = &mut scratch.attn[head * head_dim..(head + 1) * head_dim];
-                        for (t, &p) in scores.iter().enumerate() {
-                            let value = cache.value(layer_index, t);
-                            let v_head = &value[kv_head * head_dim..(kv_head + 1) * head_dim];
-                            for (o, vv) in out_head.iter_mut().zip(v_head) {
-                                *o += p * vv;
+                    if let Some(store) = gpu_kv {
+                        store
+                            .attention_decode(
+                                &scratch.qg,
+                                layer_index,
+                                pos,
+                                cfg.n_head,
+                                cfg.n_head_kv,
+                                head_dim,
+                                2 * head_dim,
+                                head_dim as u32,
+                                attn_scale,
+                                &mut scratch.attn,
+                            )
+                            .map_err(Qwen35Error::Kernel)?;
+                    } else {
+                        scratch.attn.fill(0.0);
+                        let scores = &mut scratch.scores[..=pos];
+                        for head in 0..cfg.n_head {
+                            let kv_head = head / group;
+                            let q_base = head * 2 * head_dim;
+                            let q_head = &scratch.qg[q_base..q_base + head_dim];
+                            let gate = &scratch.qg[q_base + head_dim..q_base + 2 * head_dim];
+                            for (t, score) in scores.iter_mut().enumerate() {
+                                let key = cache.key(layer_index, t);
+                                let key_head = &key[kv_head * head_dim..(kv_head + 1) * head_dim];
+                                *score = ops::dot(q_head, key_head) * attn_scale;
                             }
-                        }
-                        for (o, &g) in out_head.iter_mut().zip(gate) {
-                            *o *= sigmoid(g);
+                            ops::softmax_inplace(scores);
+                            let out_head =
+                                &mut scratch.attn[head * head_dim..(head + 1) * head_dim];
+                            for (t, &p) in scores.iter().enumerate() {
+                                let value = cache.value(layer_index, t);
+                                let v_head = &value[kv_head * head_dim..(kv_head + 1) * head_dim];
+                                for (o, vv) in out_head.iter_mut().zip(v_head) {
+                                    *o += p * vv;
+                                }
+                            }
+                            for (o, &g) in out_head.iter_mut().zip(gate) {
+                                *o *= sigmoid(g);
+                            }
                         }
                     }
                     self.matvec(&w.o, &scratch.attn, &mut scratch.proj)?;
                 }
                 AttnWeights::Gdn(w) => {
-                    self.gdn_block(layer_index, w, state, scratch)?;
+                    let gdn_store = gpu_gdn.get(layer_index).and_then(|store| store.as_deref());
+                    self.gdn_block(layer_index, w, state, scratch, gdn_store)?;
                 }
             }
 
@@ -940,7 +1025,7 @@ impl Qwen35Engine {
             }
 
             scratch.xn.copy_from_slice(&x);
-            ops::rmsnorm_inplace(&mut scratch.xn, &layer.post_norm, cfg.rms_eps);
+            self.backend_rmsnorm(&mut scratch.xn, &layer.post_norm, cfg.rms_eps)?;
             self.matvec(&layer.ffn_gate, &scratch.xn, &mut scratch.ffn_gate)?;
             self.matvec(&layer.ffn_up, &scratch.xn, &mut scratch.ffn_up)?;
             for i in 0..cfg.n_ff {
@@ -963,6 +1048,7 @@ impl Qwen35Engine {
         w: &GdnWeights,
         state: &mut GdnState,
         scratch: &mut Scratch,
+        gpu_gdn: Option<&dyn GdnStore>,
     ) -> Result<(), Qwen35Error> {
         let cfg = &self.config;
         let conv_dim = cfg.conv_dim();
@@ -1022,49 +1108,74 @@ impl Qwen35Engine {
             scratch.alpha[head] = alpha * w.a[head];
         }
 
-        let delta_state = state.delta[layer_index].as_mut().ok_or_else(|| {
-            Qwen35Error::BadConfig(format!("layer {layer_index} has no delta state"))
-        })?;
         let scale = 1.0 / (state_dim as f32).sqrt();
-        // Heads are independent recurrences; run them on the worker pool. This
-        // is the only per-token work large enough to matter serially
-        // (16 heads x 128x128 state x 3 passes per layer) and it was the reason
-        // decode did not scale past ~1.3x with threads.
-        let q_heads: &[f32] = q_part;
-        let k_heads: &[f32] = k_part;
-        let v_heads_slice: &[f32] = v_part;
-        let beta = &scratch.beta;
-        let gate = &scratch.alpha;
         let groups = cfg.ssm_groups;
-        let deltas: Vec<&mut [f32]> = scratch.delta.chunks_mut(state_dim).collect();
-        let outs: Vec<&mut [f32]> = scratch.gdn_out.chunks_mut(state_dim).collect();
-        ops::pool_install(|| {
-            use rayon::prelude::*;
-            delta_state
-                .par_chunks_mut(state_dim * state_dim)
-                .zip(deltas)
-                .zip(outs)
-                .enumerate()
-                .for_each(|(head, ((m, delta), out))| {
-                    // Value heads may outnumber q/k heads (llama.cpp maps
-                    // iv1 -> iv1 % H_k); index q/k by the grouped head.
-                    let v_start = head * state_dim;
-                    let kv_start = (head % groups) * state_dim;
-                    let v_end = v_start + state_dim;
-                    let kv_end = kv_start + state_dim;
-                    delta_step(
-                        m,
-                        &k_heads[kv_start..kv_end],
-                        &v_heads_slice[v_start..v_end],
-                        &q_heads[kv_start..kv_end],
-                        gate[head],
-                        beta[head],
+        if let Some(store) = gpu_gdn {
+            // Backend delta step per head; the host recurrent state is not
+            // touched in this mode (the store owns it). Errors propagate —
+            // no silent fallback to the pool path.
+            for head in 0..v_heads {
+                let kv = head % groups;
+                let kv_start = kv * state_dim;
+                let kv_end = kv_start + state_dim;
+                let v_start = head * state_dim;
+                let v_end = v_start + state_dim;
+                store
+                    .step(
+                        head,
+                        &k_part[kv_start..kv_end],
+                        &v_part[v_start..v_end],
+                        &q_part[kv_start..kv_end],
+                        scratch.alpha[head],
+                        scratch.beta[head],
                         scale,
-                        delta,
-                        out,
-                    );
-                });
-        });
+                        &mut scratch.gdn_out[v_start..v_end],
+                    )
+                    .map_err(Qwen35Error::Kernel)?;
+            }
+        } else {
+            let delta_state = state.delta[layer_index].as_mut().ok_or_else(|| {
+                Qwen35Error::BadConfig(format!("layer {layer_index} has no delta state"))
+            })?;
+            // Heads are independent recurrences; run them on the worker pool. This
+            // is the only per-token work large enough to matter serially
+            // (16 heads x 128x128 state x 3 passes per layer) and it was the reason
+            // decode did not scale past ~1.3x with threads.
+            let q_heads: &[f32] = q_part;
+            let k_heads: &[f32] = k_part;
+            let v_heads_slice: &[f32] = v_part;
+            let beta = &scratch.beta;
+            let gate = &scratch.alpha;
+            let deltas: Vec<&mut [f32]> = scratch.delta.chunks_mut(state_dim).collect();
+            let outs: Vec<&mut [f32]> = scratch.gdn_out.chunks_mut(state_dim).collect();
+            ops::pool_install(|| {
+                use rayon::prelude::*;
+                delta_state
+                    .par_chunks_mut(state_dim * state_dim)
+                    .zip(deltas)
+                    .zip(outs)
+                    .enumerate()
+                    .for_each(|(head, ((m, delta), out))| {
+                        // Value heads may outnumber q/k heads (llama.cpp maps
+                        // iv1 -> iv1 % H_k); index q/k by the grouped head.
+                        let v_start = head * state_dim;
+                        let kv_start = (head % groups) * state_dim;
+                        let v_end = v_start + state_dim;
+                        let kv_end = kv_start + state_dim;
+                        delta_step(
+                            m,
+                            &k_heads[kv_start..kv_end],
+                            &v_heads_slice[v_start..v_end],
+                            &q_heads[kv_start..kv_end],
+                            gate[head],
+                            beta[head],
+                            scale,
+                            delta,
+                            out,
+                        );
+                    });
+            });
+        }
 
         // Gated RMSNorm over each value head, then the output projection.
         for head in 0..v_heads {
@@ -1247,18 +1358,57 @@ pub struct Qwen35Session<'a> {
     state: GdnState,
     scratch: Scratch,
     pos: usize,
+    /// Backend KV store mirroring the host cache (present only when a
+    /// backend is attached and the reference path is off).
+    gpu_kv: Option<Box<dyn KvStore>>,
+    /// Backend delta-net stores, one per recurrent layer (indexed by
+    /// layer; `None` for full-attention layers).
+    gpu_gdn: Vec<Option<Box<dyn GdnStore>>>,
+    /// Deferred `reserve_*` failure from `new` (the constructor is
+    /// infallible); checked — and returned — at the first forward.
+    gpu_init_error: Option<String>,
 }
 
 impl<'a> Qwen35Session<'a> {
     /// Empty session for `engine`.
     pub fn new(engine: &'a Qwen35Engine) -> Self {
         let config = &engine.config;
+        // GPU KV sessions are capped at 8192 positions (backend buffers are
+        // reserved up front); positions beyond the cap error through the
+        // store write.
+        let mut gpu_kv: Option<Box<dyn KvStore>> = None;
+        let mut gpu_gdn: Vec<Option<Box<dyn GdnStore>>> = Vec::new();
+        let mut gpu_init_error: Option<String> = None;
+        if engine.backend.is_some() && !engine.reference_f32 {
+            let backend = engine.backend.as_ref().expect("backend checked");
+            let cap = config.context_length.min(8192);
+            match backend.reserve_kv(config.n_layer, config.kv_dim(), cap) {
+                Ok(store) => gpu_kv = Some(store),
+                Err(e) => gpu_init_error = Some(e),
+            }
+            for layer in 0..config.n_layer {
+                if gpu_init_error.is_none() && config.recurrent[layer] {
+                    match backend.reserve_gdn(config.ssm_v_heads, config.ssm_state) {
+                        Ok(store) => gpu_gdn.push(Some(store)),
+                        Err(e) => {
+                            gpu_init_error = Some(e);
+                            gpu_gdn.push(None);
+                        }
+                    }
+                } else {
+                    gpu_gdn.push(None);
+                }
+            }
+        }
         Self {
             engine,
             cache: HybridCache::new(config.n_layer, config.kv_dim()),
             state: GdnState::new(config),
             scratch: Scratch::new(config),
             pos: 0,
+            gpu_kv,
+            gpu_gdn,
+            gpu_init_error,
         }
     }
 
@@ -1282,7 +1432,7 @@ impl<'a> Qwen35Session<'a> {
             }
         }
         let mut normed = hidden;
-        ops::rmsnorm_inplace(&mut normed, &engine.output_norm, engine.config.rms_eps);
+        engine.backend_rmsnorm(&mut normed, &engine.output_norm, engine.config.rms_eps)?;
         engine.logits_from_hidden(&normed)
     }
 
@@ -1297,7 +1447,7 @@ impl<'a> Qwen35Session<'a> {
         for &token in tokens {
             let hidden = self.forward(token)?;
             let mut normed = hidden;
-            ops::rmsnorm_inplace(&mut normed, &engine.output_norm, engine.config.rms_eps);
+            engine.backend_rmsnorm(&mut normed, &engine.output_norm, engine.config.rms_eps)?;
             out.push(engine.logits_from_hidden(&normed)?);
         }
         Ok(out)
@@ -1323,7 +1473,7 @@ impl<'a> Qwen35Session<'a> {
         }
         let hidden = self.forward(token)?;
         let mut normed = hidden;
-        ops::rmsnorm_inplace(&mut normed, &engine.output_norm, engine.config.rms_eps);
+        engine.backend_rmsnorm(&mut normed, &engine.output_norm, engine.config.rms_eps)?;
         engine.logits_from_hidden(&normed)
     }
 
@@ -1346,6 +1496,9 @@ impl<'a> Qwen35Session<'a> {
     }
 
     fn forward(&mut self, token: u32) -> Result<Vec<f32>, Qwen35Error> {
+        if let Some(error) = &self.gpu_init_error {
+            return Err(Qwen35Error::Kernel(error.clone()));
+        }
         self.scratch.scores.resize(self.pos + 1, 0.0);
         // Enter the worker pool once per token: the per-projection
         // `install` calls below then run inline on the pool instead of waking
@@ -1355,7 +1508,11 @@ impl<'a> Qwen35Session<'a> {
         let cache = &mut self.cache;
         let state = &mut self.state;
         let scratch = &mut self.scratch;
-        match ops::pool_install(|| engine.forward_token(token, pos, cache, state, scratch)) {
+        let gpu_kv = self.gpu_kv.as_deref();
+        let gpu_gdn = &self.gpu_gdn;
+        match ops::pool_install(|| {
+            engine.forward_token(token, pos, cache, state, scratch, gpu_kv, gpu_gdn)
+        }) {
             Ok(hidden) => {
                 self.pos += 1;
                 Ok(hidden)
@@ -1391,6 +1548,26 @@ impl<'a> Qwen35Session<'a> {
         self.cache.reset();
         self.state.reset();
         self.pos = 0;
+        // `truncate(0)` only fails for an out-of-range length, which 0 can
+        // never be; still, surface any failure via `gpu_init_error` below.
+        if let Some(store) = &self.gpu_kv {
+            if let Err(e) = store.truncate(0) {
+                if self.gpu_init_error.is_none() {
+                    self.gpu_init_error = Some(format!("gpu kv truncate failed on reset: {e}"));
+                }
+            }
+        }
+        for store in self.gpu_gdn.iter().flatten() {
+            if let Err(e) = store.reset() {
+                if self.gpu_init_error.is_none() {
+                    self.gpu_init_error = Some(format!("gpu gdn reset failed: {e}"));
+                }
+            }
+        }
+        // NOTE: `gpu_init_error` is intentionally sticky across reset() — a
+        // reserve/init failure cannot be cured by reset, and resetting a
+        // poisoned session keeps it poisoned rather than silently
+        // degrading to a CPU session.
     }
 }
 
@@ -1501,12 +1678,28 @@ fn dot_f64(a: &[f32], b: &[f32]) -> f64 {
         .sum()
 }
 
+/// Cos/sin tables for one position: `angle` starts at `pos` and advances
+/// by one `theta_scale` multiply per pair (`theta_scale =
+/// base^(-2/rot_dim)`, exactly like `ggml_mrope_cache_init`); shared by
+/// the host `partial_rope` and the backend rope path.
+fn partial_rope_tables(rot_dim: usize, theta: f32, pos: usize) -> (Vec<f32>, Vec<f32>) {
+    let half = rot_dim / 2;
+    let mut cos = vec![0.0f32; half];
+    let mut sin = vec![0.0f32; half];
+    let theta_scale = theta.powf(-2.0 / rot_dim as f32);
+    let mut angle = pos as f32;
+    for i in 0..half {
+        cos[i] = angle.cos();
+        sin[i] = angle.sin();
+        angle *= theta_scale;
+    }
+    (cos, sin)
+}
+
 /// Partial split-half RoPE over `n_heads` rows of `head_stride` stride.
 ///
 /// Only the first `rot_dim` values of each head rotate; pairs are
-/// `(i, i + rot_dim/2)`, the frequency exponent is `-2i/rot_dim` and the angle
-/// advances by one multiply per pair, exactly like `ggml_mrope_cache_init`
-/// (`theta_scale = base^(-2/n_dims)`, `theta *= theta_scale`).
+/// `(i, i + rot_dim/2)`, the frequency exponent is `-2i/rot_dim`.
 #[allow(clippy::too_many_arguments)]
 fn partial_rope(
     x: &mut [f32],
@@ -1520,15 +1713,7 @@ fn partial_rope(
     let half = rot_dim / 2;
     debug_assert!(half <= MAX_ROT_DIM / 2);
     debug_assert!(x.len() >= n_heads * head_stride);
-    let mut cos = [0.0f32; MAX_ROT_DIM / 2];
-    let mut sin = [0.0f32; MAX_ROT_DIM / 2];
-    let theta_scale = theta.powf(-2.0 / rot_dim as f32);
-    let mut angle = pos as f32;
-    for i in 0..half {
-        cos[i] = angle.cos();
-        sin[i] = angle.sin();
-        angle *= theta_scale;
-    }
+    let (cos, sin) = partial_rope_tables(rot_dim, theta, pos);
     for head in 0..n_heads {
         let base = head * head_stride;
         debug_assert!(base + head_dim <= x.len());

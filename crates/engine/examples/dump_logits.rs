@@ -271,7 +271,7 @@ fn dump_logits(args: &Args, out: &str) -> Result<(), String> {
     writer.flush().map_err(|e| e.to_string())?;
     let fallbacks = engine.cpu_fallback_count();
     if fallbacks > 0 {
-        eprintln!("backend: {fallbacks} CPU fallback matvec(s) in P4a (see log above)");
+        eprintln!("backend: {fallbacks} CPU fallback matvec(s) (see log above)");
     }
     Ok(())
 }

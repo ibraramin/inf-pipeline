@@ -4,9 +4,14 @@
 #
 # Usage: scripts/parity.sh [--skip-oracle-build] [--allow-oracle-drift]
 # Env:   MODEL TOKENIZER LLAMA_CPP OUT THREADS COSINE_FLOOR TOP1_MIN BACKEND
-# P4a note: with BACKEND=wgpu, prefill (matvec_multi) and unsupported-dtype
-# projections (e.g. Q4_0) may run on CPU; those fallbacks are counted and
-# printed to stderr by the engine/dumper.
+# P4b-a note: with BACKEND=wgpu, qwen35 attention decode + GDN recurrent
+# steps run on GPU (no matvec fallbacks expected on that path); qwen3
+# prefill (matvec_multi) and unsupported-dtype projections (e.g. Q4_0) may
+# still run on CPU — those fallbacks are counted and printed to stderr by
+# the engine/dumper. Chunked prefill, GEMM prefill, per-layer dumps and
+# perf/VRAM gates remain deferred. Still host with a backend attached:
+# per-head QK norms, embedding-row dequant, GDN conv/gates/L2/gated-norm,
+# qwen3 prefill norms/RoPE/attention, and host sampling.
 #
 # Artifacts are written under /var/tmp/opencode/parity/<run>/ by default.
 set -euo pipefail

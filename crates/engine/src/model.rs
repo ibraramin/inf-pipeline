@@ -68,7 +68,7 @@ impl Model {
     }
 
     /// Like [`Self::load`], optionally attaching a compute backend to the
-    /// runtime (single-vector matvecs dispatch through it in P4a).
+    /// runtime (single-vector matvecs and decode kernels dispatch through it).
     pub fn load_with_backend<P: AsRef<Path>>(
         path: P,
         backend: Option<std::sync::Arc<dyn crate::backend::Backend>>,
@@ -102,7 +102,8 @@ impl Model {
         }
     }
 
-    /// Matvecs that fell back to CPU while a backend was attached (P4a).
+    /// Matvec calls that fell back to CPU while a backend was attached;
+    /// also counts qwen3 prefill `matvec_multi` calls.
     pub fn cpu_fallback_count(&self) -> usize {
         match self {
             Self::Qwen3(engine) => engine.cpu_fallback_count(),

@@ -271,7 +271,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
 
     let fallbacks = model.cpu_fallback_count();
     if fallbacks > 0 {
-        eprintln!("backend: {fallbacks} CPU fallback matvec(s) in P4a (see log above)");
+        eprintln!("backend: {fallbacks} CPU fallback matvec(s) (see log above)");
     }
     let seconds = elapsed.as_secs_f64().max(1e-9);
     eprintln!(
