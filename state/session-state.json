@@ -3,11 +3,11 @@
   "project": "Inf-Pipeline",
   "goal": "A fully local AI workspace proving the whole LLM pipeline: from-scratch Rust inference engine (CPU + wgpu GPU) for Qwen3.5-0.8B, citation-grounded RAG, Tauri desktop app, Windows/Linux installers, config-first customization \u2014 every claim backed by a runnable parity, benchmark or evaluation gate.",
   "north_star_ref": "docs/NORTH-STAR.md",
-  "current_phase": "P4b-a done (b0abd9e) \u2014 P4b-b (chunked/GEMM/dumps/perf) next",
-  "phase_status": "p4b_a_done_p4b_b_next",
+  "current_phase": "Session 11 alignment audit done - P4b-b (chunked/GEMM/dumps/perf) in progress",
+  "phase_status": "p4b_b_in_progress",
   "sessions_completed": 10,
-  "sessions_since_alignment_audit": 10,
-  "last_alignment_audit": "2026-12-08",
+  "sessions_since_alignment_audit": 0,
+  "last_alignment_audit": "2026-12-09",
   "decisions": [
     "2026-12-08: New monorepo Inf-Pipeline; engine crate derives from tiny-infer (MIT, attribution in THIRD-PARTY.md) \u2014 ADR 0001.",
     "2026-12-08: Rust engine; CPU std::arch SIMD; single wgpu 31.0.1 GPU backend (Vulkan/DX12); CUDA only as the written fallback \u2014 ADR 0002.",
@@ -69,7 +69,8 @@
     "2026-12-09: P4a engine contract: only single-vector matvec routes via Backend; unsupported dtypes and qwen3 matvec_multi prefill fall back to CPU explicitly (once-per-key log + cpu_fallback_count surfaced in CLI/dump_logits). Q5_K+BF16 GEMV added after panel round1 exposed 1692 Q5K fallbacks on Q4_K_M; final flagship fallback count 0. GPU parity BF16 0.999994/5-5, Q4_K_M 0.998880/4-5 (ADR 0009 floors); CPU parity bit-identical to P3.",
     "2026-12-09: Session 10 continued in the same session per founder instruction (cache low) instead of /new; alignment audit counter was 9 at start (<10, not due), now 10 \u2014 audit due at Session 11 start.",
     "2026-12-09: P4b-a landed (b0abd9e): GPU attention-decode + GDN recurrent delta kernels behind KvStore/GdnStore traits, big-norm/RoPE/KV wiring in qwen35+qwen3 decode, per-layer GDN stores, 8192-position GPU KV session cap. Panel round2 unanimous APPROVED after fixes (qwen3 ffn_norm routing, GDN reset zero-first + sticky poison). GPU parity BF16 0.999994/5-5, Q4_K_M 0.998785/5-5; CPU identical.",
-    "2026-12-09: GDN 'counted fallback if mismatch' interpreted as dev-time tolerance gating (unit tests vs CPU store >0.9999 + parity gates); runtime mismatch detection would need shadow CPU state and is not implementable in scope \u2014 errors propagate instead (Q1 round2 accepted with reasoning recorded)."
+    "2026-12-09: GDN 'counted fallback if mismatch' interpreted as dev-time tolerance gating (unit tests vs CPU store >0.9999 + parity gates); runtime mismatch detection would need shadow CPU state and is not implementable in scope \u2014 errors propagate instead (Q1 round2 accepted with reasoning recorded).",
+    "2026-12-09: Session 11 north-star alignment audit (counter 10, due): compared roadmap P4-P10 vs docs/NORTH-STAR.md; no phase retired or reprioritised - P4b-b serves the GPU correctness/perf/VRAM metrics and P5-P10 map to the v1.0 definition. Flagged for founder (no edit made): stale Phase 0 stage wording, mean-cosine >=0.999 vs ADR 0009 BF16-strict/Q4>=0.99 protocol, and 'no CUDA-only backend' vs roadmap cudarc fallback clause. Schedule risk: Session 11 of ~18 nominal with P5-P10 remaining - re-estimate at EOL. Counter reset to 0."
   ],
   "open_risks": [
     "Gated DeltaNet correctness (fp32 gates/state, conv tap order, chunk vs recurrent equivalence) \u2014 mitigated by llama.cpp parity and an equivalence test; fallback to recurrent-only prefill if needed (P3).",
@@ -99,7 +100,8 @@
     "Q4_K_M GPU parity top-1 is exactly at the 4/5 floor (case 0 mismatch 279 vs 7172); BF16 strict oracle (0.999994) carries graph correctness, per ADR 0009.",
     "Parity report.txt stamps backend but not the fallback count (stderr only, printed when >0); P4b minor: capture dumper stderr or always print count.",
     "P4b-b remainder: chunked GDN prefill (<=1e-4 equivalence open), GEMM/GPU prefill, per-layer dumps, >=100 tok/s + VRAM<2GB@8k gate unmeasured (P4b-a GPU CLI ~5 tok/s due to per-step sync); CUDA fallback decision if perf fails twice.",
-    "GPU session KV capped at 8192 positions (min(context,8192)); exceeding it errors rather than falling back \u2014 raise only with VRAM evidence in P4b-b."
+    "GPU session KV capped at 8192 positions (min(context,8192)); exceeding it errors rather than falling back \u2014 raise only with VRAM evidence in P4b-b.",
+    "Alignment audit 2026-12-09: schedule - Session 11 of ~18 nominal sessions with P5-P10 remaining; roadmap per-phase session estimates are stale and need re-estimation at P4b-b closeout, not silent slip."
   ],
   "blocked_by": [],
   "next_actions": [
@@ -117,7 +119,8 @@
     "Fetch Qwen3-Embedding-0.6B before P6 (embedding sanity still on chat baseline); AVX-512/NEON still blocked on hardware.",
     "Session 11 start: north-star alignment audit (counter >=10) before executing.",
     "P4b-b: chunked GDN prefill + equivalence test; GPU prefill GEMM (qwen3 matvec_multi) + prefill attention; per-layer dump harness (INFL v2).",
-    "P4b-b perf gate: >=100 tok/s Q4_K_M @2k idle-median, VRAM <2GB @8k on 3050M; capture dump stderr in parity.sh (fallback count in report) as a minor."
+    "P4b-b perf gate: >=100 tok/s Q4_K_M @2k idle-median, VRAM <2GB @8k on 3050M; capture dump stderr in parity.sh (fallback count in report) as a minor.",
+    "P4b-b closeout: re-estimate remaining P5-P10 session budget against actuals (alignment-audit follow-up, 2026-12-09)."
   ],
   "artifacts": [
     "docs/NORTH-STAR.md (founder-approved)",
