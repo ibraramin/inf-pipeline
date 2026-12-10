@@ -49,7 +49,7 @@ seed).
 | Correctness | Tokenizer differential vs llama.cpp | 100% exact on the fuzz corpus (200+ strings) | `scripts/parity.sh` |
 | Performance | Decode throughput, RTX 3050 Mobile 4 GB, Q4_K_M, 2k ctx | stretch: ≥100 tok/s (not a v1.0 gate; ADR 0017) | `scripts/bench.sh` |
 | Performance | Decode throughput, CPU 16 threads AVX2, Q4_K_M | ≥ 30 tok/s | `scripts/bench.sh` |
-| Performance | TTFT at 2k context, GPU | < 1 s | `scripts/bench.sh` |
+| Performance | TTFT at 2k context, GPU | stretch: < 1 s (not a v1.0 gate; measured 426.343 s Session 20) | `scripts/bench.sh` |
 | Memory | VRAM at 8k context | < 2 GB | `scripts/bench.sh` |
 | RAG | recall@5 on the committed golden set | ≥ 0.85 | `inf eval` |
 | RAG | Citation validity (quotes verified against retrieved text) | ≥ 0.95 | `inf eval` |
@@ -64,7 +64,9 @@ seed).
 - **Hardware:** development and primary benchmark machine is the founder's
   laptop — Ryzen 7 6800HS (8C/16T, AVX2), 16 GB RAM, RTX 3050 Mobile (4 GB,
   Vulkan/DX12), Radeon 680M iGPU. Everything must run on 4 GB of VRAM.
-- **Time:** 1–2 months of focused sessions (≈18, S0–S17), sized by the roadmap.
+- **Time:** focused sessions (≈35 at the Session 20 planning
+  midpoint, S0–S35+; P6–P10 re-estimated 13–17 sessions),
+  sized by the roadmap.
 - **Licensing:** MIT/Apache-2.0 only for code and weights; no copyleft assets in
   the shipped app (no MuPDF, no AGPL tooling).
 - **Offline:** no network required after install; no telemetry, ever.

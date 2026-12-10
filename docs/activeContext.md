@@ -1,13 +1,14 @@
 # Active context
 
-Updated: 2026-12-10 (Session 20, P6 prep done — assets pinned, TTFT@2k measured, Option A approved)
+Updated: 2026-12-10 (Session 21, alignment audit recorded — ADR 0018; P6a starting)
 
 ## Current task
 
-**P6 prep complete (Session 20); founder approved Option A
-("Proceed with option A"); P6 implementation starts after
-panel-close/commit + Session 21 alignment audit.** Prep diff
-commits on panel close (reason in handoff).
+**Session 20 prep committed (`dd5617b`, panel closed). Session 21
+alignment audit recorded (ADR 0018: TTFT@2k → stretch, estimate
+≈35 sessions, counter reset 0). P6a (Option A) starting:
+ingest MD/TXT/HTML → contextual chunking → SQLite store →
+hybrid retrieval.**
 
 ## Recent decisions
 
