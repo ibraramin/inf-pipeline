@@ -6,6 +6,47 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 22, P7 Frontend: Tauri 2 desktop shell)
+
+- Tauri 2 shell per ADR 0005 (`apps/desktop/`): engine in-process in the
+  Rust core (`inf-desktop`, separate workspace so the root gate is
+  unaffected), React+TypeScript+Vite+Tailwind frontend, locked CSP,
+  dialog-plugin file picking filtered to MD/TXT/HTML (ADR 0019).
+- Chat UI: streaming over a Tauri channel with stop (cancel flag polled
+  between tokens), markdown rendering, token/timing stats, regenerate /
+  edit+resend / branch, copy + Markdown export; conversations/messages/
+  settings persist in a core-owned SQLite database
+  (`apps/desktop/src-tauri/src/persistence.rs`). Thinking blocks are
+  DEFERRED (recorded decision, Session 22 panel Q1): the engine's
+  `GenEvent` carries no reasoning channel in P7, so the collapsed-by-
+  default rendering exists but is never populated and no toggle is
+  offered. ADR 0005 deviations recorded: no syntax highlighting (styled
+  plain code blocks), no virtualized message list (scroll container at
+  demo scale), hand-built UI primitives instead of shadcn/ui init, no
+  KaTeX. Security hardening from panel R2: ingest paths canonicalized
+  and contained under a documents root (ADR 0005), manifest paths
+  contained under the models root, Markdown links inert, webview
+  navigation restricted to the app itself, tightened CSP.
+- Cited Q&A mode reusing `inf-rag` quote validation + the relevance gate:
+  inline source chips, source drawer showing the exact passage with the
+  validated quote highlighted, abstention as a first-class state.
+- Documents manager: ingest progress (parse→chunk→embed→insert),
+  chunk preview, enable/disable (excluded from FTS + vector retrieval),
+  delete with cascade; backed by new `inf-rag` store APIs
+  (`list_documents` / `delete_document` / `set_document_enabled` +
+  `documents.enabled` column migration).
+- Retrieval inspector (FTS/dense ranks, cosine, RRF, optional rerank
+  score-sort), model manager with SHA-256 verification against
+  `models/manifest.json`, first-run wizard (models → verify → profile).
+- Research-first gate recorded at `docs/research/p7-frontend.md`.
+  Screenshot gate: 10 states `/var/tmp/opencode/shots/p7-*.png`
+  (browser-preview mock bridge, labelled in-UI; native-window capture
+  deferred to P9 platform checklist). Bridge contract extended with
+  P7 DTOs/commands (`crates/server/src/bridge.rs`), P5 tests intact.
+  Deferred, stated honestly: PDF/DOCX (ADR 0019), collections (P8),
+  config.toml binding (P8), packaged-app data-dir resolution (P9),
+  KaTeX (not in P7b scope cut), desktop MMR (CLI path canonical).
+
 ### Added (Session 21, P6 closeout: judge pinned, relevance gate, ADR 0019)
 
 - Judge pinned: `qwen3.5-2b-chat` (Qwen3.5-2B-Q4_K_M,

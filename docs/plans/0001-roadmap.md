@@ -390,6 +390,23 @@ faithfulness claim is made for the 0.8B path. Detail:
 checklist (keyboard-only, 1280×720/1920×1080, light/dark, reduced motion);
 interaction budgets from the spec.
 
+**Progress (Session 22):** P7 implemented in one burst — research note
+(`docs/research/p7-frontend.md`), Tauri 2 shell with engine in-process
+(`apps/desktop/`, separate workspace), streaming chat with stop +
+regenerate/edit/branch/export, cited Q&A with source drawer and honest
+abstention, documents manager (MD/TXT/HTML only per ADR 0019; ingest
+progress, chunk preview, enable/disable, delete), retrieval inspector,
+model manager + SHA-256 verify, first-run wizard, core-SQLite
+persistence. Gate evidence: `npm run build` PASS (exit logged);
+workspace task gate 291 tests OK; desktop crate 6 tests + clippy clean
+(logs persisted); 16 screenshots at `/var/tmp/opencode/shots/p7-*.png`
+(browser-preview mock bridge, labelled in-UI — native-window capture
+deferred to P9), every major state vision-checked with defects fixed
+and rechecked. Deferred stated in CHANGELOG: PDF/DOCX (ADR 0019),
+thinking blocks (no engine reasoning channel in P7), collections +
+config.toml binding (P8), packaged data-dir resolution (P9), KaTeX,
+syntax highlighting, virtualized list, shadcn/ui init, desktop MMR.
+
 ### P8 — Customization (S14)
 
 - `config.toml` schema + JSON schema + validation + hot reload + export/import/

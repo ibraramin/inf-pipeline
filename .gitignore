@@ -9,6 +9,8 @@ dist/
 .vite/
 app/src-tauri/gen/
 app/src-tauri/target/
+apps/desktop/.data/
+apps/desktop/src-tauri/gen/
 
 # Model assets (downloaded via scripts/fetch-models.sh)
 *.gguf

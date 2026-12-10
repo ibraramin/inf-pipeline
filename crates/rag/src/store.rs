@@ -25,6 +25,8 @@ pub enum StoreError {
     EmbeddingCountMismatch { chunks: usize, embeddings: usize },
     /// `insert_document_with_embeddings` embeddings disagree on dimensionality.
     EmbeddingDimsMismatch,
+    /// A document id that does not exist was targeted.
+    DocumentNotFound(i64),
 }
 
 impl fmt::Display for StoreError {
@@ -42,6 +44,7 @@ impl fmt::Display for StoreError {
             Self::EmbeddingDimsMismatch => {
                 write!(f, "embedding dims mismatch within batch")
             }
+            Self::DocumentNotFound(id) => write!(f, "document {id} not found"),
         }
     }
 }
@@ -53,7 +56,8 @@ impl std::error::Error for StoreError {
             Self::EmptyVector
             | Self::ChunkNotFound(_)
             | Self::EmbeddingCountMismatch { .. }
-            | Self::EmbeddingDimsMismatch => None,
+            | Self::EmbeddingDimsMismatch
+            | Self::DocumentNotFound(_) => None,
         }
     }
 }
@@ -83,13 +87,27 @@ pub struct StoredChunk {
     pub embedding: Option<Vec<f32>>,
 }
 
+/// One document row, as listed by the desktop documents manager (P7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentInfo {
+    pub id: i64,
+    pub title: String,
+    pub source_path: String,
+    pub format: String,
+    pub sha256: String,
+    /// Disabled documents are excluded from FTS and vector retrieval.
+    pub enabled: bool,
+    pub chunk_count: i64,
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS documents (
     id INTEGER PRIMARY KEY,
     title TEXT NOT NULL,
     source_path TEXT NOT NULL,
     format TEXT NOT NULL,
-    sha256 TEXT NOT NULL
+    sha256 TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_documents_sha256 ON documents(sha256);
 CREATE TABLE IF NOT EXISTS chunks (
@@ -149,7 +167,65 @@ impl RagStore {
     fn init(conn: Connection) -> Result<Self, StoreError> {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         conn.execute_batch(SCHEMA)?;
+        // Migration for stores created before P7: add documents.enabled.
+        let mut cols: Vec<String> = Vec::new();
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(documents)")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                cols.push(row.get::<_, String>(1)?);
+            }
+        }
+        if !cols.iter().any(|c| c == "enabled") {
+            conn.execute_batch(
+                "ALTER TABLE documents ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;",
+            )?;
+        }
         Ok(Self { conn })
+    }
+
+    /// All documents, oldest first, with chunk counts (P7 manager listing).
+    pub fn list_documents(&self) -> Result<Vec<DocumentInfo>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT d.id, d.title, d.source_path, d.format, d.sha256, d.enabled, \
+             (SELECT COUNT(*) FROM chunks c WHERE c.doc_id = d.id) \
+             FROM documents d ORDER BY d.id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(DocumentInfo {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                source_path: row.get(2)?,
+                format: row.get(3)?,
+                sha256: row.get(4)?,
+                enabled: row.get::<_, i64>(5)? != 0,
+                chunk_count: row.get(6)?,
+            })
+        })?;
+        rows.collect::<Result<_, _>>().map_err(StoreError::from)
+    }
+
+    /// Delete a document; its chunks cascade and FTS rows drop via trigger.
+    pub fn delete_document(&self, doc_id: i64) -> Result<(), StoreError> {
+        let n = self
+            .conn
+            .execute("DELETE FROM documents WHERE id = ?1", params![doc_id])?;
+        if n == 0 {
+            return Err(StoreError::DocumentNotFound(doc_id));
+        }
+        Ok(())
+    }
+
+    /// Enable/disable a document for retrieval (both FTS and vector paths).
+    pub fn set_document_enabled(&self, doc_id: i64, enabled: bool) -> Result<(), StoreError> {
+        let n = self.conn.execute(
+            "UPDATE documents SET enabled = ?1 WHERE id = ?2",
+            params![i64::from(enabled), doc_id],
+        )?;
+        if n == 0 {
+            return Err(StoreError::DocumentNotFound(doc_id));
+        }
+        Ok(())
     }
 
     /// Insert a document and its chunks in a single transaction; FTS5 is
@@ -507,7 +583,10 @@ impl RagStore {
         }
         let mut stmt = self.conn.prepare(
             "SELECT rowid, bm25(chunks_fts) FROM chunks_fts \
-             WHERE chunks_fts MATCH ?1 ORDER BY bm25(chunks_fts) ASC, rowid ASC LIMIT ?2",
+             WHERE chunks_fts MATCH ?1 \
+             AND EXISTS (SELECT 1 FROM chunks c JOIN documents d ON d.id = c.doc_id \
+                         WHERE c.id = chunks_fts.rowid AND d.enabled = 1) \
+             ORDER BY bm25(chunks_fts) ASC, rowid ASC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![match_query, limit as i64], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, f32>(1)?))
@@ -543,8 +622,10 @@ impl RagStore {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare(
-            "SELECT id, embedding FROM chunks \
-             WHERE embedding_model = ?1 AND embedding_dims = ?2 AND embedding IS NOT NULL",
+            "SELECT c.id, c.embedding FROM chunks c \
+             JOIN documents d ON d.id = c.doc_id \
+             WHERE c.embedding_model = ?1 AND c.embedding_dims = ?2 \
+             AND c.embedding IS NOT NULL AND d.enabled = 1",
         )?;
         let rows = stmt.query_map(params![model, query.len() as i64], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
@@ -713,6 +794,97 @@ mod tests {
         assert_eq!(hits[0].0, ids[0]);
         assert!(store.fts_search("", 10).unwrap().is_empty());
         assert!(store.fts_search("nonexistentterm", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn list_delete_and_enable_documents() {
+        let (store, doc_id, ids) = sample_store();
+        let docs = store.list_documents().unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].id, doc_id);
+        assert_eq!(docs[0].format, "md");
+        assert!(docs[0].enabled);
+        assert_eq!(docs[0].chunk_count as usize, ids.len());
+
+        // Disabled docs vanish from FTS retrieval but stay listed.
+        store.set_document_enabled(doc_id, false).unwrap();
+        assert!(store.fts_search("Cargo", 10).unwrap().is_empty());
+        assert!(!store.list_documents().unwrap()[0].enabled);
+        store.set_document_enabled(doc_id, true).unwrap();
+        assert!(!store.fts_search("Cargo", 10).unwrap().is_empty());
+
+        // Delete cascades chunks (+FTS via trigger) and is not idempotent.
+        store.delete_document(doc_id).unwrap();
+        assert!(store.list_documents().unwrap().is_empty());
+        assert!(store.get_chunk(ids[0]).unwrap().is_none());
+        assert!(store.fts_search("Cargo", 10).unwrap().is_empty());
+        // The EXISTS filter in fts_search would hide orphaned FTS rows, so
+        // verify index/content consistency directly (panel R1 #7).
+        store
+            .conn
+            .execute_batch("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
+            .unwrap();
+        assert!(matches!(
+            store.delete_document(doc_id),
+            Err(StoreError::DocumentNotFound(_))
+        ));
+        assert!(matches!(
+            store.set_document_enabled(doc_id, true),
+            Err(StoreError::DocumentNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn disabled_document_excluded_from_vector_search() {
+        let (store, doc_id, ids) = sample_store();
+        for id in &ids {
+            store.set_embedding(*id, "m", &[1.0, 0.0]).unwrap();
+        }
+        assert_eq!(
+            store
+                .exact_vector_search(&[1.0, 0.0], "m", 10)
+                .unwrap()
+                .len(),
+            ids.len()
+        );
+        store.set_document_enabled(doc_id, false).unwrap();
+        assert!(store
+            .exact_vector_search(&[1.0, 0.0], "m", 10)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn pre_p7_database_migrates_enabled_column() {
+        // Build a legacy DB with the pre-P7 documents schema (no `enabled`).
+        let path = std::env::temp_dir().join(format!(
+            "inf-rag-legacy-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE documents (
+                     id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+                     source_path TEXT NOT NULL, format TEXT NOT NULL,
+                     sha256 TEXT NOT NULL);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO documents(title, source_path, format, sha256) VALUES ('Old', 'old.md', 'md', 'sha-old')",
+                [],
+            )
+            .unwrap();
+        }
+        let store = RagStore::open(&path).unwrap();
+        let docs = store.list_documents().unwrap();
+        assert_eq!(docs.len(), 1);
+        assert!(docs[0].enabled, "legacy rows default to enabled");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

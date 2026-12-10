@@ -52,7 +52,7 @@ pub use eval::{
 };
 pub use ingest::{ingest_path, ingest_str, Block, IngestError, IngestedDoc, SourceFormat};
 pub use retrieve::{hybrid_search, mmr_select, rrf_fuse, HybridHit};
-pub use store::{RagStore, StoreError, StoredChunk};
+pub use store::{DocumentInfo, RagStore, StoreError, StoredChunk};
 
 /// Crate version, derived from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

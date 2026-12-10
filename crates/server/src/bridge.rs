@@ -40,6 +40,97 @@ pub enum BridgeCommand {
         request_id: String,
         input: Vec<String>,
     },
+    /// Citation-grounded RAG answer over the document store (P7).
+    Ask {
+        request_id: String,
+        query: String,
+        limit: usize,
+    },
+    /// Retrieval-inspector search: fused hits with per-source ranks/scores.
+    Search {
+        request_id: String,
+        query: String,
+        limit: usize,
+    },
+    /// List ingested documents for the documents manager.
+    ListDocuments { request_id: String },
+    /// Ingest one MD/TXT/HTML file (PDF/DOCX deferred, ADR 0019).
+    Ingest { request_id: String, path: String },
+    /// Delete a document and its chunks.
+    DeleteDocument {
+        request_id: String,
+        document_id: i64,
+    },
+    /// Enable/disable a document for retrieval.
+    SetDocumentEnabled {
+        request_id: String,
+        document_id: i64,
+        enabled: bool,
+    },
+    /// List locally available bundled models.
+    ListModels { request_id: String },
+}
+
+/// One document row for the desktop documents manager (P7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DocumentDto {
+    pub id: i64,
+    pub title: String,
+    pub source_path: String,
+    pub format: String,
+    pub sha256: String,
+    pub enabled: bool,
+    pub chunk_count: i64,
+}
+
+/// One retrieval-inspector hit with per-source ranks/scores (P7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InspectorHitDto {
+    pub chunk_id: i64,
+    pub document_id: i64,
+    pub breadcrumb: String,
+    pub heading_path: String,
+    pub text: String,
+    pub rrf_score: f64,
+    pub fts_rank: Option<usize>,
+    pub vector_rank: Option<usize>,
+    pub vector_score: Option<f32>,
+    pub rerank_score: Option<f32>,
+}
+
+/// One mechanically validated citation (P7 source drawer).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CitationDto {
+    pub chunk_id: i64,
+    pub document_id: i64,
+    pub quote: String,
+    pub breadcrumb: String,
+    /// Full chunk text the quote was validated against (source drawer).
+    pub text: String,
+}
+
+/// Citation-grounded answer result (P7). `outcome` is `"answered"` or
+/// `"abstained"`; when abstained, `abstain_reason` carries the machine
+/// reason (`no_sources`, `low_relevance`, `no_valid_citations`,
+/// `model_abstained`) and `text` is empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnswerDto {
+    pub outcome: String,
+    pub text: String,
+    pub citations: Vec<CitationDto>,
+    pub dropped_sentences: usize,
+    pub abstain_reason: Option<String>,
+}
+
+/// One bundled-model row for the model manager / first-run wizard (P7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelDto {
+    pub id: String,
+    pub file_name: String,
+    pub present: bool,
+    pub size_bytes: Option<u64>,
+    /// `Some(true/false)` only after a SHA-256 check against the pin.
+    pub verified: Option<bool>,
 }
 
 /// Events back to the shell; `Generate` yields `Token`* then exactly one
@@ -58,6 +149,13 @@ pub enum BridgeEvent {
     Error {
         request_id: String,
         message: String,
+    },
+    /// Non-terminal progress for long operations (ingest parse/chunk/embed).
+    Progress {
+        request_id: String,
+        stage: String,
+        message: String,
+        percent: Option<u8>,
     },
 }
 
@@ -162,6 +260,17 @@ impl BridgeHandler for InMemoryBridge {
             }
             BridgeCommand::Embed { request_id, .. } => Err(format!(
                 "embeddings are not part of the bridge spike yet (request {request_id})"
+            )),
+            // P7 document/RAG/model operations are real-handler territory:
+            // the in-memory reference bridge only scripts Generate/Cancel.
+            BridgeCommand::Ask { request_id, .. }
+            | BridgeCommand::Search { request_id, .. }
+            | BridgeCommand::ListDocuments { request_id }
+            | BridgeCommand::Ingest { request_id, .. }
+            | BridgeCommand::DeleteDocument { request_id, .. }
+            | BridgeCommand::SetDocumentEnabled { request_id, .. }
+            | BridgeCommand::ListModels { request_id } => Err(format!(
+                "desktop store operations are not part of the in-memory bridge (request {request_id})"
             )),
         }
     }
@@ -293,5 +402,57 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(!late.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn p7_desktop_commands_error_in_in_memory_bridge() {
+        let bridge = InMemoryBridge::new(vec!["a".into()]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        for cmd in [
+            BridgeCommand::Ask {
+                request_id: "q1".into(),
+                query: "x".into(),
+                limit: 4,
+            },
+            BridgeCommand::Search {
+                request_id: "q2".into(),
+                query: "x".into(),
+                limit: 4,
+            },
+            BridgeCommand::ListDocuments {
+                request_id: "q3".into(),
+            },
+            BridgeCommand::ListModels {
+                request_id: "q4".into(),
+            },
+        ] {
+            assert!(bridge.handle(&cmd, &cancel).is_err(), "{cmd:?}");
+        }
+    }
+
+    #[test]
+    fn p7_dto_serde_roundtrip() {
+        let ans = AnswerDto {
+            outcome: "answered".into(),
+            text: "Rust is a systems language [3].".into(),
+            citations: vec![CitationDto {
+                chunk_id: 3,
+                document_id: 1,
+                quote: "Rust is a systems language.".into(),
+                breadcrumb: "Guide".into(),
+                text: "Rust is a systems language.".into(),
+            }],
+            dropped_sentences: 1,
+            abstain_reason: None,
+        };
+        let json = serde_json::to_string(&ans).unwrap();
+        assert_eq!(serde_json::from_str::<AnswerDto>(&json).unwrap(), ans);
+        let cmd = BridgeCommand::Ask {
+            request_id: "r".into(),
+            query: "what is rust".into(),
+            limit: 8,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(serde_json::from_str::<BridgeCommand>(&json).unwrap(), cmd);
     }
 }
