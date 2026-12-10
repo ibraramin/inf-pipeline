@@ -236,16 +236,22 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
 
     let mut rng = Rng::new(args.sampler.seed);
     let mut session = model.new_session();
+    let request_started = Instant::now();
     let mut logits = session
         .prefill(&prompt_ids)
         .map_err(|e| format!("prefill failed: {e}"))?;
+    let prefill_elapsed = request_started.elapsed();
     let stop = [tokenizer.special().im_end, tokenizer.special().endoftext];
 
     let started = Instant::now();
     let mut generated = Vec::with_capacity(max_tokens);
     let mut stop_reason = "max_tokens";
+    let mut ttft_elapsed = None;
     for _ in 0..max_tokens {
         let next = sample(&logits, &args.sampler, &mut rng);
+        if ttft_elapsed.is_none() {
+            ttft_elapsed = Some(request_started.elapsed());
+        }
         if stop.contains(&next) {
             stop_reason = "stop_token";
             break;
@@ -275,10 +281,12 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
     let seconds = elapsed.as_secs_f64().max(1e-9);
     eprintln!(
-        "inf run: prompt {} tokens, generated {} tokens, stop {stop_reason}, {:.2} tok/s",
+        "inf run: prompt {} tokens, generated {} tokens, stop {stop_reason}, {:.2} tok/s, prefill {:.3} s, ttft {:.3} s",
         prompt_ids.len(),
         generated.len(),
-        generated.len() as f64 / seconds
+        generated.len() as f64 / seconds,
+        prefill_elapsed.as_secs_f64(),
+        ttft_elapsed.unwrap_or(prefill_elapsed).as_secs_f64()
     );
     Ok(())
 }

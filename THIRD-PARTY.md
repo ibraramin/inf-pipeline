@@ -44,7 +44,7 @@ validated by the parity harness; no upstream code is copied.
 | Qwen3-0.6B (dev/parity baseline) | Apache-2.0 | `Qwen/Qwen3-0.6B-GGUF` |
 | Qwen3-0.6B Q4_K_M (generation baseline) | Apache-2.0 | `Qwen/Qwen3-0.6B-GGUF` |
 | Qwen3-0.6B tokenizer.json (pinned) | Apache-2.0 | `Qwen/Qwen3-0.6B` |
-| Qwen3-Reranker-0.6B (optional) | Apache-2.0 | source pinned in Phase 6 |
+| Qwen3-Reranker-0.6B (Q8_0 GGUF, community quant) | Apache-2.0 | `mradermacher/Qwen3-Reranker-0.6B-GGUF` (quant of `Qwen/Qwen3-Reranker-0.6B`; no official Qwen GGUF as of 2026-12-10) |
 
 Weights are downloaded at build/install time and verified against the SHA-256
 values in `models/manifest.json`; they are never committed to this repository.

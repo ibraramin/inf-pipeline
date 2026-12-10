@@ -1,127 +1,144 @@
-# Session handoff — 2026-12-10 (Session 19, P5 server/integration)
+# Session handoff — 2026-12-10 (Session 20, P6 prep + TTFT@2k + schedule)
 
 ## Objective
 
-Build `inf-server` — an OpenAI-compatible CPU server (streaming chat,
-embeddings, rerank, models, health, cancellation, concurrency limit,
-optional bearer) plus a Tauri bridge contract spike — with fast
-fake-engine tests and a real-model `api-smoke` script; then record
-P5 truthfully in BENCHMARKS/CHANGELOG/roadmap/state/handoff/
-activeContext, limitations included.
+P6 preparation per the Session 19 handoff: fetch
+Qwen3-Embedding-0.6B, pin/fetch a reranker GGUF (rerank ran on
+chat weights until now), re-estimate the P6–P10 schedule,
+measure TTFT@2k if a slot allowed, then present the P6 plan
+at its approval gate **before** implementing anything.
 
 ## Phase
 
-**P5 CLOSED (Session 19).** Working tree:
-`/home/shafin/Opencode/Inf-Pipeline-Fixed`, HEAD `d4f9b1b` +
-uncommitted server code and docs. Alignment audit counter 9
-(was 8; not due — due at ≥10). P6 next. CPU evidence only; no GPU
-tok/s claim (ADR 0017).
+**P6 prep done; P6 NOT started (gate presented).** Working
+tree: `/home/shafin/Opencode/Inf-Pipeline-Fixed`, HEAD
+`15ae272` + uncommitted prep diff (below). Alignment counter
+was 9 at session start — **audit not due** (rule is ≥10;
+handoff "due next session" verified) — now 10, so the full
+audit is due Session 21 start. CPU evidence only for product
+claims; no ≥100 tok/s GPU claim (ADR 0017).
 
 ## Decisions made
 
-- **Founder pick: Tauri spike Option A (contract-only), then
-  proceed** — `crates/server/src/bridge.rs` carries typed
-  `BridgeCommand`/`BridgeEvent` + an `InMemoryBridge` handler, no
-  tauri dependency; the real Tauri 2 shell (engine in-process) is
-  P7 per ADR 0005.
-- **Design as implemented**: `Engine` trait (`generate`/`embed`/
-  `rerank`, `GenEvent`, `EngineError::{NotSupported,Fatal}`) behind
-  axum handlers; `RealEngine` loads `Model` (CPU default), renders
-  via the model's chat template, CLI-pattern sampler defaults
-  (temp 0.7 / top-k 20 / top-p 0.9, seed default 42), stop tokens
-  `im_end`/`endoftext`, cancel checked before every decode step.
-  All real model ops serialize on one internal mutex by design.
-- **Embed-arch via public API**: availability decided from the
-  already-loaded `Model` variant (`Model::arch()`); Qwen3-dense →
-  `embed_text`/`rerank_with_ids`, Qwen3.5 hybrid → `NotSupported`
-  (HTTP 501). Verified in source that `Qwen3Engine::load`
-  (`Qwen3Config::from_meta`) errors `UnsupportedArchitecture`
-  cleanly on a qwen35 GGUF — no read-only peek hack and no
-  `crates/engine` edits needed.
-- **Concurrency/cancellation**: one generation holds the semaphore
-  permit (second chat → 429, no queueing); SSE-body drop guard
-  flips the cancel flag on client disconnect.
-- **Orchestrator fixed two server clippy lints** (engine.rs
-  `SamplerParams` init, tests/api.rs if-let) before the task gate.
-- **Panel round-1 fixes applied** (verdicts: Q2 APPROVED; Q1
-  CHANGES_REQUESTED smoke client form, R1 CHANGES_REQUESTED
-  empty-token guard, R2 CHANGES_REQUESTED JSON-rejection
-  envelope — zero other blockers; fixes applied, fresh
-  confirmation R1/R2 APPROVE_WITH_NOTES + Q1/Q2 APPROVED):
-  token normalization before the
-  loopback guard (+ middleware defense-in-depth, constant-time
-  compare, case-insensitive `Bearer`); `Result<Json,_>`
-  handlers mapping rejections to the envelope (400/415/422);
-  `BadRequest`→400 prompt-too-long (non-stream; streaming
-  pre-token errors still close `[DONE]`, disclosed — peek
-  deliberately skipped to avoid delaying SSE headers);
-  decode-prefix resync; bridge registry cleanup + unknown-id
-  `Cancel` error; embeddings usage-zeros; rerank-501 test.
-  Smoke now: curl checks + OpenAI SDK via
-  `/var/tmp/opencode/p5/smoke-venv` (`CLIENT_MODE=sdk:3.66.0`;
-  stdlib fallback verified), port pre-check, all-3-attempts
-  cancel probe. Existing bridge tests unchanged in intent
-  (semantics for unknown/finished ids intentionally changed;
-  two new tests pin them).
+- **Embedding asset**: fetched via the pinned manifest path
+  (`--only qwen3-embedding-0.6b`, official Qwen GGUF); sanity
+  reran on the real embedding model (below), superseding the
+  chat-baseline placeholder.
+- **Reranker source**: no official
+  `Qwen/Qwen3-Reranker-0.6B-GGUF` exists (HF API masked 401,
+  checked 2026-12-10). Pinned instead the community quant
+  `mradermacher/Qwen3-Reranker-0.6B-GGUF` Q8_0 (Apache-2.0
+  quant of `Qwen/Qwen3-Reranker-0.6B`, base-model card
+  matches, size 639,150,752 B ≈ official embedding Q8_0
+  639,150,592 B). Staged in `/var/tmp` and validated
+  **in-engine before pinning** (server `/v1/rerank` on the
+  staged file); only then moved pending→bundle in the
+  manifest + THIRD-PARTY row. Re-pin if an official GGUF
+  appears.
+- **TTFT instrumentation**: `inf run` printed no prefill/TTFT
+  timing (timer started after prefill), so a timer from
+  prefill start → first sampled token was added and the
+  stats line gained `prefill`/`ttft` fields (parsers verified
+  format-safe: modes-check regex + bench tee).
+- **Schedule**: P6–P10 re-estimated at 13–17 sessions from
+  actuals (roadmap subsection); NORTH-STAR:67 stale wording
+  flagged for the founder, file not edited.
+- **Panel/commit deferred**: this session ends at the P6
+  approval gate by instruction; the parallel review panel
+  (≥2 `@reviewer` + ≥2 `@requirements-reviewer`) and the EOL
+  commit run on the founder's go-ahead next turn — the
+  lighter-panel reason is recorded here per AGENTS.md.
+  Direct verification (task gate + smokes below) was run
+  instead of silent completion.
+- **Panel round-1 fixes (post-Q2):** task gate re-run
+  unpiped (the first gate's `| tail -5` masked the test
+  step — Q2/R2); retained evidence logs created
+  (`sha256-models.txt`, `ttft/calibration.txt`,
+  `rerank-request.json`/`rerank-real-r2.json`); roadmap now
+  records the approved Option A plan + weakest assumption
+  in-repo (Q2); manifest date/path nitpicks (R2); TTFT
+  definition + midpoint-counting clarifiers (R1). Residual
+  nitpick accepted: `--max-tokens 0` prints ttft=prefill
+  (R1, not requirement-tied).
+- **Panel CLOSED (Session 20):** R1 APPROVE_WITH_NOTES,
+  R2 APPROVED, fresh APPROVE_WITH_NOTES; Q1/Q2 APPROVED
+  (Q2 after two reruns). Zero unresolved blockers. Fresh-lane
+  residuals fixed as docs-only precision (above).
+  Founder Option A approval recorded consistently across
+  roadmap/handoff/activeContext/session-state.
 
 ## Verification
 
 | Claim | Command | Observed |
 |---|---|---|
-| inf-server unit + fake-engine API tests pass | `cargo test -p inf-server` | 26 passed, 0 failed after panel fixes (6 lib unit + 2 bin unit + 18 API incl. 429-concurrency, disconnect-cancellation, 422/400 JSON-envelope, lowercase-bearer, prompt-too-long 400, rerank-501); initial run was 17. Workspace = 143 + 26 = 169 |
-| Real-model smoke passes incl. cancel <100 ms | `scripts/api-smoke.sh` (`/var/tmp/opencode/p5/api-smoke.txt` initial orchestrator run) | PASS initial: health ok; streaming `finish=stop`, `Hello! 🌸`, `[DONE]`; dims=1024; cancel 36.9 ms attempt 1. Panel-fix writer runs (writer-observed, no retained artifact): SDK (`CLIENT_MODE=sdk:3.66.0`, curl checks PASS) cancel 24.7/24.8/25.0 ms all <100; stdlib fallback (`CLIENT_MODE=stdlib` via `INF_SMOKE_PYTHON=python3`) 23.9/18.4/18.3 ms PASS; orchestrator SDK rerun (`/var/tmp/opencode/p5/api-smoke-fix.txt`): curl PASS, `CLIENT_MODE=sdk:3.66.0`, cancel 18.6/18.2/24.2 ms PASS |
-| Clippy/fmt clean after panel fixes | `cargo clippy -p inf-server --all-targets -- -D warnings`; `cargo fmt -p inf-server` | clippy clean; fmt applied |
-| Task gate (workspace tests + fmt + clippy) | `scripts/gates/task-gate.sh` (`/var/tmp/opencode/p5/task-gate.txt`) | OK 3/3 — 169 workspace tests passed (160 initial + 9 panel-fix tests), `cargo fmt --all -- --check` PASS, `cargo clippy --workspace --all-targets -- -D warnings` PASS |
-| Change scope is server + docs/state only | `git status --short` | Modified: `Cargo.lock`, `crates/server/Cargo.toml`, `crates/server/src/lib.rs`, docs/state (this round). New: `crates/server/src/{engine,server,bridge,main}.rs`, `crates/server/tests/api.rs`, `scripts/api-smoke.sh`. No `crates/engine`/`crates/cli`/NORTH-STAR edits |
-| session-state JSON valid, counters advanced | `python3 -m json.tool state/session-state.json` | Valid; `sessions_completed=19`, `sessions_since_alignment_audit=9`, append-only arrays grew (decisions 87, open_risks 46, next_actions 38, artifacts 95) |
-| Screenshot gate | — | N/A stated: no UI change this session; the Tauri bridge is a contract spike, not a shell |
-| Parallel review panel over final diff | round-1 panel (Q2 APPROVED; Q1/R1/R2 CHANGES_REQUESTED) | Round-1 verdicts recorded; all three blockers + cheap items fixed (see Decisions); fresh confirmation: R1/R2 APPROVE_WITH_NOTES, Q1/Q2 APPROVED (Q2 after doc-number fixes), zero blockers |
+| Embedding GGUF fetched + SHA-verified | `scripts/fetch-models.sh --only qwen3-embedding-0.6b` (`/var/tmp/opencode/p6/fetch-embedding.txt`) | `verified 1 asset(s)`; 639,150,592 B, sha `06507c7b…` (script-enforced) |
+| Real embedding sanity passes (modes-check criteria) | `inf embed --model models/Qwen3-Embedding-0.6B-Q8_0.gguf --tokenizer models/Qwen3-0.6B-tokenizer.json --text QUERY --instruction … --compare PARAPHRASE --compare UNRELATED` (`embed-real.txt`) + JSON-norm run (`embed-real.json`) | paraphrase **0.889857** > unrelated **0.213960** + 0.05 floor (margin 0.676); dims 1024, L2 1.0 |
+| Reranker candidate SHA/size match HF LFS pin | `curl` staging download + `sha256sum -c`; retained `sha256sum`+`stat`+fetch-verify log (`/var/tmp/opencode/p6/sha256-models.txt`, panel-fix round) | `OK`, 639,150,752 B = `c525a744…`; both assets `ok`/`verified 1` via fetch-models |
+| Reranker semantics real in-engine (staged file) | `inf-server` (staged reranker) + `POST /v1/rerank`, 1 relevant + 2 irrelevant docs (`rerank-real.json`); panel-fix rerun with retained request (`rerank-request.json` → `rerank-real-r2.json`) | relevant **0.98746** vs 6.4e-06 / 1.5e-05; rerun byte-identical scores (deterministic) |
+| Manifest pin valid; assets verified | `scripts/fetch-models.sh --only qwen3-reranker-0.6b` + `--only qwen3-embedding-0.6b` (retained in `sha256-models.txt` — existing-file verify path; original downloads: fetch-embedding.txt download log + reranker staging curl SHA-matched); `cargo test -p inf-cli --test manifest_contract` | `ok`/`verified 1` both; contract 2 passed |
+| TTFT@2k measured, CPU (exact 2048-token prompt) | `inf run` Qwen3.5-0.8B Q4_K_M, `INF_THREADS=16`, max-tokens 4 (`ttft/cpu-2k.err`) | prompt 2048 tokens; prefill 93.220 s, **TTFT 93.227 s** (single run) |
+| TTFT@2k measured, GPU (exact 2048-token prompt) | `inf run --backend wgpu` same prompt (`ttft/gpu-2k.err`); probe `@512` (`gpu-512.err`) | prefill 426.322 s, **TTFT 426.343 s** (single run); @512 TTFT 95.693 s — north-star GPU <1 s **NOT met** |
+| CLI timing change regression-free | `scripts/modes-check.sh --skip-build` (Qwen3 baseline, `modes-qwen3/`) | PASS: generation 200 tok, embedding paraphrase 0.8902 > 0.7973 (chat baseline unchanged), dims/L2 pass; new stats line parses |
+| Task gate (workspace tests + fmt + clippy) | `scripts/gates/task-gate.sh "cargo test --workspace" "cargo fmt --all -- --check" "cargo clippy --workspace --all-targets -- -D warnings"` (`task-gate.txt`, unpiped rerun in panel-fix round after Q2 flagged the first run's `| tail -5` masking) | OK 3/3, gate-exit 0; **169 passed in the gate log itself** (sum of `test result` lines); matches separate `workspace-tests.txt` |
+| Change scope is prep-sized, no engine/server edits | `git status --short` | Modified: `CHANGELOG.md`, `THIRD-PARTY.md`, `crates/cli/src/main.rs`, `docs/BENCHMARKS.md`, `docs/plans/0001-roadmap.md`, `docs/activeContext.md`, `models/manifest.json`, `state/session-state.json`, this handoff. Weights fetched but gitignored (not shown) |
+| session-state JSON valid, counters advanced | `python3 -m json.tool state/session-state.json` | Valid; `sessions_completed=20`, `sessions_since_alignment_audit=10` (audit due S21), append-only grew (decisions 89, open_risks 49, next_actions 40, artifacts 98) |
+| Screenshot gate | — | N/A stated: no UI change this session |
+| Parallel review panel | Round 1 (R1+R2+Q1+Q2 parallel), Q2 rerun ×2, fresh confirmation `@reviewer` | **CLOSED**: R1 APPROVE_WITH_NOTES, R2 APPROVED, fresh APPROVE_WITH_NOTES; Q1 APPROVED, Q2 APPROVED after reruns (findings 1–4 closed, status-wording fixed). Zero unresolved blockers; ≥1 APPROVE per family. Residual notes fixed post-fresh-lane as docs-only precision (roadmap header pointer, BENCHMARKS assets list, CHANGELOG attribution, TTFT `provenance.txt`, fetchable wording); accepted nitpick: `--max-tokens 0` ttft fallback (R1) |
 
 ## Risks and blockers
 
-- Rerank on the chat GGUF computes yes/no scores from chat weights
-  — semantically meaningless until a reranker GGUF is pinned/
-  fetched before P6 — owner: P6 prep.
-- Mid-stream generation errors close SSE with `[DONE]` + server
-  log only (no in-band error chunk); non-stream returns 500
-  correctly — follow-up carried.
-- Cancellation is decode-phase only (flag checked before each
-  decode step); long prefill is not cancellable mid-prefill —
-  follow-up carried.
-- Engine thread-safety still unproven; `RealEngine` serializes by
-  design. Config-file loading not yet wired (CLI flags mirror
-  `docs/CONFIG.md` defaults). TTFT@2k still unmeasured/unclaimed
-  (carried from P4).
+- **Founder gate decided**: Option A approved ("Proceed
+  with option A"); P6a starts after panel-close/commit and
+  the Session 21 alignment audit (sequence, not a gate).
+- TTFT@2k <1 s (GPU) NOT met by ~426× (single runs); needs
+  prefill restructuring — owner: founder reprioritisation
+  decision, not P6 scope by default.
+- Reranker is a community quant — trust mitigated by SHA pin
+  + pre-pin in-engine validation; re-pin if official GGUF
+  appears — owner: P6/P9 packaging.
+- Schedule: P6–P10 ≈13–17 sessions vs NORTH-STAR:67's
+  exhausted ≈18 total — founder-owned wording, audit item
+  Session 21.
+- Carried P5 limits unchanged: cancellation decode-phase
+  only; mid-stream SSE errors log-only; config-file loading
+  unwired (P8).
 
 ## Uncommitted files
 
-- Committed at EOL (see git log after this session). Server
-  code: `Cargo.lock`,
-  `crates/server/Cargo.toml`, `crates/server/src/lib.rs` (modified);
-  `crates/server/src/{engine,server,bridge,main}.rs`,
-  `crates/server/tests/api.rs`, `scripts/api-smoke.sh` (new).
-  Docs/state this round: `docs/BENCHMARKS.md`, `CHANGELOG.md`,
-  `docs/plans/0001-roadmap.md`, `docs/activeContext.md`,
+- Modified: `CHANGELOG.md`, `THIRD-PARTY.md`,
+  `crates/cli/src/main.rs` (prefill/ttft timing),
+  `docs/BENCHMARKS.md`, `docs/plans/0001-roadmap.md`,
+  `docs/activeContext.md`, `models/manifest.json`,
   `state/session-state.json`, `state/handoff/latest.md`.
+- Fetched weights (gitignored, not committed):
+  `models/Qwen3-Embedding-0.6B-Q8_0.gguf`,
+  `models/Qwen3-Reranker-0.6B-Q8_0.gguf`.
+- No `crates/engine`/`crates/server`/NORTH-STAR edits.
 
 ## Next actions
 
-1. Parallel review panel over the final P5 diff; fix blockers;
-   commit P5 (code + docs/state in scope of this handoff).
-2. P6 prep: fetch Qwen3-Embedding-0.6B and pin/fetch the reranker
-   GGUF (`scripts/fetch-models.sh`); measure TTFT@2k when a slot
-   allows.
-3. Schedule re-estimate for P6–P10 (still owed; counter 9 — audit
-   due next session).
+1. **Done — founder gate decision**: Option A approved
+   ("Proceed with option A"), including the P6a/P6b split
+   and the community reranker pin.
+2. Panel-close (rerun verdicts) + commit Session 20; then
+   Session 21 alignment audit (counter 10) **before** P6a
+   execution.
+3. P6a: ingest MD/TXT/HTML first (pure-Rust,
+   no-copyleft-safe), structure-aware chunking, SQLite
+   FTS5+vector store, hybrid RRF retrieval with the pinned
+   embedding+reranker; PDF/DOCX parsers as a distinct
+   sub-decision (licensing constraint).
 
 ## Signposts for the next session
 
-- Plan: `docs/plans/0001-roadmap.md` → P5 closeout note, P6 — RAG
-- Spec: `docs/specs/0001-product-spec.md`; server config rules in
-  `docs/CONFIG.md` (`[server]` section)
-- P5 commit: Session 19 EOL commit (see git log); previous
-  `d4f9b1b docs(p4): ADR 0017 closeout via (c) renegotiate, Session 18 state`
-- Read first: `state/session-state.json`, this file, `docs/activeContext.md`
-- Evidence: `/var/tmp/opencode/p5/api-smoke.txt`,
-  `/var/tmp/opencode/p5/api-smoke-fix.txt`,
-  `/var/tmp/opencode/p5/task-gate.txt`
+- Plan: `docs/plans/0001-roadmap.md` → P6 prep note +
+  Schedule re-estimate (Session 20)
+- Spec: `docs/specs/0001-product-spec.md`; RAG design in
+  ADR 0004 (`docs/adr/0004-*.md`)
+- Last commit: `15ae272 feat(server): OpenAI-compatible
+  inf-server API + bridge contract spike (P5)`
+- Read first: `state/session-state.json`, this file,
+  `docs/activeContext.md`
+- Evidence: `/var/tmp/opencode/p6/` (fetch-embedding.txt,
+  embed-real.*, rerank-real.json, ttft/, modes-qwen3/,
+  task-gate.txt, workspace-tests.txt)

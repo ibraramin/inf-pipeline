@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-08",
+  "updated": "2026-12-10",
   "policy": "Runtime assets are Apache-2.0 or MIT. GGUF SHA-256 values are the Hugging Face LFS object ids (SHA-256) recorded at pin time; tokenizer hashes are computed from the upstream file. Assets are never committed to this repository.",
   "oracle": {
     "repo": "ggml-org/llama.cpp",
@@ -44,6 +44,19 @@
       "license": "Apache-2.0",
       "arch": "qwen3",
       "bundle": true
+    },
+    {
+      "id": "qwen3-reranker-0.6b",
+      "role": "reranker",
+      "repo": "mradermacher/Qwen3-Reranker-0.6B-GGUF",
+      "file": "Qwen3-Reranker-0.6B-Q8_0.gguf",
+      "url": "https://huggingface.co/mradermacher/Qwen3-Reranker-0.6B-GGUF/resolve/main/Qwen3-Reranker-0.6B.Q8_0.gguf",
+      "size_bytes": 639150752,
+      "sha256": "c525a7449243f690a7062e6377d6cf5adbb289354bd4316312367cd20e187ab7",
+      "license": "Apache-2.0",
+      "arch": "qwen3",
+      "bundle": true,
+      "note": "Community GGUF quant of Qwen/Qwen3-Reranker-0.6B (no official Qwen GGUF published as of 2026-12-10; HF API for Qwen/Qwen3-Reranker-0.6B-GGUF returns masked 401). Pinned Session 20 and validated in-engine: relevant doc 0.98746 vs irrelevant 6.4e-06/1.5e-05 via POST /v1/rerank. Re-pin if an official GGUF appears."
     }
   ],
   "optional": [
@@ -109,11 +122,6 @@
     }
   ],
   "pending": [
-    {
-      "id": "qwen3-reranker-0.6b",
-      "status": "pending-source",
-      "note": "No official GGUF as of 2026-12-08; source, size and SHA-256 are pinned in Phase 6 (or a MiniLM-class in-engine reranker becomes the CPU default)."
-    },
     {
       "id": "qwen3.5-0.8b-mtp",
       "status": "pending-source",

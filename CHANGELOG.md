@@ -6,6 +6,30 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 20, P6 prep: embedding/reranker assets + TTFT@2k measurement)
+
+- `models/manifest.json`: reranker pinned (pending → bundle
+  set) — community GGUF quant
+  `mradermacher/Qwen3-Reranker-0.6B-GGUF` Q8_0
+  (`Qwen3-Reranker-0.6B-Q8_0.gguf`, 639,150,752 B, sha256
+  `c525a744…`), because no official Qwen GGUF is published;
+  validated in-engine via `/v1/rerank` (relevant 0.98746 vs
+  irrelevant ~1e-05). `THIRD-PARTY.md` updated.
+- Qwen3-Embedding-0.6B-Q8_0 fetched + SHA-verified
+  (`scripts/fetch-models.sh`); real-model embedding sanity:
+  paraphrase 0.889857 vs unrelated 0.213960, dims 1024.
+- `inf run` (CLI) now prints `prefill` and `ttft` seconds
+  (timer from prefill start to first sampled token).
+  TTFT@2k measured single-run, exact 2048-token prompt,
+  Qwen3.5-0.8B Q4_K_M: CPU 16T 93.227 s; GPU (wgpu)
+  426.343 s vs north-star GPU <1 s — **not met**, no longer
+  unmeasured. `scripts/modes-check.sh` PASS; unpiped task
+  gate OK 3/3 (169 tests in-log). Evidence
+  `/var/tmp/opencode/p6/`.
+- Docs: roadmap P6 prep note + P6–P10 schedule re-estimate
+  (13–17 sessions; the original ≈18-session total — of
+  which P6–P10 were 8 — was exhausted at Session 18/19).
+
 ### Added (Session 19, P5 inf-server, OpenAI-compatible API + Tauri bridge contract spike)
 
 - `crates/server` (`inf-server` binary): CPU-only OpenAI-compatible

@@ -19,7 +19,8 @@ math right?), **performance** (how fast, on which hardware?) and **quality**
 ## Models and assets
 
 Pinned in `models/manifest.json` with SHA-256: Qwen3.5-0.8B Q4_K_M, Qwen3.5-0.8B
-BF16 (parity oracle), Qwen3-0.6B Q8_0 (bring-up), Qwen3-Embedding-0.6B Q8_0. No
+BF16 (parity oracle), Qwen3-0.6B Q8_0 (bring-up), Qwen3-Embedding-0.6B Q8_0,
+Qwen3-Reranker-0.6B Q8_0 (community quant, Session 20). No
 benchmark may use an unpinned file.
 
 ## Oracle
@@ -649,3 +650,58 @@ PASS. Orchestrator SDK rerun
   loading is not yet wired — CLI flags mirror the
   `docs/CONFIG.md` server defaults (loopback 127.0.0.1:8765,
   empty token = no auth).
+
+## P6 prep — embedding/reranker assets + TTFT@2k measurement (Session 20)
+
+Assets (weights not committed; SHA-256 verified by
+`scripts/fetch-models.sh` against `models/manifest.json`):
+
+- `Qwen3-Embedding-0.6B-Q8_0.gguf` fetched (639,150,592 B,
+  sha256 `06507c7b…`). Real-model embedding sanity via
+  `inf embed` (official instruction prefix, Qwen3 tokenizer):
+  paraphrase cosine **0.889857** vs unrelated **0.213960**
+  (margin 0.676; modes-check floor 0.05), dims 1024, L2 norm
+  1.0 (`/var/tmp/opencode/p6/embed-real.{txt,json}`). Chat
+  baseline for comparison (modes-check rerun, Session 20):
+  0.8902 vs 0.7973 — the dedicated embedding model separates
+  unrelated text far better.
+- Reranker pinned: no official `Qwen/Qwen3-Reranker-0.6B-GGUF`
+  exists (HF API returns masked 401, checked 2026-12-10), so
+  the community quant `mradermacher/Qwen3-Reranker-0.6B-GGUF`
+  `Qwen3-Reranker-0.6B.Q8_0.gguf` (639,150,752 B, sha256
+  `c525a744…`, Apache-2.0 quant of `Qwen/Qwen3-Reranker-0.6B`)
+  is pinned in the manifest bundle set (THIRD-PARTY updated;
+  re-pin if an official GGUF appears). Validated in-engine
+  through `inf-server` `POST /v1/rerank` on the staged file:
+  relevant sourdough passage **0.98746** vs irrelevant
+  6.4e-06 (`/var/tmp/opencode/p6/rerank-real.json`) — rerank
+  scores are now semantically meaningful, unlike the P5
+  chat-weights placeholder.
+
+TTFT@2k **measured** (single runs; exact 2048-token rendered
+prompt, filler calibrated against the printed prompt-token
+count; retained calibration log `ttft/calibration.txt`
+(r10=282, r20=542 tokens); `inf run` now prints
+`prefill`/`ttft` fields, timer from prefill start to first
+sampled token — excludes model load and tokenization, the
+CLI-local meaning of TTFT here (cf. the metrics table's
+generic "request → first token"); Qwen3.5-0.8B
+Q4_K_M, seed 42). Evidence: `/var/tmp/opencode/p6/ttft/`
+(commands/provenance in `ttft/provenance.txt`).
+
+| Path | prefill | TTFT | vs <1 s |
+|---|---|---|---|
+| CPU, 16 threads | 93.220 s | **93.227 s** | not a north-star row (GPU row is) |
+| GPU (wgpu, RTX 3050 Mobile) | 426.322 s | **426.343 s** | **NOT met** (~426× over) |
+| GPU @512 tokens (probe) | 95.686 s | 95.693 s | — |
+
+The north-star GPU TTFT@2k <1 s gate is **not met**; it is no
+longer unmeasured. Prefill is token-by-token recurrent on
+GPU (CPU chunk-64 path exists for GDN but per-token
+projections dominate); closing this needs prefill
+restructuring, which is not in P6 scope unless the founder
+reprioritises. Regression evidence for the CLI timing change:
+unpiped task gate OK 3/3 (169 workspace tests in-log, fmt,
+clippy) and
+`scripts/modes-check.sh --skip-build` PASS on the Qwen3
+baseline (`/var/tmp/opencode/p6/`).

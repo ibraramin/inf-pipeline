@@ -16,7 +16,9 @@ North star: `docs/NORTH-STAR.md` · Spec: `docs/specs/0001-product-spec.md`
 
 ## Phase map
 
-Estimated total: **≈18 sessions (S0–S17), 1–2 months**.
+Estimated total: **≈18 sessions (S0–S17), 1–2 months**
+(original estimate — superseded for P6–P10 by the Session 20
+re-estimate below: 13–17 sessions, v1.0 ≈S35).
 
 | Phase | Sessions | Outcome | Gate (one line) |
 |---|---|---|---|
@@ -318,6 +320,46 @@ notes above stand unchanged.
 **Gate:** recall@5 ≥ 0.85, MRR ≥ 0.70, citation validity ≥ 0.95, faithfulness
 ≥ 0.85, abstention ≥ 0.80; report committed under `eval/reports/`.
 
+**Prep (Session 20):** Qwen3-Embedding-0.6B-Q8_0 fetched and
+SHA-verified (`scripts/fetch-models.sh --only
+qwen3-embedding-0.6b`); real-model embedding sanity paraphrase
+0.889857 vs unrelated 0.213960, dims 1024, L2 1.0 (chat
+baseline was 0.8902/0.7973). Reranker pinned — no official
+Qwen GGUF exists, so community quant
+`mradermacher/Qwen3-Reranker-0.6B-GGUF` Q8_0 (sha256
+`c525a744…`) is in the manifest bundle set and validated
+in-engine (`/v1/rerank`: relevant 0.98746 vs irrelevant
+~1e-05). TTFT@2k measured single-run: CPU 16T 93.227 s, GPU
+wgpu 426.343 s vs north-star GPU <1 s — NOT met, no longer
+unmeasured (`inf run` now prints prefill/ttft). Evidence:
+`/var/tmp/opencode/p6/`, detail in `docs/BENCHMARKS.md`
+P6-prep section. Founder approved Option A at the Session 20
+gate ("Proceed with option A"); execution split P6a
+(ingest + store + retrieval) / P6b (citations + golden set
++ `inf eval`) with the roadmap gate unchanged at P6 end,
+starting after the Session 20 panel-close/commit and the
+Session 21 alignment audit.
+
+**Plan (Option A, approved by founder at the Session 20
+gate):** P6a — MD/TXT/HTML ingest first (pure Rust), then
+DOCX (zip+XML) and PDF (best-effort pure-Rust extractor; no
+MuPDF/AGPL per NORTH-STAR constraints); structure-aware
+chunking with heading-path contextual prefixes; SQLite
+FTS5 + vector store on the pinned embedding model; hybrid
+BM25+dense RRF retrieval. P6b — rerank + MMR; structured
+citations (generator selects chunk ids, quotes assembled
+mechanically and verbatim-validated); golden set (25 docs,
+30–60 questions + unanswerable set); `inf eval` judge-free
+first, 4B local judge dev-time. **Weakest assumption:** the
+0.8B generator sustains citation validity ≥0.95 / faithfulness
+≥0.85, and a self-authored golden set does not inflate
+recall — mitigated by structured (extractive) citations
+decoupling validity from quote-copying. **Alternative if
+that fails:** fully extractive answering (quotes + templated
+synthesis). *Change-my-mind trigger:* P6a recall@5 <0.85
+after tuning → fund LLM-generated contextual prefixes
+(batch engine job) before P6b.
+
 ### P7 — Frontend (S12–S13)
 
 - Chat UI with streaming, thinking blocks, markdown/code/KaTeX, stop/regenerate/
@@ -363,6 +405,34 @@ laptop; artifacts and checksums published.
 
 **Gate:** every gate from P1–P9 runnable in one command and green; final panel
 approves; handoff verification table complete.
+
+## Schedule re-estimate (Session 20)
+
+The original per-phase estimates (P6 S10–S11 … P10 S17, ≈18
+sessions S0–S17 total) are exhausted: P4 alone took Sessions
+9–18 (parity/VRAM gates passed; the ≥100 tok/s @2k gate was
+renegotiated to a stretch target, ADR 0017, failure #1
+retained), and P5 closed at Session 19. Re-estimate from
+actuals (P2/P3 ≈2 sessions each at reduced scope, P5 = 1
+session as cut to a contract spike, P6 is the widest
+remaining phase):
+
+| Phase | Original | Re-estimate (Sessions 20+) |
+|---|---|---|
+| P6 RAG | 2 | 4–6 (5 ingest formats incl. no-copyleft PDF/DOCX parsing, chunking/contextual prefixes, FTS5+vector store, hybrid RRF+rerank+MMR, quote-validated citations, 25-doc/30–60-q golden set, `inf eval` + local judge) |
+| P7 Frontend | 2 | 3–4 (Tauri shell, screenshot gate per major state) |
+| P8 Customization | 1 | 2 (incl. wiring `config.toml` loading carried from P5) |
+| P9 Packaging | 2 | 2–3 (Linux gates here; Windows checklist on founder laptop) |
+| P10 Hardening | 1 | 2 |
+| **Total P6–P10** | **8** | **13–17** |
+
+Planning midpoint ≈15 sessions → v1.0 around Session 35
+(counting P6 start at Session 21; no date promised;
+alignment audits run inside sessions).
+`docs/NORTH-STAR.md:67` ("≈18 sessions (S0–S17)") is now
+stale — founder-owned, flagged for the Session 21 alignment
+audit (counter reaches 10 at Session 20 close), not edited
+by agents. Cut-line order below is unchanged.
 
 ## Cut-lines (if time runs short)
 
