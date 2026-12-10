@@ -726,3 +726,26 @@ No recall@5/MRR claim is made here; those are P6b `inf eval`
 gate numbers on the golden set. Evidence:
 `/var/tmp/opencode/p6a1/`, `p6a2/`, `p6a3/` (tests, smoke
 logs, exit codes, workspace gates 210 → 229 → 246).
+
+## P6b increment 1 — structured citations + `inf ask` (Session 21)
+
+`inf ask` (Qwen3.5-0.8B generator, seed pinned 42) over the
+P6a retrieval path with mechanical citation validation
+(whitespace-normalised verbatim substring + minimum substance:
+≥2 tokens or a digit; invalid inline ids stripped from kept
+sentences; abstention when no validly-quoted source survives).
+Real-model smoke outcomes (orchestrator reruns, structural
+assertions only): the answerable sourdough query **abstains**
+(model omitted inline citations / prefixed SUPPORT lines —
+validation held, no unsupported answer printed); the
+unanswerable 1820-chess query **answers incorrectly** with a
+verbatim-but-irrelevant multi-word quote ("France is a
+country in Western Europe whose capital is Paris.") — the
+one-word-quote hole ("France") was closed by the
+minimum-substance rule, but mechanical validation is not
+entailment. Faithfulness/abstention quality is therefore
+**not claimed** by this increment; it is measured by the
+golden-set `inf eval` increment (judge-free metrics first,
+4B judge dev-time). Evidence: `/var/tmp/opencode/p6b1/`
+(tests 101 rag+cli, smoke-r2 both ask outcomes verbatim,
+workspace gate 265).

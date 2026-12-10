@@ -24,7 +24,9 @@ use inf_engine::{
     truncate_embedding, Model, Qwen3Engine, RerankIds, TokenizerAdapter, RERANK_DEFAULT_INSTRUCTION,
 };
 use inf_rag::{
-    chunk_doc, hybrid_search, ingest_path, mmr_select, ChunkerConfig, HybridHit, RagStore,
+    answer_with_citations, breadcrumb, chunk_doc, hybrid_search, ingest_path, mmr_select,
+    AbstainReason, AnswerOutcome, ChunkerConfig, CitationGenerator, HybridHit, RagStore,
+    RetrievedChunk,
 };
 
 /// CLI failure: a plain message (exit 1) or a usage error (exit 2).
@@ -69,6 +71,7 @@ fn run() -> Result<(), CliError> {
         Some("embed") => cmd_embed(&argv[1..]).map_err(CliError::from),
         Some("ingest") => cmd_ingest(&argv[1..]),
         Some("search") => cmd_search(&argv[1..]),
+        Some("ask") => cmd_ask(&argv[1..]),
         Some("help") | Some("--help") | Some("-h") => {
             usage();
             Ok(())
@@ -88,6 +91,7 @@ fn usage() {
          \x20 inf embed --model M --tokenizer T --text TEXT [options]\n\
          \x20 inf ingest --embedding-model M --tokenizer T --db PATH FILE... [options]\n\
          \x20 inf search --embedding-model M --tokenizer T --db PATH --query TEXT [options]\n\
+         \x20 inf ask --chat-model M --chat-tokenizer T --embedding-model M --tokenizer T --db PATH --query TEXT [options]\n\
          \x20 inf version\n\
          \n\
          run options:\n\
@@ -119,7 +123,7 @@ fn usage() {
          \x20 any file failed.\n\
          \n\
          search options:\n\
-         \x20 --limit N           max hits (default 8; 0 prints no results, no models loaded)\n\
+         \x20 --limit N           max hits (default 8; 0 prints no results — with --rerank-model no reranker is loaded)\n\
          \x20 --instruction TEXT  embedding query instruction (default: web-search retrieval)\n\
          \x20 --rerank-model PATH Qwen3 reranker GGUF; opt-in cross-encoder reranking\n\
          \x20 --rerank-pool N     rerank candidate pool size (default 30; must be >= 1)\n\
@@ -133,6 +137,18 @@ fn usage() {
          \x20 Qwen3 tokenizer matching both (embedding and rerank) models.\n\
          \x20 The db must already exist (run `inf ingest` first); `:memory:`\n\
          \x20 is not supported for search.\n\
+         \n\
+         ask options:\n\
+         \x20 --limit N           retrieved sources (default 8)\n\
+         \x20 --instruction TEXT  embedding query instruction (default: web-search retrieval)\n\
+         \x20 --rerank-model PATH --rerank-pool N --mmr-lambda F  as for search\n\
+         \x20 --max-answer-tokens N  chat generation cap (default 220; must be >= 1;\n\
+         \x20 fixed seed 42; differs from inf run default)\n\
+         \x20 --chat-model/--chat-tokenizer are the generator (loaded only when\n\
+         \x20 sources are retrieved); --embedding-model/--tokenizer embed the query.\n\
+         \x20 Answered output prints the answer plus a `Sources:` list of validated\n\
+         \x20 verbatim quotes; when no validly-quoted source survives validation\n\
+         \x20 it prints an abstention line.\n\
          \n\
          Output: `inf run` prints the answer; `inf embed` prints a JSON vector, or\n\
          `cosine VALUE<TAB>TEXT` lines when --compare is used. Stats go to stderr.\n\
@@ -949,6 +965,112 @@ fn rerank_order(
         .collect())
 }
 
+/// Shared retrieval for `inf search` and `inf ask`: load the embedding
+/// engine/tokenizer (mirroring cmd_embed/cmd_ingest), optionally load and
+/// apply the reranker (pool + MMR, stderr timing), and return fused hits.
+/// Without reranking the result list is exactly the hybrid-search order.
+#[allow(clippy::too_many_arguments)]
+fn retrieve_hits(
+    store: &RagStore,
+    embedding_model: &PathBuf,
+    tokenizer_path: &PathBuf,
+    query: &str,
+    instruction: &str,
+    limit: usize,
+    rerank_model: Option<&PathBuf>,
+    rerank_pool: usize,
+    mmr_lambda: f64,
+) -> Result<Vec<HybridHit>, CliError> {
+    let model_id = embedding_model_id(embedding_model);
+    // Engine/tokenizer construction mirrors cmd_embed exactly.
+    let engine = Qwen3Engine::load(embedding_model)
+        .map_err(|e| format!("cannot load {}: {e}", embedding_model.display()))
+        .map_err(CliError::from)?;
+    let tokenizer = TokenizerAdapter::from_file(tokenizer_path)
+        .map_err(|e| format!("cannot load {}: {e}", tokenizer_path.display()))
+        .map_err(CliError::from)?;
+
+    // Opt-in reranker: loaded like cmd_embed/cmd_ingest engines. `Qwen3Engine`
+    // construction rejects any non-qwen3 architecture, so a wrong-arch
+    // --rerank-model fails cleanly here before any search work.
+    let rerank_engine = match rerank_model {
+        Some(path) => Some(
+            Qwen3Engine::load(path)
+                .map_err(|e| format!("cannot load rerank model {}: {e}", path.display()))
+                .map_err(CliError::from)?,
+        ),
+        None => None,
+    };
+    let rerank_ids = match &rerank_engine {
+        Some(_) => Some(
+            RerankIds::from_tokenizer(&tokenizer)
+                .map_err(|e| CliError::from(format!("cannot resolve reranker tokens: {e}")))?,
+        ),
+        None => None,
+    };
+
+    let query_embedding = engine
+        .embed_query(&tokenizer, instruction, query)
+        .map_err(|e| format!("embedding failed: {e}"))
+        .map_err(CliError::from)?;
+    // With reranking, fuse a wider pool first; without it, behaviour and
+    // output are unchanged (pool limit == requested limit).
+    let pool_limit = if rerank_engine.is_some() {
+        rerank_pool.max(limit)
+    } else {
+        limit
+    };
+    let mut hits = hybrid_search(
+        store,
+        query,
+        &query_embedding,
+        &model_id,
+        50,
+        50,
+        pool_limit,
+    )
+    .map_err(|e| e.to_string())
+    .map_err(CliError::from)?;
+
+    if let (Some(rerank_engine), Some(rerank_ids)) = (&rerank_engine, &rerank_ids) {
+        if !hits.is_empty() {
+            // Score each pooled chunk on its RAW text (not the contextual
+            // embedding text): the cross-encoder judges the passage itself.
+            let started = Instant::now();
+            for hit in &mut hits {
+                let chunk = store
+                    .get_chunk(hit.chunk_id)
+                    .map_err(|e| e.to_string())
+                    .map_err(CliError::from)?
+                    .ok_or_else(|| {
+                        CliError::Message(format!("chunk {} not found", hit.chunk_id))
+                    })?;
+                let score = rerank_engine
+                    .rerank_with_ids(
+                        &tokenizer,
+                        rerank_ids,
+                        RERANK_DEFAULT_INSTRUCTION,
+                        query,
+                        &chunk.text,
+                    )
+                    .map_err(|e| format!("reranking failed: {e}"))
+                    .map_err(CliError::from)?;
+                hit.rerank_score = Some(score);
+            }
+            let scored = hits.len();
+            eprintln!(
+                "rerank: scored {scored} chunks in {:.3} s",
+                started.elapsed().as_secs_f64()
+            );
+
+            hits =
+                rerank_order(store, hits, &model_id, mmr_lambda, limit).map_err(CliError::from)?;
+        }
+    }
+
+    Ok(hits)
+}
+
 fn cmd_search(args: &[String]) -> Result<(), CliError> {
     let args = SearchArgs::parse(args).map_err(CliError::Usage)?;
     // Search requires an existing database file; never create one here
@@ -979,91 +1101,17 @@ fn cmd_search(args: &[String]) -> Result<(), CliError> {
         println!("no results");
         return Ok(());
     }
-    // Engine/tokenizer construction mirrors cmd_embed exactly.
-    let engine = Qwen3Engine::load(&args.embedding_model)
-        .map_err(|e| format!("cannot load {}: {e}", args.embedding_model.display()))
-        .map_err(CliError::from)?;
-    let tokenizer = TokenizerAdapter::from_file(&args.tokenizer)
-        .map_err(|e| format!("cannot load {}: {e}", args.tokenizer.display()))
-        .map_err(CliError::from)?;
-
-    // Opt-in reranker: loaded like cmd_embed/cmd_ingest engines. `Qwen3Engine`
-    // construction rejects any non-qwen3 architecture, so a wrong-arch
-    // --rerank-model fails cleanly here before any search work.
-    let rerank_engine = match &args.rerank_model {
-        Some(path) => Some(
-            Qwen3Engine::load(path)
-                .map_err(|e| format!("cannot load rerank model {}: {e}", path.display()))
-                .map_err(CliError::from)?,
-        ),
-        None => None,
-    };
-    let rerank_ids = match &rerank_engine {
-        Some(_) => Some(
-            RerankIds::from_tokenizer(&tokenizer)
-                .map_err(|e| CliError::from(format!("cannot resolve reranker tokens: {e}")))?,
-        ),
-        None => None,
-    };
-
-    let query_embedding = engine
-        .embed_query(&tokenizer, &args.instruction, &args.query)
-        .map_err(|e| format!("embedding failed: {e}"))
-        .map_err(CliError::from)?;
-    // With reranking, fuse a wider pool first; without it, behaviour and
-    // output are unchanged (pool limit == requested limit).
-    let pool_limit = if rerank_engine.is_some() {
-        args.rerank_pool.max(args.limit)
-    } else {
-        args.limit
-    };
-    let mut hits = hybrid_search(
+    let hits = retrieve_hits(
         &store,
+        &args.embedding_model,
+        &args.tokenizer,
         &args.query,
-        &query_embedding,
-        &model_id,
-        50,
-        50,
-        pool_limit,
-    )
-    .map_err(|e| e.to_string())
-    .map_err(CliError::from)?;
-
-    if let (Some(rerank_engine), Some(rerank_ids)) = (&rerank_engine, &rerank_ids) {
-        if !hits.is_empty() {
-            // Score each pooled chunk on its RAW text (not the contextual
-            // embedding text): the cross-encoder judges the passage itself.
-            let started = Instant::now();
-            for hit in &mut hits {
-                let chunk = store
-                    .get_chunk(hit.chunk_id)
-                    .map_err(|e| e.to_string())
-                    .map_err(CliError::from)?
-                    .ok_or_else(|| {
-                        CliError::Message(format!("chunk {} not found", hit.chunk_id))
-                    })?;
-                let score = rerank_engine
-                    .rerank_with_ids(
-                        &tokenizer,
-                        rerank_ids,
-                        RERANK_DEFAULT_INSTRUCTION,
-                        &args.query,
-                        &chunk.text,
-                    )
-                    .map_err(|e| format!("reranking failed: {e}"))
-                    .map_err(CliError::from)?;
-                hit.rerank_score = Some(score);
-            }
-            let scored = hits.len();
-            eprintln!(
-                "rerank: scored {scored} chunks in {:.3} s",
-                started.elapsed().as_secs_f64()
-            );
-
-            hits = rerank_order(&store, hits, &model_id, args.mmr_lambda, args.limit)
-                .map_err(CliError::from)?;
-        }
-    }
+        &args.instruction,
+        args.limit,
+        args.rerank_model.as_ref(),
+        args.rerank_pool,
+        args.mmr_lambda,
+    )?;
 
     if hits.is_empty() {
         println!("no results");
@@ -1084,6 +1132,318 @@ fn cmd_search(args: &[String]) -> Result<(), CliError> {
             "{}",
             format_hit(index + 1, hit, &title, &chunk.heading_path, &chunk.text)
         );
+    }
+    Ok(())
+}
+
+/// Abstention line printed to stdout by `inf ask` whenever no validated
+/// answer survives (including when no sources were retrieved).
+const ASK_ABSTAIN_LINE: &str = "I don't know — the retrieved sources do not answer this question.";
+
+/// Parsed `inf ask` invocation.
+#[derive(Debug, PartialEq)]
+struct AskArgs {
+    chat_model: PathBuf,
+    chat_tokenizer: PathBuf,
+    embedding_model: PathBuf,
+    tokenizer: PathBuf,
+    db: PathBuf,
+    query: String,
+    limit: usize,
+    instruction: String,
+    rerank_model: Option<PathBuf>,
+    rerank_pool: usize,
+    mmr_lambda: f64,
+    max_answer_tokens: usize,
+}
+
+impl AskArgs {
+    fn parse(args: &[String]) -> Result<Self, String> {
+        let mut chat_model = None;
+        let mut chat_tokenizer = None;
+        let mut embedding_model = None;
+        let mut tokenizer = None;
+        let mut db = None;
+        let mut query = None;
+        let mut limit = 8usize;
+        let mut instruction = SEARCH_DEFAULT_INSTRUCTION.to_string();
+        let mut rerank_model = None;
+        let mut rerank_pool = 30usize;
+        let mut mmr_lambda = 0.7f64;
+        let mut max_answer_tokens = 220usize;
+
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--chat-model" => {
+                    chat_model = Some(PathBuf::from(take_value(args, &mut i, "--chat-model")?))
+                }
+                "--chat-tokenizer" => {
+                    chat_tokenizer =
+                        Some(PathBuf::from(take_value(args, &mut i, "--chat-tokenizer")?))
+                }
+                "--embedding-model" => {
+                    embedding_model = Some(PathBuf::from(take_value(
+                        args,
+                        &mut i,
+                        "--embedding-model",
+                    )?))
+                }
+                "--tokenizer" => {
+                    tokenizer = Some(PathBuf::from(take_value(args, &mut i, "--tokenizer")?))
+                }
+                "--db" => db = Some(PathBuf::from(take_value(args, &mut i, "--db")?)),
+                "--query" => query = Some(take_value(args, &mut i, "--query")?),
+                "--limit" => limit = parse_usize("--limit", &take_value(args, &mut i, "--limit")?)?,
+                "--instruction" => instruction = take_value(args, &mut i, "--instruction")?,
+                "--rerank-model" => {
+                    rerank_model = Some(PathBuf::from(take_value(args, &mut i, "--rerank-model")?))
+                }
+                "--rerank-pool" => {
+                    rerank_pool =
+                        parse_usize("--rerank-pool", &take_value(args, &mut i, "--rerank-pool")?)?
+                }
+                "--mmr-lambda" => {
+                    mmr_lambda =
+                        parse_f64("--mmr-lambda", &take_value(args, &mut i, "--mmr-lambda")?)?
+                }
+                "--max-answer-tokens" => {
+                    max_answer_tokens = parse_usize(
+                        "--max-answer-tokens",
+                        &take_value(args, &mut i, "--max-answer-tokens")?,
+                    )?
+                }
+                other => return Err(format!("unknown argument {other:?}")),
+            }
+            i += 1;
+        }
+
+        if rerank_pool == 0 {
+            return Err("--rerank-pool must be >= 1".to_string());
+        }
+        if !(0.0..=1.0).contains(&mmr_lambda) {
+            return Err(format!(
+                "bad value for --mmr-lambda: {mmr_lambda} (must be in [0, 1])"
+            ));
+        }
+        if max_answer_tokens == 0 {
+            return Err("--max-answer-tokens must be >= 1".to_string());
+        }
+
+        Ok(Self {
+            chat_model: chat_model.ok_or("--chat-model is required")?,
+            chat_tokenizer: chat_tokenizer.ok_or("--chat-tokenizer is required")?,
+            embedding_model: embedding_model.ok_or("--embedding-model is required")?,
+            tokenizer: tokenizer.ok_or("--tokenizer is required")?,
+            db: db.ok_or("--db is required")?,
+            query: query.ok_or("--query is required")?,
+            limit,
+            instruction,
+            rerank_model,
+            rerank_pool,
+            mmr_lambda,
+            max_answer_tokens,
+        })
+    }
+}
+
+/// Real [`CitationGenerator`] backed by a loaded chat model. Mirrors
+/// `cmd_run` generation (chat template with thinking off — cmd_run's
+/// default — prefill, incremental decode, `im_end`/`endoftext` stop,
+/// `visible_answer` stripping) with one deliberate difference: the sampler
+/// seed is pinned to 42 for reproducibility, whereas `cmd_run` defaults to
+/// the engine `SamplerParams::default()` seed. All other sampler defaults
+/// match cmd_run (temp 0.7 / top-k 20 / top-p 0.9).
+struct ChatGenerator {
+    model: Model,
+    tokenizer: TokenizerAdapter,
+    max_tokens: usize,
+    sampler: SamplerParams,
+}
+
+impl ChatGenerator {
+    fn load(
+        model_path: &PathBuf,
+        tokenizer_path: &PathBuf,
+        max_tokens: usize,
+    ) -> Result<Self, String> {
+        let model = Model::load(model_path)
+            .map_err(|e| format!("cannot load {}: {e}", model_path.display()))?;
+        let tokenizer = TokenizerAdapter::from_file(tokenizer_path)
+            .map_err(|e| format!("cannot load {}: {e}", tokenizer_path.display()))?;
+        Ok(Self {
+            model,
+            tokenizer,
+            max_tokens,
+            sampler: SamplerParams {
+                seed: 42,
+                ..SamplerParams::default()
+            },
+        })
+    }
+}
+
+impl CitationGenerator for ChatGenerator {
+    fn generate(&self, prompt: &str) -> Result<String, String> {
+        let template = self.model.chat_template().thinking(false);
+        let rendered = template.render_prompt(prompt);
+        let prompt_ids = self
+            .tokenizer
+            .encode_prompt(&rendered)
+            .map_err(|e| format!("prompt encode failed: {e}"))?;
+        if prompt_ids.is_empty() {
+            return Err("prompt encoded to zero tokens".to_string());
+        }
+        let limit = self.model.context_length();
+        if prompt_ids.len() >= limit {
+            return Err(format!(
+                "prompt is {} tokens, context limit is {limit}",
+                prompt_ids.len()
+            ));
+        }
+        let max_tokens = self.max_tokens.min(limit - prompt_ids.len());
+
+        let mut rng = Rng::new(self.sampler.seed);
+        let mut session = self.model.new_session();
+        let mut logits = session
+            .prefill(&prompt_ids)
+            .map_err(|e| format!("prefill failed: {e}"))?;
+        let stop = [
+            self.tokenizer.special().im_end,
+            self.tokenizer.special().endoftext,
+        ];
+
+        let mut generated = Vec::with_capacity(max_tokens);
+        for _ in 0..max_tokens {
+            let next = sample(&logits, &self.sampler, &mut rng);
+            if stop.contains(&next) {
+                break;
+            }
+            generated.push(next);
+            logits = session
+                .decode(next)
+                .map_err(|e| format!("decode failed at token {}: {e}", generated.len()))?;
+        }
+        let raw = self
+            .tokenizer
+            .decode(&generated, true)
+            .map_err(|e| format!("decode failed: {e}"))?;
+        Ok(visible_answer(&raw).trim().to_string())
+    }
+}
+
+fn print_ask_abstention(reason: AbstainReason) {
+    println!("{ASK_ABSTAIN_LINE}");
+    let label = match reason {
+        AbstainReason::NoSources => "no sources retrieved",
+        AbstainReason::NoValidCitations => "no valid citations",
+        AbstainReason::ModelAbstained => "model abstained",
+    };
+    eprintln!("ask: abstained ({label})");
+}
+
+fn cmd_ask(args: &[String]) -> Result<(), CliError> {
+    let args = AskArgs::parse(args).map_err(CliError::Usage)?;
+    if !args.db.is_file() {
+        return Err(CliError::Message(format!(
+            "database not found or not a regular file: {} (run 'inf ingest' first)",
+            args.db.display()
+        )));
+    }
+    let store = RagStore::open(&args.db)
+        .map_err(|e| format!("cannot open {}: {e}", args.db.display()))
+        .map_err(CliError::from)?;
+    let model_id = embedding_model_id(&args.embedding_model);
+    let existing_model = store
+        .get_manifest("embedding_model")
+        .map_err(|e| e.to_string())
+        .map_err(CliError::from)?;
+    if let Some(message) = model_mismatch(existing_model.as_deref(), &model_id) {
+        return Err(CliError::Message(message));
+    }
+    // No sources requested: abstain before loading the reranker, embedding
+    // engine, or chat model (intentional — no model files are touched).
+    if args.limit == 0 {
+        println!("{ASK_ABSTAIN_LINE}");
+        eprintln!("ask: abstained (limit 0)");
+        return Ok(());
+    }
+
+    let hits = retrieve_hits(
+        &store,
+        &args.embedding_model,
+        &args.tokenizer,
+        &args.query,
+        &args.instruction,
+        args.limit,
+        args.rerank_model.as_ref(),
+        args.rerank_pool,
+        args.mmr_lambda,
+    )?;
+
+    // Materialise retrieved chunks (with document titles for breadcrumbs).
+    let mut retrieved: Vec<RetrievedChunk> = Vec::with_capacity(hits.len());
+    for hit in &hits {
+        let chunk = store
+            .get_chunk(hit.chunk_id)
+            .map_err(|e| e.to_string())
+            .map_err(CliError::from)?
+            .ok_or_else(|| CliError::Message(format!("chunk {} not found", hit.chunk_id)))?;
+        let title = store
+            .document_title(chunk.doc_id)
+            .map_err(|e| e.to_string())
+            .map_err(CliError::from)?
+            .unwrap_or_default();
+        retrieved.push(RetrievedChunk {
+            chunk_id: chunk.id,
+            title,
+            heading_path: chunk.heading_path.clone(),
+            text: chunk.text.clone(),
+        });
+    }
+
+    // No sources: abstain without loading (or calling) the chat model.
+    if retrieved.is_empty() {
+        print_ask_abstention(AbstainReason::NoSources);
+        return Ok(());
+    }
+
+    let generator = ChatGenerator::load(
+        &args.chat_model,
+        &args.chat_tokenizer,
+        args.max_answer_tokens,
+    )
+    .map_err(CliError::from)?;
+    let outcome =
+        answer_with_citations(&generator, &args.query, &retrieved).map_err(CliError::from)?;
+
+    match outcome {
+        AnswerOutcome::Answered {
+            text,
+            citations,
+            dropped_sentences,
+        } => {
+            println!("{text}");
+            println!();
+            println!("Sources:");
+            for (id, quote) in &citations {
+                let crumb = retrieved
+                    .iter()
+                    .find(|c| c.chunk_id == *id)
+                    .map(|c| breadcrumb(&c.title, &c.heading_path))
+                    .unwrap_or_default();
+                let quote_one_line = quote.split_whitespace().collect::<Vec<_>>().join(" ");
+                if crumb.is_empty() {
+                    println!("[{id}] — \"{quote_one_line}\"");
+                } else {
+                    println!("[{id}] {crumb} — \"{quote_one_line}\"");
+                }
+            }
+            if dropped_sentences > 0 {
+                eprintln!("citations: dropped {dropped_sentences} unsupported sentence(s)");
+            }
+        }
+        AnswerOutcome::Abstained { reason } => print_ask_abstention(reason),
     }
     Ok(())
 }
@@ -1661,5 +2021,94 @@ mod tests {
         let (order, fallback) = mmr_or_rerank_order(&hits, &embeddings, Some(2), 0.7, 3);
         assert_eq!(order, vec![1, 2, 3]);
         assert_eq!(fallback, Some(RerankFallback::MissingEmbedding));
+    }
+
+    fn ask_base() -> Vec<String> {
+        strings(&[
+            "--chat-model",
+            "models/Qwen3.5-0.8B-Q4_K_M.gguf",
+            "--chat-tokenizer",
+            "models/Qwen3.5-0.8B-tokenizer.json",
+            "--embedding-model",
+            "m.gguf",
+            "--tokenizer",
+            "t.json",
+            "--db",
+            "idx.sqlite",
+            "--query",
+            "How do I bake sourdough bread at home?",
+        ])
+    }
+
+    #[test]
+    fn ask_parses_happy_path_and_defaults() {
+        let args = AskArgs::parse(&ask_base()).unwrap();
+        assert_eq!(
+            args.chat_model,
+            PathBuf::from("models/Qwen3.5-0.8B-Q4_K_M.gguf")
+        );
+        assert_eq!(
+            args.chat_tokenizer,
+            PathBuf::from("models/Qwen3.5-0.8B-tokenizer.json")
+        );
+        assert_eq!(args.embedding_model, PathBuf::from("m.gguf"));
+        assert_eq!(args.limit, 8);
+        assert_eq!(args.max_answer_tokens, 220);
+        assert_eq!(args.instruction, SEARCH_DEFAULT_INSTRUCTION);
+        assert_eq!(args.rerank_model, None);
+        assert_eq!(args.rerank_pool, 30);
+        assert_eq!(args.mmr_lambda, 0.7);
+
+        let mut argv = ask_base();
+        argv.extend(strings(&[
+            "--limit",
+            "3",
+            "--max-answer-tokens",
+            "64",
+            "--rerank-model",
+            "r.gguf",
+            "--rerank-pool",
+            "10",
+            "--mmr-lambda",
+            "0.5",
+            "--instruction",
+            "task",
+        ]));
+        let args = AskArgs::parse(&argv).unwrap();
+        assert_eq!(args.limit, 3);
+        assert_eq!(args.max_answer_tokens, 64);
+        assert_eq!(args.rerank_model, Some(PathBuf::from("r.gguf")));
+        assert_eq!(args.rerank_pool, 10);
+        assert_eq!(args.mmr_lambda, 0.5);
+        assert_eq!(args.instruction, "task");
+    }
+
+    #[test]
+    fn ask_rejects_missing_chat_flags_and_bad_values() {
+        // Missing --chat-model.
+        let argv: Vec<String> =
+            ask_base().iter().skip(2).cloned().collect::<Vec<_>>()[0..].to_vec();
+        assert!(AskArgs::parse(&argv).is_err());
+        // Missing --chat-tokenizer.
+        let mut argv = ask_base();
+        argv.drain(2..4);
+        assert!(AskArgs::parse(&argv).is_err());
+        // --max-answer-tokens 0 rejected; non-numeric rejected.
+        for value in ["0", "x"] {
+            let mut argv = ask_base();
+            argv.extend(strings(&["--max-answer-tokens", value]));
+            assert!(AskArgs::parse(&argv).is_err(), "value {value}");
+        }
+        // Unknown flag rejected.
+        let mut argv = ask_base();
+        argv.push("--nope".to_string());
+        assert!(AskArgs::parse(&argv).is_err());
+        // Bad rerank values rejected (same guards as search).
+        for extra in ["--rerank-pool", "--mmr-lambda"] {
+            let bad = if extra.contains("pool") { "0" } else { "1.5" };
+            let mut argv = ask_base();
+            argv.extend(strings(&[extra, bad]));
+            assert!(AskArgs::parse(&argv).is_err(), "extra {extra}");
+        }
     }
 }

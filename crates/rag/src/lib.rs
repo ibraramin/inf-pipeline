@@ -25,15 +25,25 @@
 //! cross-encoder); this crate provides [`mmr_select`] diversification over
 //! caller-supplied scores/embeddings.
 //!
+//! Structured citation-grounded answering landed in P6b increment 1
+//! ([`cite`]): prompt builder, tolerant parser, mechanical verbatim-quote
+//! validation, sentence filtering, and abstention.
+//!
 //! Deferred (later increments): PDF/DOCX ingestion, LLM contextual prefixes,
-//! citations, eval.
+//! golden-set eval.
 
 pub mod chunk;
+pub mod cite;
 pub mod ingest;
 pub mod retrieve;
 pub mod store;
 
 pub use chunk::{chunk_doc, ChunkDraft, ChunkerConfig};
+pub use cite::{
+    answer_with_citations, breadcrumb, build_answer_prompt, parse_answer, validate_answer,
+    validate_quote, AbstainReason, AnswerOutcome, CitationGenerator, RawAnswer, RetrievedChunk,
+    ValidatedAnswer,
+};
 pub use ingest::{ingest_path, ingest_str, Block, IngestError, IngestedDoc, SourceFormat};
 pub use retrieve::{hybrid_search, mmr_select, rrf_fuse, HybridHit};
 pub use store::{RagStore, StoreError, StoredChunk};

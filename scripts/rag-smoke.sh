@@ -182,4 +182,57 @@ if [ "$POOL_LINE_COUNT" -ne 1 ]; then
 fi
 echo "rag-smoke: rerank pool top hit: $TOP_RERANK_POOL_HIT"
 
+# --- Ask (P6b increment 1): citation-grounded answering -------------------
+# Real Qwen3.5-0.8B generator. Assertions are STRUCTURAL only: either an
+# abstention line, or a `Sources:` section whose citation lines start with
+# `[<id>] `. Real verbatim-quote validity (quote actually occurs in the
+# cited chunk) is mechanically checked in the inf-rag unit tests; this
+# script cannot and does not re-check that. NOTE (Session 21 smoke runs):
+# mechanical validation is not entailment — the unanswerable chess query
+# answered with a verbatim-but-irrelevant multi-word quote ("France is a
+# country…") and the answerable sourdough query abstained on format
+# non-compliance. Both are recorded honestly in BENCHMARKS; semantic
+# faithfulness is the eval increment's job, not this smoke's.
+CHAT_MODEL="${CHAT_MODEL:-models/Qwen3.5-0.8B-Q4_K_M.gguf}"
+CHAT_TOKENIZER="${CHAT_TOKENIZER:-models/Qwen3.5-0.8B-tokenizer.json}"
+[ -f "$CHAT_MODEL" ] || fail "chat model not found: $CHAT_MODEL"
+[ -f "$CHAT_TOKENIZER" ] || fail "chat tokenizer not found: $CHAT_TOKENIZER"
+
+echo "rag-smoke: ask (answerable: sourdough)"
+"$INF" ask --chat-model "$CHAT_MODEL" --chat-tokenizer "$CHAT_TOKENIZER" \
+  --embedding-model "$MODEL" --tokenizer "$TOKENIZER" --db "$DB" \
+  --query "How do I bake sourdough bread at home?" \
+  >"$OUT/ask.stdout" 2>"$OUT/ask.stderr" \
+  || { cat "$OUT/ask.stderr" >&2; fail "ask (sourdough) failed"; }
+cat "$OUT/ask.stdout"
+cat "$OUT/ask.stderr"
+if grep -Fq "I don't know — the retrieved sources do not answer" "$OUT/ask.stdout"; then
+  echo "rag-smoke: ask (sourdough) abstained (acceptable structural PASS)"
+elif grep -q '^Sources:$' "$OUT/ask.stdout" && grep -Eq '^\[[0-9]+\] ' "$OUT/ask.stdout"; then
+  echo "rag-smoke: ask (sourdough) answered with cited sources"
+else
+  fail "ask (sourdough): neither abstention nor Sources: with [id] citations:\n$(cat "$OUT/ask.stdout")"
+fi
+
+echo "rag-smoke: ask (unanswerable: 1820 chess championship)"
+"$INF" ask --chat-model "$CHAT_MODEL" --chat-tokenizer "$CHAT_TOKENIZER" \
+  --embedding-model "$MODEL" --tokenizer "$TOKENIZER" --db "$DB" \
+  --query "Who won the 1820 chess championship?" \
+  >"$OUT/ask-unanswerable.stdout" 2>"$OUT/ask-unanswerable.stderr" \
+  || { cat "$OUT/ask-unanswerable.stderr" >&2; fail "ask (unanswerable) failed"; }
+cat "$OUT/ask-unanswerable.stdout"
+cat "$OUT/ask-unanswerable.stderr"
+if grep -Fq "I don't know — the retrieved sources do not answer" "$OUT/ask-unanswerable.stdout"; then
+  echo "rag-smoke: ask (unanswerable) abstained (desired behaviour: PASS)"
+else
+  # Answered instead: every printed citation line must be well-formed.
+  grep -q '^Sources:$' "$OUT/ask-unanswerable.stdout" \
+    || fail "ask (unanswerable): neither abstention nor Sources: section:\n$(cat "$OUT/ask-unanswerable.stdout")"
+  grep -Eq '^\[[0-9]+\] ' "$OUT/ask-unanswerable.stdout" \
+    || fail "ask (unanswerable): Sources: section has no [id] citation line"
+  BAD_CITE="$(grep -E '^\[' "$OUT/ask-unanswerable.stdout" | grep -Ev '^\[[0-9]+\] ' || true)"
+  [ -z "$BAD_CITE" ] || fail "ask (unanswerable): malformed citation line(s): $BAD_CITE"
+  echo "rag-smoke: ask (unanswerable) answered with well-formed citation lines"
+fi
+
 echo "PASS rag-smoke.sh"

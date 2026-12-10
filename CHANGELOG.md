@@ -6,6 +6,24 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 21, P6b increment 1: structured citations + inf ask)
+
+- `inf-rag::cite`: answer prompt (numbered sources, delimited
+  source text, few-shot format example), tolerant
+  ANSWER/SUPPORT parser, mechanical quote validation
+  (verbatim normalised substring + minimum substance),
+  supported-sentence filtering with invalid-inline-id
+  stripping, typed abstention (NoSources/NoValidCitations/
+  ModelAbstained). `inf ask` CLI wires the real generator
+  (Qwen3.5-0.8B, seed 42) over hybrid(+rerank) retrieval;
+  abstention exits 0, errors 1, usage 2.
+- Smoke records both honest outcomes: sourdough query
+  abstains (0.8B format non-compliance, validation held);
+  unanswerable chess query answers with a verbatim-but-
+  irrelevant quote (mechanical validity ≠ entailment —
+  faithfulness is the eval increment's metric). 101 rag+cli
+  tests; workspace gate 265. Golden set + `inf eval` next.
+
 ### Added (Session 21, P6a increment 3: rerank + MMR — retrieval complete)
 
 - `inf search --rerank-model` (opt-in): pinned
