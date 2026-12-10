@@ -1,110 +1,127 @@
-# Session handoff — 2026-12-10 (Session 18, P4 closeout via (c))
+# Session handoff — 2026-12-10 (Session 19, P5 server/integration)
 
 ## Objective
 
-P4 closeout via (c) renegotiate, steps 1–5: (1) founder-authorized
-NORTH-STAR.md:50 edit renegotiating ≥100 tok/s GPU decode from a
-v1.0 gate to stretch; (2) ADR 0017 closing P4 on parity + VRAM
-with failure #1 retained, not erased; (3) roadmap/BENCHMARKS/
-CHANGELOG updates; (4) task gate + parallel review panel
-(non-blocking accuracy fixes applied in the follow-up round);
-(5) phase-2 state/handoff/activeContext updates. No code change,
-no new measurements, no second gated perf attempt.
+Build `inf-server` — an OpenAI-compatible CPU server (streaming chat,
+embeddings, rerank, models, health, cancellation, concurrency limit,
+optional bearer) plus a Tauri bridge contract spike — with fast
+fake-engine tests and a real-model `api-smoke` script; then record
+P5 truthfully in BENCHMARKS/CHANGELOG/roadmap/state/handoff/
+activeContext, limitations included.
 
 ## Phase
 
-**P4 CLOSED via (c) renegotiate (ADR 0017, Session 18).**
-Parity + VRAM retained/pass; ≥100 tok/s renegotiated to
-stretch; failure #1 (GPU decode median 4.80 tok/s vs ≥100 tok/s
-@2k, first gated attempt) retained, not retroactively passed.
-Working tree: `/home/shafin/Opencode/Inf-Pipeline-Fixed`.
-Alignment audit counter 8 (was 7; not due). P5 next on CPU
-evidence, with no ≥100 tok/s GPU claim.
+**P5 CLOSED (Session 19).** Working tree:
+`/home/shafin/Opencode/Inf-Pipeline-Fixed`, HEAD `d4f9b1b` +
+uncommitted server code and docs. Alignment audit counter 9
+(was 8; not due — due at ≥10). P6 next. CPU evidence only; no GPU
+tok/s claim (ADR 0017).
 
 ## Decisions made
 
-- **Pick (c) renegotiate** — founder-delegated orchestrator pick
-  at the ADR 0016 gate (recorded in `state/session-state.json`,
-  commit `a8aa62b`): three kernel structures miss decode-shaped
-  lines, Naga 31 blocks the subgroup lever, attention alone
-  (27.0 ms) busts the 10 ms/token budget, and P5–P10 (the v1.0
-  product surface) remained untouched at Session 17 of ~18
-  nominal (ADR 0017 decision 3).
-- **NORTH-STAR.md:50 edit founder-authorized, orchestrator-applied**
-  (founder-owned file; one-time authorization 2026-12-10 via the
-  question tool, after two verified misses — agents normally
-  never edit founder-owned NORTH-STAR): target cell now reads
-  `stretch: ≥100 tok/s (not a v1.0 gate; ADR 0017)`.
-- **Failure #1 retained** in ADR 0017 / roadmap / BENCHMARKS /
-  CHANGELOG, verbatim in substance (`docs/parity/p4b-b-gate.md`):
-  not erased, not retroactively passed. P4 closed on parity
-  (BF16 GPU 0.999994, Q4_K_M GPU 0.998785, top-1 5/5, fallback
-  stamped 0; per-layer ≥0.999076, `first_divergence: none`) +
-  VRAM PASS (1541 MiB per-process < 2 GB @8192 KV cap).
-- **(d) subgroup-capable native-Vulkan = DEFERRED STRETCH**
-  (not dropped; revisit only if schedule recovers after P5–P9;
-  needs founder-owned NORTH-STAR:32 wgpu-contract clarification).
-  **(b3-2) attention rewrite rejected as insufficient alone.**
-- **Panel round 1:** R1/R2 APPROVE_WITH_NOTES, Q1/Q2 APPROVED,
-  zero blockers. Non-blocking accuracy fixes applied: provenance
-  wording (founder-authorized, orchestrator-applied) in ADR 0017 /
-  CHANGELOG / roadmap; ADR 0012 small-shape rates corrected to
-  15.8–31.5 GB/s (Q4_K attn_q 15.8–20.6, Q5_K attn 18.4–31.5);
-  BENCHMARKS contract-table ≥100 tok/s GPU cell gained
-  "(stretch since ADR 0017)".
+- **Founder pick: Tauri spike Option A (contract-only), then
+  proceed** — `crates/server/src/bridge.rs` carries typed
+  `BridgeCommand`/`BridgeEvent` + an `InMemoryBridge` handler, no
+  tauri dependency; the real Tauri 2 shell (engine in-process) is
+  P7 per ADR 0005.
+- **Design as implemented**: `Engine` trait (`generate`/`embed`/
+  `rerank`, `GenEvent`, `EngineError::{NotSupported,Fatal}`) behind
+  axum handlers; `RealEngine` loads `Model` (CPU default), renders
+  via the model's chat template, CLI-pattern sampler defaults
+  (temp 0.7 / top-k 20 / top-p 0.9, seed default 42), stop tokens
+  `im_end`/`endoftext`, cancel checked before every decode step.
+  All real model ops serialize on one internal mutex by design.
+- **Embed-arch via public API**: availability decided from the
+  already-loaded `Model` variant (`Model::arch()`); Qwen3-dense →
+  `embed_text`/`rerank_with_ids`, Qwen3.5 hybrid → `NotSupported`
+  (HTTP 501). Verified in source that `Qwen3Engine::load`
+  (`Qwen3Config::from_meta`) errors `UnsupportedArchitecture`
+  cleanly on a qwen35 GGUF — no read-only peek hack and no
+  `crates/engine` edits needed.
+- **Concurrency/cancellation**: one generation holds the semaphore
+  permit (second chat → 429, no queueing); SSE-body drop guard
+  flips the cancel flag on client disconnect.
+- **Orchestrator fixed two server clippy lints** (engine.rs
+  `SamplerParams` init, tests/api.rs if-let) before the task gate.
+- **Panel round-1 fixes applied** (verdicts: Q2 APPROVED; Q1
+  CHANGES_REQUESTED smoke client form, R1 CHANGES_REQUESTED
+  empty-token guard, R2 CHANGES_REQUESTED JSON-rejection
+  envelope — zero other blockers; fixes applied, fresh
+  confirmation R1/R2 APPROVE_WITH_NOTES + Q1/Q2 APPROVED):
+  token normalization before the
+  loopback guard (+ middleware defense-in-depth, constant-time
+  compare, case-insensitive `Bearer`); `Result<Json,_>`
+  handlers mapping rejections to the envelope (400/415/422);
+  `BadRequest`→400 prompt-too-long (non-stream; streaming
+  pre-token errors still close `[DONE]`, disclosed — peek
+  deliberately skipped to avoid delaying SSE headers);
+  decode-prefix resync; bridge registry cleanup + unknown-id
+  `Cancel` error; embeddings usage-zeros; rerank-501 test.
+  Smoke now: curl checks + OpenAI SDK via
+  `/var/tmp/opencode/p5/smoke-venv` (`CLIENT_MODE=sdk:3.66.0`;
+  stdlib fallback verified), port pre-check, all-3-attempts
+  cancel probe. Existing bridge tests unchanged in intent
+  (semantics for unknown/finished ids intentionally changed;
+  two new tests pin them).
 
 ## Verification
 
 | Claim | Command | Observed |
 |---|---|---|
-| NORTH-STAR:50 exact stretch cell | `sed -n '50p' docs/NORTH-STAR.md` | `stretch: ≥100 tok/s (not a v1.0 gate; ADR 0017)` in the target cell |
-| Workspace task gate green (no cargo run by this drafting lane) | `cat /var/tmp/opencode/p4-closeout/task-gate.txt` (orchestrator-run gate; passed counts summed from its `test result` lines) | `task gate: OK (3 command(s))`, 143 passed total, fmt/clippy PASS |
-| Review panel round 1 | parallel panel (≥2 reviewer + ≥2 requirements lanes) over the closeout diff | R1/R2 APPROVE_WITH_NOTES, Q1/Q2 APPROVED, zero blockers; non-blocking accuracy fixes applied; fresh confirmation lanes over final diff APPROVED/APPROVE_WITH_NOTES, zero blockers |
-| Docs/state-only scope, no code change | `git status --short` / `git diff --stat` | Only docs/state files differ (CHANGELOG, BENCHMARKS, NORTH-STAR:50, roadmap, session-state, handoff, activeContext + new ADR 0017 untracked); no code/Cargo/parity/ADR 0001–0016 changes |
-| session-state.json valid, counters/append-only | `python3 -m json.tool state/session-state.json` | exit 0; sessions_completed 18, sessions_since_alignment_audit 8; decisions/open_risks/next_actions/artifacts appended, no existing entries rewritten (diff adds lines only beyond the 4 scalar fields) |
-| No stale provenance wording in the 4 closeout docs | `grep -c founder-applied docs/adr/0017-p4-closeout-renegotiate.md CHANGELOG.md docs/plans/0001-roadmap.md docs/BENCHMARKS.md` | 0 in all four |
-
-Screenshot gate: N/A — no user-facing/visual surface changed
-(docs/state only).
+| inf-server unit + fake-engine API tests pass | `cargo test -p inf-server` | 26 passed, 0 failed after panel fixes (6 lib unit + 2 bin unit + 18 API incl. 429-concurrency, disconnect-cancellation, 422/400 JSON-envelope, lowercase-bearer, prompt-too-long 400, rerank-501); initial run was 17. Workspace = 143 + 26 = 169 |
+| Real-model smoke passes incl. cancel <100 ms | `scripts/api-smoke.sh` (`/var/tmp/opencode/p5/api-smoke.txt` initial orchestrator run) | PASS initial: health ok; streaming `finish=stop`, `Hello! 🌸`, `[DONE]`; dims=1024; cancel 36.9 ms attempt 1. Panel-fix writer runs (writer-observed, no retained artifact): SDK (`CLIENT_MODE=sdk:3.66.0`, curl checks PASS) cancel 24.7/24.8/25.0 ms all <100; stdlib fallback (`CLIENT_MODE=stdlib` via `INF_SMOKE_PYTHON=python3`) 23.9/18.4/18.3 ms PASS; orchestrator SDK rerun (`/var/tmp/opencode/p5/api-smoke-fix.txt`): curl PASS, `CLIENT_MODE=sdk:3.66.0`, cancel 18.6/18.2/24.2 ms PASS |
+| Clippy/fmt clean after panel fixes | `cargo clippy -p inf-server --all-targets -- -D warnings`; `cargo fmt -p inf-server` | clippy clean; fmt applied |
+| Task gate (workspace tests + fmt + clippy) | `scripts/gates/task-gate.sh` (`/var/tmp/opencode/p5/task-gate.txt`) | OK 3/3 — 169 workspace tests passed (160 initial + 9 panel-fix tests), `cargo fmt --all -- --check` PASS, `cargo clippy --workspace --all-targets -- -D warnings` PASS |
+| Change scope is server + docs/state only | `git status --short` | Modified: `Cargo.lock`, `crates/server/Cargo.toml`, `crates/server/src/lib.rs`, docs/state (this round). New: `crates/server/src/{engine,server,bridge,main}.rs`, `crates/server/tests/api.rs`, `scripts/api-smoke.sh`. No `crates/engine`/`crates/cli`/NORTH-STAR edits |
+| session-state JSON valid, counters advanced | `python3 -m json.tool state/session-state.json` | Valid; `sessions_completed=19`, `sessions_since_alignment_audit=9`, append-only arrays grew (decisions 87, open_risks 46, next_actions 38, artifacts 95) |
+| Screenshot gate | — | N/A stated: no UI change this session; the Tauri bridge is a contract spike, not a shell |
+| Parallel review panel over final diff | round-1 panel (Q2 APPROVED; Q1/R1/R2 CHANGES_REQUESTED) | Round-1 verdicts recorded; all three blockers + cheap items fixed (see Decisions); fresh confirmation: R1/R2 APPROVE_WITH_NOTES, Q1/Q2 APPROVED (Q2 after doc-number fixes), zero blockers |
 
 ## Risks and blockers
 
-- **TTFT@2k still unmeasured/unclaimed** for this engine
-  (ADR 0017 consequences); P5 must not claim it or the GPU gate.
-- (d) revisit needs the founder-owned NORTH-STAR:32 wgpu-contract
-  clarification; until then native-Vulkan stays deferred stretch.
-- Schedule re-estimate for P5–P10 still owed (nominal ~18-session
-  estimate exhausted at Session 18 with P4 just closed).
-- Carried: embedding fetch before P6; AVX-512/NEON hardware; DX12
-  untested; GPU KV 8192 cap.
+- Rerank on the chat GGUF computes yes/no scores from chat weights
+  — semantically meaningless until a reranker GGUF is pinned/
+  fetched before P6 — owner: P6 prep.
+- Mid-stream generation errors close SSE with `[DONE]` + server
+  log only (no in-band error chunk); non-stream returns 500
+  correctly — follow-up carried.
+- Cancellation is decode-phase only (flag checked before each
+  decode step); long prefill is not cancellable mid-prefill —
+  follow-up carried.
+- Engine thread-safety still unproven; `RealEngine` serializes by
+  design. Config-file loading not yet wired (CLI flags mirror
+  `docs/CONFIG.md` defaults). TTFT@2k still unmeasured/unclaimed
+  (carried from P4).
 
 ## Uncommitted files
 
-- `docs/adr/0017-p4-closeout-renegotiate.md` (new, untracked),
-  `docs/plans/0001-roadmap.md`, `docs/BENCHMARKS.md`,
-  `CHANGELOG.md`, `docs/NORTH-STAR.md` (:50 founder-authorized
-  orchestrator-applied edit), `state/session-state.json`,
-  `state/handoff/latest.md`, `docs/activeContext.md`.
-  Committed at EOL (see git log after this session).
+- Committed at EOL (see git log after this session). Server
+  code: `Cargo.lock`,
+  `crates/server/Cargo.toml`, `crates/server/src/lib.rs` (modified);
+  `crates/server/src/{engine,server,bridge,main}.rs`,
+  `crates/server/tests/api.rs`, `scripts/api-smoke.sh` (new).
+  Docs/state this round: `docs/BENCHMARKS.md`, `CHANGELOG.md`,
+  `docs/plans/0001-roadmap.md`, `docs/activeContext.md`,
+  `state/session-state.json`, `state/handoff/latest.md`.
 
 ## Next actions
 
-1. P5 (server/integration) start on CPU evidence — must not claim
-   the ≥100 tok/s GPU gate (ADR 0017); roadmap P5 section.
-2. Fetch Qwen3-Embedding-0.6B before P6.
-3. Schedule re-estimate for P5–P10.
-4. TTFT@2k remains unmeasured — do not claim until measured.
+1. Parallel review panel over the final P5 diff; fix blockers;
+   commit P5 (code + docs/state in scope of this handoff).
+2. P6 prep: fetch Qwen3-Embedding-0.6B and pin/fetch the reranker
+   GGUF (`scripts/fetch-models.sh`); measure TTFT@2k when a slot
+   allows.
+3. Schedule re-estimate for P6–P10 (still owed; counter 9 — audit
+   due next session).
 
 ## Signposts for the next session
 
-- Plan: `docs/plans/0001-roadmap.md` → **P5** (P4 closeout note at
-  end of P4 section); spec `docs/specs/0001-product-spec.md`
-- Gates/ADR: `docs/adr/0017-p4-closeout-renegotiate.md`,
-  `docs/parity/p4b-b-gate.md` (failure #1 retained),
-  `docs/BENCHMARKS.md` → "P4 closeout via (c)" section
-- Closeout commit: Session 18 EOL commit (see git log);
-  previous commit `a8aa62b` (Session 17/18 pick record)
-- Read first: `state/session-state.json`, this file,
-  `docs/activeContext.md`
-- Evidence: `/var/tmp/opencode/p4-closeout/task-gate.txt`
-  (gate OK 3/3, 143 tests)
+- Plan: `docs/plans/0001-roadmap.md` → P5 closeout note, P6 — RAG
+- Spec: `docs/specs/0001-product-spec.md`; server config rules in
+  `docs/CONFIG.md` (`[server]` section)
+- P5 commit: Session 19 EOL commit (see git log); previous
+  `d4f9b1b docs(p4): ADR 0017 closeout via (c) renegotiate, Session 18 state`
+- Read first: `state/session-state.json`, this file, `docs/activeContext.md`
+- Evidence: `/var/tmp/opencode/p5/api-smoke.txt`,
+  `/var/tmp/opencode/p5/api-smoke-fix.txt`,
+  `/var/tmp/opencode/p5/task-gate.txt`

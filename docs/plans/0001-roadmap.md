@@ -271,6 +271,40 @@ unmeasured. All Session 9–17 notes above stand unchanged.
 **Gate:** `scripts/api-smoke.sh` passes with curl and an OpenAI-compatible
 client; cancellation < 100 ms; `cargo test -p inf-server`.
 
+**Closeout (Session 19):** gate met — `scripts/api-smoke.sh` PASS on
+Qwen3-0.6B-Q4_K_M (CPU; streaming chat `finish=stop` + `[DONE]`,
+embeddings dims=1024, models list correct, cancellation probe
+36.9 ms <100 ms, orchestrator run; writer-observed 32.0 / 43.6 ms)
+and `cargo test -p inf-server` 17 passed (task gate OK 3/3, 160
+workspace tests initially, 169 after panel-fix tests; evidence
+`/var/tmp/opencode/p5/`). Client form,
+precisely (panel fix round): the smoke runs **curl** checks
+(health/models/non-streaming chat, bodies json-parsed) plus the
+**real OpenAI Python SDK** when importable via the smoke venv
+(`/var/tmp/opencode/p5/smoke-venv`, `CLIENT_MODE=sdk:<version>`
+printed), falling back to a stdlib client (`CLIENT_MODE=stdlib`)
+otherwise; the cancel probe requires all 3 attempts <100 ms
+(writer SDK run 24.7/24.8/25.0 ms; orchestrator SDK rerun
+18.6/18.2/24.2 ms, `/var/tmp/opencode/p5/api-smoke-fix.txt`).
+Panel round-1 blockers
+(empty-token guard bypass, JSON-rejection envelope, smoke client
+form) fixed; `cargo test -p inf-server` now 26 passed (workspace
+143+26=169). Delivered:
+`inf-server` with health/models/chat (SSE + non-stream)/embeddings/
+rerank, optional bearer (non-loopback requires a token), 1
+concurrent generation else 429, serialized model ops. Tauri spike
+delivered as **contract-only** per founder pick A (typed
+commands/events + in-memory handler, no tauri dependency); the
+real Tauri shell remains P7. CPU evidence only — no GPU tok/s
+claim (ADR 0017). Follow-ups carried: pin + fetch the reranker
+GGUF and Qwen3-Embedding-0.6B before P6 (rerank on chat weights is
+semantically meaningless meanwhile); wire `config.toml` loading
+(CLI flags currently mirror `docs/CONFIG.md` defaults);
+prefill-phase cancellation (today decode-phase only); in-band
+mid-stream error chunk (today SSE closes with `[DONE]` + server
+log). Detail: `docs/BENCHMARKS.md` P5 section. All Session 9–18
+notes above stand unchanged.
+
 ### P6 — RAG (S10–S11)
 
 - Ingestion: PDF/MD/TXT/HTML/DOCX, structure-aware chunking, metadata.

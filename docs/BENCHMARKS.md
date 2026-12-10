@@ -528,3 +528,124 @@ by ADR 0017 from a v1.0 gate to stretch
 native-Vulkan is a deferred stretch, (b3-2) attention alone
 is insufficient. P5 must not claim the GPU gate; this
 engine's TTFT@2k is still unmeasured.
+
+## P5 — inf-server OpenAI-compatible API (Session 19)
+
+`inf-server` built in `crates/server` (CPU only; no wgpu/backend
+options, no GPU perf claim — ADR 0017). Endpoints:
+
+| Route | Behavior |
+|---|---|
+| `GET /health` | Public (no auth): `{status:"ok", model}` |
+| `GET /v1/models` | OpenAI list shape, one served model |
+| `POST /v1/chat/completions` | Streaming SSE (`chat.completion.chunk` deltas, final `finish_reason` chunk, then `data: [DONE]`; cancelled → `[DONE]` only) or non-streaming `chat.completion` JSON with usage; unknown model 404, empty messages / `max_tokens:0` 400, defaults 256 tokens capped at 4096 |
+| `POST /v1/embeddings` | Untagged `input`: single string or array of strings; OpenAI list shape |
+| `POST /v1/rerank` | `{query, documents}` → `{model, results:[{index, relevance_score}]}` |
+
+Auth/concurrency: optional bearer token
+(`Authorization: Bearer <t>`, else 401 error envelope) on all
+`/v1/*` routes when configured; a non-loopback bind without a
+token is refused at startup (exit 2, per `docs/CONFIG.md`).
+Tokens from `--auth-token` or `INF_SERVER_AUTH_TOKEN` are
+trimmed and empty/whitespace values normalize to "no token"
+before that guard (defense-in-depth in the auth middleware
+too); the scheme match is case-insensitive and the comparison
+is constant-time. One generation in flight at a time
+(semaphore permit): a second
+chat gets 429 instead of queueing. All real model operations
+serialize on one internal mutex by design (single-session
+engine). Errors use the OpenAI envelope
+`{error:{message,type,code}}` (`BadRequest` → 400 with the
+engine message, e.g. prompt ≥ context limit on the
+non-streaming path; `NotSupported` → 501, fatal → 500 with
+message). The envelope also covers axum JSON rejections
+(wrong-type body → 422, malformed JSON → 400, missing JSON
+content-type → 415; rejection status and message preserved).
+Embeddings responses carry `usage:{prompt_tokens:0,
+total_tokens:0}` placeholders — token counts are not tracked
+for embeddings yet.
+
+Pinned dependencies (Cargo.lock): axum 0.8.9, tokio 1.54.1,
+tower 0.5.3 (dev, util), futures-util 0.3.34,
+serde 1.0.229 / serde_json 1.0.157. The Tauri bridge is a
+contract-only spike (`crates/server/src/bridge.rs`, typed
+commands/events + in-memory handler, no tauri dependency);
+the real Tauri shell is P7 (ADR 0005).
+
+Evidence (real model, CPU): `scripts/api-smoke.sh` against
+`models/Qwen3-0.6B-Q4_K_M.gguf` (chat GGUF) —
+health ok; streaming chat `finish=stop`, text `Hello! 🌸`,
+`[DONE]` seen; embeddings dims=1024; `/v1/models` lists
+`Qwen3-0.6B-Q4_K_M`; cancellation probe (abort a 512-token
+stream after the first chunk, poll a 1-token chat until the
+permit frees) **36.9 ms** on the orchestrator run
+(`/var/tmp/opencode/p5/api-smoke.txt`), <100 ms gate met;
+writer-observed attempts were 32.0 ms and 43.6 ms.
+`cargo test -p inf-server` (initial run): 17 passed (4 unit +
+13 fake-engine API tests incl. concurrency-429 and
+real-socket disconnect cancellation). Task gate OK 3/3:
+workspace tests (**160 tests** initially, **169** after
+panel-fix test additions), `cargo fmt --all -- --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`
+(`/var/tmp/opencode/p5/task-gate.txt`; two server clippy
+lints fixed by the orchestrator before the gate).
+
+**Panel fix round (Session 19, round-1 verdicts: Q2 APPROVED;
+Q1/R1/R2 CHANGES_REQUESTED — three blockers, all fixed):**
+empty `--auth-token`/env token no longer defeats the
+non-loopback guard (normalize + unit tests); axum JSON
+rejections now return the error envelope (422/400/415
+preserved, tested); smoke strengthened as below; plus
+constant-time token compare + case-insensitive `Bearer`,
+`BadRequest`→400 prompt-too-long mapping, decode-prefix
+resync guard, bridge registry cleanup + unknown-id Cancel
+error, embeddings usage-zeros, rerank-501 test. Updated
+counts: `cargo test -p inf-server` **26 passed** (6 lib unit
++ 2 bin unit + 18 fake-engine API tests); workspace =
+143 + 26 = **169**. `cargo clippy -p inf-server --all-targets
+-- -D warnings` clean, `cargo fmt` applied. Smoke now runs
+**curl checks** (health, models, one non-streaming chat;
+bodies json-parsed) **plus the real OpenAI Python SDK** via
+`/var/tmp/opencode/p5/smoke-venv` (`CLIENT_MODE=sdk:3.66.0`
+printed; stdlib fallback `CLIENT_MODE=stdlib` when no SDK is
+importable), a stale-server port pre-check, and a cancel
+probe requiring **all 3 attempts <100 ms** (no best-of).
+Writer-run values (writer-observed, no retained artifact):
+SDK run 24.7 / 24.8 / 25.0 ms; stdlib fallback run
+(`INF_SMOKE_PYTHON=python3`) 23.9 / 18.4 / 18.3 ms — all
+PASS. Orchestrator SDK rerun
+(`/var/tmp/opencode/p5/api-smoke-fix.txt`): 18.6 / 18.2 /
+24.2 ms, all PASS.
+
+**Limitations (explicit):**
+
+- Cancellation is bounded to the decode phase: the flag is
+  checked before each decode step, so a long blocking
+  **prefill is not cancellable mid-prefill**; the <100 ms
+  figure above is decode-phase permit-release latency on a
+  short prompt.
+- A mid-stream generation error closes the SSE stream with
+  `[DONE]` and a server-side log line only (no in-band error
+  chunk); the non-streaming path correctly returns 500 with
+  the engine message. Prompt-too-long maps to 400 with the
+  engine message on the non-streaming path; on the streaming
+  path it (like any pre-token error) closes as an empty
+  stream — peeking the first event before committing SSE was
+  deliberately not implemented, as it would delay response
+  headers until the first token.
+- Generation holds the engine mutex across channel sends:
+  a stalled/slow consumer can block other model ops until it
+  drains or cancels (bounded by the 32-event channel and the
+  4096-token cap).
+- Rerank against the chat GGUF computes yes/no scores from
+  chat weights — arithmetically real, semantically
+  meaningless until a reranker GGUF is pinned/fetched (P6).
+- Embeddings use `embed_text` (last-token pooled) **without**
+  an instruction prefix.
+- Qwen3.5 hybrid runtime: embeddings/rerank return 501
+  (`embedding head unavailable for hybrid runtime`); arch is
+  read safely from the loaded `Model` variant.
+- The bridge is contract-only (see above); config-file
+  loading is not yet wired — CLI flags mirror the
+  `docs/CONFIG.md` server defaults (loopback 127.0.0.1:8765,
+  empty token = no auth).

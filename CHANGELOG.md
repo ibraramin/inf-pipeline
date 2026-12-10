@@ -6,6 +6,60 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 19, P5 inf-server, OpenAI-compatible API + Tauri bridge contract spike)
+
+- `crates/server` (`inf-server` binary): CPU-only OpenAI-compatible
+  server — public `GET /health`; `GET /v1/models`;
+  `POST /v1/chat/completions` (SSE streaming + non-streaming,
+  usage counts); `POST /v1/embeddings` (string or array input);
+  `POST /v1/rerank`. Optional bearer token on `/v1/*` (401
+  envelope; non-loopback bind without a token refused, exit 2);
+  one concurrent generation else 429; serialized model ops;
+  OpenAI `{error:{message,type,code}}` envelope
+  (NotSupported→501, fatal→500). Deps pinned: axum 0.8.9,
+  tokio 1.54.1, tower 0.5.3 (dev), futures-util 0.3.34,
+  serde 1.0.229 / serde_json 1.0.157.
+- `crates/server/src/bridge.rs`: Tauri bridge **contract spike**
+  only (typed `BridgeCommand`/`BridgeEvent` + in-memory handler,
+  no tauri dependency; real shell is P7 per ADR 0005).
+- `scripts/api-smoke.sh`: real-model smoke (Qwen3-0.6B Q4_K_M
+  chat GGUF, CPU) PASS — streaming chat `finish=stop` with
+  `[DONE]`, embeddings dims=1024, models list correct,
+  cancellation (abort stream → permit free) 36.9 ms <100 ms
+  (orchestrator run; writer-observed 32.0 / 43.6 ms).
+  `cargo test -p inf-server`: 17 passed; task gate OK 3/3,
+  160 workspace tests initially (169 after panel-fix tests).
+  Evidence: `/var/tmp/opencode/p5/`.
+- Limitations: cancellation is decode-phase only (long
+  prefill not cancellable mid-prefill); mid-stream errors
+  close SSE with `[DONE]` + server log only (non-stream
+  500s correctly); rerank on the chat GGUF computes scores
+  from chat weights (meaningless until a reranker GGUF is
+  pinned, P6); embeddings use `embed_text` without an
+  instruction prefix; Qwen3.5 hybrid → 501 for
+  embeddings/rerank; config-file loading not yet wired (CLI
+  flags mirror `docs/CONFIG.md` defaults). No GPU perf claim
+  (ADR 0017). Detail: `docs/BENCHMARKS.md` P5 section.
+- Panel fix round (Session 19; Q2 APPROVED, Q1/R1/R2
+  CHANGES_REQUESTED — all blockers fixed): empty/whitespace
+  auth tokens normalize to none before the non-loopback guard
+  (unit-tested; middleware defense-in-depth, constant-time
+  compare, case-insensitive `Bearer`); axum JSON rejections
+  return the `{error}` envelope (422/400/415 preserved);
+  prompt-too-long `BadRequest` → 400 with engine message
+  (non-stream; streaming pre-token errors still close with
+  `[DONE]`, disclosed); decode-prefix resync guard; bridge
+  registry cleanup + unknown-id `Cancel` errors without
+  flipping flags; embeddings `usage` zeros (counts untracked);
+  rerank-501 test. Smoke strengthened: curl checks +
+  OpenAI SDK via smoke venv (`CLIENT_MODE=sdk:3.66.0`, stdlib
+  fallback), port pre-check, cancel probe now requires all 3
+  attempts <100 ms (writer SDK 24.7/24.8/25.0 ms; stdlib
+  23.9/18.4/18.3 ms; orchestrator SDK rerun 18.6/18.2/24.2 ms
+  in `/var/tmp/opencode/p5/api-smoke-fix.txt`).
+  `cargo test -p inf-server` 26 passed
+  (workspace 143+26=169); clippy `-D warnings` clean.
+
 ### Changed (Session 18, P4 closeout via (c), ADR 0017)
 
 - Docs/state only, no code change: P4 closes on parity + VRAM
