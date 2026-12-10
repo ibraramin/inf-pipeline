@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-10",
+  "updated": "2026-12-11",
   "policy": "Runtime assets are Apache-2.0 or MIT. GGUF SHA-256 values are the Hugging Face LFS object ids (SHA-256) recorded at pin time; tokenizer hashes are computed from the upstream file. Assets are never committed to this repository.",
   "oracle": {
     "repo": "ggml-org/llama.cpp",
@@ -67,10 +67,10 @@
       "file": "Qwen3.5-2B-Q4_K_M.gguf",
       "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
       "size_bytes": 1280835840,
-      "sha256": null,
+      "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
       "license": "Apache-2.0",
       "arch": "qwen35",
-      "note": "SHA-256 is pinned in Phase 3 before this asset is offered in the app."
+      "note": "Pinned Session 21 (2026-12-11) as the dev-time eval judge: larger than the 0.8B generator (0.8B self-judge is invalid). Downloaded from the URL above; size_bytes matches the manifest record and SHA-256 recorded at pin time. Judge tokenizer is the pinned Qwen3.5-0.8B tokenizer.json (sha256 5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42), verified byte-identical to upstream Qwen/Qwen3.5-2B tokenizer.json (same sha256) at pin time. Not bundled."
     },
     {
       "id": "qwen3.5-0.8b-bf16",

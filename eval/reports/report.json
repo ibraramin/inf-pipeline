@@ -1,0 +1,1765 @@
+{
+  "version": 1,
+  "partial": false,
+  "verdict": "FAIL",
+  "config": {
+    "golden": "eval/golden.json",
+    "corpus": "eval/corpus",
+    "embedding_model": "Qwen3-Embedding-0.6B-Q8_0",
+    "tokenizer": "Qwen3-0.6B-tokenizer",
+    "chat_model": "Qwen3.5-0.8B-Q4_K_M",
+    "chunker": "max_chars=1400;overlap_chars=180",
+    "instruction": "Given a web search query, retrieve relevant passages that answer the query",
+    "limit": 8,
+    "ranking_limit": 8,
+    "ask_limit": 4,
+    "min_top_cosine": 0.54,
+    "rerank_model": null,
+    "rerank_pool": 30,
+    "mmr_lambda": 0.7,
+    "skip_generation": false,
+    "judge_model": "Qwen3.5-2B-Q4_K_M",
+    "judge_tokenizer": "Qwen3.5-0.8B-tokenizer",
+    "max_questions": null,
+    "questions_total": 45,
+    "questions_run": 45
+  },
+  "metrics": {
+    "recall_at_5": 0.9722222222222222,
+    "mrr": 0.8541666666666666,
+    "citation_validity": 1.0,
+    "faithfulness": 0.75,
+    "faithfulness_scored": 20,
+    "faithfulness_unparsed": 0,
+    "context_precision_at_5": 0.23888888888888896,
+    "abstention_rate": 0.8888888888888888,
+    "answered_but_unanswerable": 1,
+    "errors": 0,
+    "per_kind": [
+      {
+        "kind": "answerable",
+        "count": 27,
+        "recall_at_5": 1.0,
+        "context_precision_at_5": 0.20000000000000007,
+        "mrr": 0.8796296296296297,
+        "answered": 15,
+        "abstained": 12,
+        "errors": 0
+      },
+      {
+        "kind": "multi_hop",
+        "count": 9,
+        "recall_at_5": 0.8888888888888888,
+        "context_precision_at_5": 0.3555555555555555,
+        "mrr": 0.7777777777777778,
+        "answered": 4,
+        "abstained": 5,
+        "errors": 0
+      },
+      {
+        "kind": "unanswerable",
+        "count": 9,
+        "recall_at_5": null,
+        "context_precision_at_5": null,
+        "mrr": null,
+        "answered": 1,
+        "abstained": 8,
+        "errors": 0
+      }
+    ]
+  },
+  "questions": [
+    {
+      "id": "q01",
+      "kind": "answerable",
+      "question": "At what temperature and for how long should a Dutch oven be preheated before baking a sourdough loaf, and how long does it bake covered?",
+      "retrieved": [
+        124,
+        129,
+        128,
+        57,
+        130,
+        126,
+        127,
+        125
+      ],
+      "gold": [
+        129
+      ],
+      "gold_chunks": [
+        {
+          "doc": "sourdough.md",
+          "chunk": 5
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "Heat the oven to 250 degrees Celsius for at least 45 minutes before baking [129]. Bake covered at 240 degrees for 20 minutes [129].",
+      "citations": [
+        {
+          "id": 129,
+          "quote": "Preheat a cast-iron Dutch oven inside the oven at 250 degrees Celsius for at least 45 minutes."
+        },
+        {
+          "id": 129,
+          "quote": "Turn the cold dough onto parchment, slash a single confident cut about 1 centimetre deep, and lower it into the pot."
+        },
+        {
+          "id": 129,
+          "quote": "Bake covered at 240 degrees for 20 minutes, then remove the lid and bake 18 to 22 minutes more until the crust is a deep mahogany colour."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 0.5,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q02",
+      "kind": "answerable",
+      "question": "How long does bulk fermentation usually take at 24 degrees, and by what percentage rise should you stop it?",
+      "retrieved": [
+        127,
+        56,
+        57,
+        125,
+        120,
+        54,
+        119,
+        118
+      ],
+      "gold": [
+        127
+      ],
+      "gold_chunks": [
+        {
+          "doc": "sourdough.md",
+          "chunk": 3
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "Bulk fermentation typically takes three and a half to five hours at 24 degrees [127]. You should stop bulk fermentation when the dough has risen about 40 percent [127].",
+      "citations": [
+        {
+          "id": 127,
+          "quote": "Bulk fermentation typically takes three and a half to five hours at 24 degrees, less in a warm kitchen. Give the dough four sets of stretch-and-folds over the first two hours, one set every 30 minutes: wet your hand, lift one edge, stretch it up, and fold it over the centre, rotating the bowl a quarter turn each time. After the second set the dough should feel smoother and resist tearing. Stop bulk when the dough has risen about 40 percent, shows bubbles at the surface, and jiggles gently when the bowl is shaken. Waiting for a doubling usually produces a loaf that overproofs during the later cold retard."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q03",
+      "kind": "answerable",
+      "question": "How many weeks before the last frost should tomatoes and peppers be sown indoors?",
+      "retrieved": [
+        155,
+        157,
+        154,
+        153,
+        158,
+        99,
+        156,
+        98
+      ],
+      "gold": [
+        155
+      ],
+      "gold_chunks": [
+        {
+          "doc": "vegetable-gardening.md",
+          "chunk": 2
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "Tomatoes and peppers should be sown six to eight weeks before the last frost [155]. ANSWER: Peppers should be sown eight to ten weeks before the last frost [155]. ANSWER: Tomatoes should be sown six to eight weeks before the last frost [155]. ANSWER: Peppers should be sown eight to ten weeks before the last frost [155]. ANSWER: Tomatoes and peppers should be sown six to eight weeks before the last frost [155].",
+      "citations": [
+        {
+          "id": 155,
+          "quote": "Sow tomatoes six to eight weeks before your last frost and peppers eight to ten weeks before."
+        },
+        {
+          "id": 155,
+          "quote": "Sow tomatoes six to eight weeks before your last frost and peppers eight to ten weeks before."
+        },
+        {
+          "id": 155,
+          "quote": "Fill modules with seed compost, sow one seed per cell at twice its diameter depth, and keep them moist under clear lids."
+        },
+        {
+          "id": 155,
+          "quote": "Growth lights placed 10 centimetres above the seedlings for 14"
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q04",
+      "kind": "answerable",
+      "question": "How much water per week do vegetables want, and how deep should mulch be spread?",
+      "retrieved": [
+        153,
+        156,
+        154,
+        97,
+        157,
+        155,
+        98,
+        158
+      ],
+      "gold": [
+        156
+      ],
+      "gold_chunks": [
+        {
+          "doc": "vegetable-gardening.md",
+          "chunk": 3
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "Vegetables want deep, infrequent watering rather than daily sprinkles: about 2.5 centimetres of water per week [156]. Mulch bare soil with 7 centimetres of straw [156].",
+      "citations": [
+        {
+          "id": 156,
+          "quote": "Vegetables want deep, infrequent watering rather than daily sprinkles: about 2.5 centimetres of water per week, delivered at the base in the morning."
+        },
+        {
+          "id": 156,
+          "quote": "Mulch bare soil with 7 centimetres of straw, shredded leaves, or grass clippings once the soil has warmed, keeping mulch a hand's width away from stems."
+        },
+        {
+          "id": 156,
+          "quote": "Mulch cuts evaporation, supresses weeds, and keeps soil temperatures even."
+        },
+        {
+          "id": 156,
+          "quote": "Waterlogged soil suffocates roots, so check drainage by digging a 30-centimetre hole, filling it with water, and timing how long it takes to drain; one to three hours is ideal."
+        },
+        {
+          "id": 156,
+          "quote": "Wilting at"
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 0.5,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q05",
+      "kind": "answerable",
+      "question": "Beyond what chain-stretch percentage will a nine-speed chain skip under load, and how often should a commuter chain be cleaned?",
+      "retrieved": [
+        17,
+        26,
+        19,
+        22,
+        15,
+        14,
+        18,
+        16
+      ],
+      "gold": [
+        17
+      ],
+      "gold_chunks": [
+        {
+          "doc": "bicycle-maintenance.md",
+          "chunk": 3
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q06",
+      "kind": "answerable",
+      "question": "After a roadside puncture, how do you find the sharp object that caused it?",
+      "retrieved": [
+        20,
+        16,
+        15,
+        7,
+        4,
+        21,
+        110,
+        6
+      ],
+      "gold": [
+        20
+      ],
+      "gold_chunks": [
+        {
+          "doc": "bicycle-maintenance.md",
+          "chunk": 6
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q07",
+      "kind": "answerable",
+      "question": "For a 15 gram pour-over dose, how much water is used in the bloom and how long should it last?",
+      "retrieved": [
+        50,
+        120,
+        52,
+        47,
+        49,
+        48,
+        125,
+        56
+      ],
+      "gold": [
+        50
+      ],
+      "gold_chunks": [
+        {
+          "doc": "coffee-brewing.md",
+          "chunk": 3
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q08",
+      "kind": "answerable",
+      "question": "What dose in and out and what time define a classic espresso shot?",
+      "retrieved": [
+        52,
+        50,
+        49,
+        47,
+        48,
+        51,
+        53,
+        116
+      ],
+      "gold": [
+        52
+      ],
+      "gold_chunks": [
+        {
+          "doc": "coffee-brewing.md",
+          "chunk": 5
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q09",
+      "kind": "answerable",
+      "question": "What is the sunny-16 rule for setting exposure on a bright sunny day?",
+      "retrieved": [
+        70,
+        67,
+        66,
+        132,
+        136,
+        71,
+        68,
+        72
+      ],
+      "gold": [
+        70
+      ],
+      "gold_chunks": [
+        {
+          "doc": "film-photography.md",
+          "chunk": 4
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q10",
+      "kind": "answerable",
+      "question": "How much exposure latitude does colour negative film have compared with slide film?",
+      "retrieved": [
+        71,
+        72,
+        67,
+        66,
+        68,
+        70,
+        69,
+        78
+      ],
+      "gold": [
+        71
+      ],
+      "gold_chunks": [
+        {
+          "doc": "film-photography.md",
+          "chunk": 5
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "Colour negative film has roughly minus one to plus three stops of exposure latitude, while slide film has about half a stop either way [71].",
+      "citations": [
+        {
+          "id": 71,
+          "quote": "Colour negative film stores a reversed negative image and scans beautifully; its huge exposure latitude (roughly minus one to plus three stops) makes it forgiving for beginners."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q11",
+      "kind": "answerable",
+      "question": "How many non-overlapping channels does the 2.4 gigahertz band have, and which are they?",
+      "retrieved": [
+        89,
+        85,
+        88,
+        91,
+        93,
+        87,
+        69,
+        92
+      ],
+      "gold": [
+        89
+      ],
+      "gold_chunks": [
+        {
+          "doc": "home-networking.md",
+          "chunk": 2
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q12",
+      "kind": "answerable",
+      "question": "What address pool does the example DHCP server hand out, and how are static leases assigned?",
+      "retrieved": [
+        92,
+        89,
+        87,
+        88,
+        90,
+        148,
+        93,
+        61
+      ],
+      "gold": [
+        92
+      ],
+      "gold_chunks": [
+        {
+          "doc": "home-networking.md",
+          "chunk": 5
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "The example DHCP server hands out addresses from a pool like 192.168.1.100 to 192.168.1.199 for a lease of 24 hours [92]. Static leases are assigned to servers, network printers, and home-automation hubs tied to their MAC addresses [92].",
+      "citations": [
+        {
+          "id": 92,
+          "quote": "The router's DHCP server hands out addresses automatically, typically from a pool like 192.168.1.100 to 192.168.1.199 for a lease of 24 hours."
+        },
+        {
+          "id": 92,
+          "quote": "Give servers, network printers, and home-automation hubs static DHCP leases — reservations tied to their MAC addresses — so their addresses never change and port forwards keep working."
+        },
+        {
+          "id": 92,
+          "quote": "Reserving outside the dynamic pool is cleaner, but either way, write the assignments down."
+        },
+        {
+          "id": 92,
+          "quote": "If a device cannot get"
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 0.0,
+      "judge_raw": "Score: 0.0"
+    },
+    {
+      "id": "q13",
+      "kind": "answerable",
+      "question": "How far away is the Orion Nebula (M42), and what appears in its heart through binoculars?",
+      "retrieved": [
+        135,
+        134,
+        133,
+        136,
+        132,
+        143,
+        131,
+        137
+      ],
+      "gold": [
+        135
+      ],
+      "gold_chunks": [
+        {
+          "doc": "stargazing.md",
+          "chunk": 4
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "The Orion Nebula (M42) appears as a fuzzy glow with four young stars in its heart [135].",
+      "citations": [
+        {
+          "id": 135,
+          "quote": "Ordinary 10x50 binoculars gather enough light to show hundreds of objects."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 0.0,
+      "judge_raw": "Score: 0.0"
+    },
+    {
+      "id": "q14",
+      "kind": "answerable",
+      "question": "By the pasta method, how long does brown rice boil before draining, and how long does it then steam?",
+      "retrieved": [
+        114,
+        115,
+        112,
+        113,
+        117,
+        116,
+        36,
+        38
+      ],
+      "gold": [
+        115
+      ],
+      "gold_chunks": [
+        {
+          "doc": "rice-cookery.txt",
+          "chunk": 4
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 0.5,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q15",
+      "kind": "answerable",
+      "question": "How can food colouring in the cistern tank reveal a leaking toilet flapper?",
+      "retrieved": [
+        4,
+        6,
+        5,
+        7,
+        122,
+        119,
+        120,
+        148
+      ],
+      "gold": [
+        4
+      ],
+      "gold_chunks": [
+        {
+          "doc": "basic-plumbing.txt",
+          "chunk": 3
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "[4]",
+      "citations": [
+        {
+          "id": 4,
+          "quote": "Running toilets waste astonishing volumes: a flapper that lifts slightly off its seat lets water sheet silently into the bowl all day, costing hundreds of litres."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 0.0,
+      "judge_raw": "Score: 0.00"
+    },
+    {
+      "id": "q16",
+      "kind": "answerable",
+      "question": "Where did bebop emerge in the early 1940s, and which musicians are named as its creators?",
+      "retrieved": [
+        102,
+        101,
+        104,
+        103,
+        100,
+        105,
+        42,
+        41
+      ],
+      "gold": [
+        103
+      ],
+      "gold_chunks": [
+        {
+          "doc": "jazz-history.html",
+          "chunk": 3
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "Bebop emerged in Harlem and 52nd Street [103] and was created by Charlie Parker, Dizzy Gillespie, Thelonious Monk, and Kenny Clarke [103]",
+      "citations": [
+        {
+          "id": 103,
+          "quote": "Bebop emerged in the early 1940s at after-hours jam sessions on Harlem's 125th Street and in cellars off 52nd Street in Manhattan, where musicians like Charlie Parker, Dizzy Gillespie, Thelonious Monk, and Kenny Clarke rebuilt jazz around virtuosity."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 0.25,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q17",
+      "kind": "answerable",
+      "question": "How is a book spine rounded after sewing, and what tool is rolled along it?",
+      "retrieved": [
+        28,
+        30,
+        31,
+        29,
+        32,
+        164,
+        27,
+        161
+      ],
+      "gold": [
+        30
+      ],
+      "gold_chunks": [
+        {
+          "doc": "bookbinding.md",
+          "chunk": 3
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "A book spine is rounded by rolling a heavy hammer along the spine ridge from centre to ends [30], and a book press or stack of heavy books is preferred over hand rubbing alone [31].",
+      "citations": [
+        {
+          "id": 30,
+          "quote": "Rounding and backing shape the spine: glue the sewn spine, let it dry firm, then round it by rolling a heavy hammer along the spine ridge from centre to ends."
+        },
+        {
+          "id": 31,
+          "quote": "Covers are greyboard or davey board roughly 2 millimetres thick, cut about 3 millimetres larger than the text block on three sides — the squares — and flush with the spine edge."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 0.5,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q18",
+      "kind": "answerable",
+      "question": "Under what conditions is castling legal, and where do the king and rook end up in queenside castling?",
+      "retrieved": [
+        42,
+        46,
+        40,
+        43,
+        41,
+        45,
+        44,
+        159
+      ],
+      "gold": [
+        42
+      ],
+      "gold_chunks": [
+        {
+          "doc": "chess-rules.md",
+          "chunk": 2
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q19",
+      "kind": "answerable",
+      "question": "If thunder is heard while hiking in mountains, what should you do and how far descend?",
+      "retrieved": [
+        81,
+        83,
+        86,
+        84,
+        85,
+        82,
+        151,
+        136
+      ],
+      "gold": [
+        83
+      ],
+      "gold_chunks": [
+        {
+          "doc": "hiking-safety.txt",
+          "chunk": 3
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "If thunder is heard while hiking in mountains, you must vacate ridges and summits immediately and descend at least 100 metres [83] and spread out from metal objects [83]",
+      "citations": [
+        {
+          "id": 83,
+          "quote": "Weather kills more hikers than wildlife ever will. Check the mountain forecast, not the valley forecast, and note the freezing level if the route climbs. Thunderstorms build by early afternoon in summer mountains: if you hear thunder, you are in danger, and ridges and summits must be vacated immediately — descend at least 100 metres and spread out from metal objects."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 0.5,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q20",
+      "kind": "answerable",
+      "question": "How thick should a mortise-and-tenon tenon be relative to a 40 millimetre leg, and how is a drawbore peg offset?",
+      "retrieved": [
+        160,
+        159,
+        161,
+        164,
+        162,
+        163,
+        139,
+        45
+      ],
+      "gold": [
+        160
+      ],
+      "gold_chunks": [
+        {
+          "doc": "woodworking-joints.md",
+          "chunk": 1
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "A tenon should be about one third of the thickness of a 40 millimetre leg, which is 12 to 14 millimetres [160]; a drawbore peg is drilled 1.5 millimetres offset from the tenon hole [160].",
+      "citations": [
+        {
+          "id": 160,
+          "quote": "The mortise-and-tenon joint joins a leg to an apron or a rail to a stile: a rectangular hole (mortise) receives a matching tongue (tenon) cut on the end of the mating piece. For a 40-millimetre leg, a tenon about one third of the thickness — 12 to 14 millimetres — leaves enough wall in the mortise to resist splitting. Haunches at the tenon shoulders prevent the rail end from twisting in its housing. Pin the joint with a drawbore peg: drill the mortise hole about 1.5 millimetres offset from the tenon hole so the peg pulls the shoulder tight as"
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q21",
+      "kind": "answerable",
+      "question": "How do you recognise a spider mite infestation on a houseplant and what should you do first?",
+      "retrieved": [
+        99,
+        158,
+        12,
+        94,
+        11,
+        98,
+        157,
+        119
+      ],
+      "gold": [
+        99
+      ],
+      "gold_chunks": [
+        {
+          "doc": "houseplant-care.md",
+          "chunk": 5
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "[99]",
+      "citations": [
+        {
+          "id": 99,
+          "quote": "Spider mites announce themselves with fine webbing and stippled, dusty leaves; wipe foliage weekly with a damp cloth both sides, and isolate infested plants immediately."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q22",
+      "kind": "answerable",
+      "question": "How do acorn barnacles feed when submerged?",
+      "retrieved": [
+        149,
+        146,
+        147,
+        148,
+        150,
+        145,
+        152,
+        151
+      ],
+      "gold": [
+        149
+      ],
+      "gold_chunks": [
+        {
+          "doc": "tide-pools.html",
+          "chunk": 5
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "Acorn barnacles feed by kicking food into their mouths with feathery legs when submerged [149].",
+      "citations": [
+        {
+          "id": 149,
+          "quote": "Acorn barnacles (Balanus glandula), volcano-shaped crustaceans that kick food into their mouths with feathery legs when submerged."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q23",
+      "kind": "answerable",
+      "question": "What lowest gear, in gear inches, makes loaded bicycle touring climbs rideable?",
+      "retrieved": [
+        22,
+        23,
+        25,
+        19,
+        21,
+        26,
+        15,
+        17
+      ],
+      "gold": [
+        22
+      ],
+      "gold_chunks": [
+        {
+          "doc": "bicycle-touring.md",
+          "chunk": 1
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "60 to 80 kilometres a day is a solid touring day [25], which makes loaded bicycle touring climbs rideable [25].",
+      "citations": [
+        {
+          "id": 25,
+          "quote": "Loaded touring pace surprises newcomers: 60 to 80 kilometres a day is a solid touring day, not the 120-kilometre heroics of unladen sportives."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q24",
+      "kind": "answerable",
+      "question": "What salt percentage by weight makes vegetable ferments safe from pathogens?",
+      "retrieved": [
+        55,
+        54,
+        56,
+        59,
+        119,
+        121,
+        58,
+        57
+      ],
+      "gold": [
+        55
+      ],
+      "gold_chunks": [
+        {
+          "doc": "fermentation-basics.md",
+          "chunk": 1
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q25",
+      "kind": "answerable",
+      "question": "With a baseplate compass, how is a west declination of 2 degrees applied to a bearing, and what is a back-bearing?",
+      "retrieved": [
+        109,
+        106,
+        108,
+        107,
+        136,
+        139,
+        70,
+        110
+      ],
+      "gold": [
+        109
+      ],
+      "gold_chunks": [
+        {
+          "doc": "map-reading.html",
+          "chunk": 3
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q26",
+      "kind": "answerable",
+      "question": "At what varroa mite level per 100 bees should a beekeeper treat in late summer?",
+      "retrieved": [
+        12,
+        11,
+        10,
+        9,
+        99,
+        158,
+        8,
+        13
+      ],
+      "gold": [
+        12
+      ],
+      "gold_chunks": [
+        {
+          "doc": "beekeeping-starter.md",
+          "chunk": 4
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q27",
+      "kind": "answerable",
+      "question": "How is magnification calculated, and what magnification does a 10 millimetre eyepiece give on a 1,200 millimetre telescope?",
+      "retrieved": [
+        141,
+        138,
+        139,
+        135,
+        142,
+        143,
+        140,
+        69
+      ],
+      "gold": [
+        141
+      ],
+      "gold_chunks": [
+        {
+          "doc": "telescope-basics.html",
+          "chunk": 3
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q28",
+      "kind": "multi_hop",
+      "question": "Before baking, when should a refrigerated starter be fed, and when should bulk fermentation be stopped?",
+      "retrieved": [
+        125,
+        57,
+        119,
+        118,
+        127,
+        124,
+        126,
+        128
+      ],
+      "gold": [
+        125,
+        127
+      ],
+      "gold_chunks": [
+        {
+          "doc": "sourdough.md",
+          "chunk": 1
+        },
+        {
+          "doc": "sourdough.md",
+          "chunk": 3
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "Refrigerated starters should be fed twice before baking: once the evening before and again the next morning about eight hours before mixing [125], and bulk fermentation should be stopped when the culture has just peaked [57].",
+      "citations": [
+        {
+          "id": 125,
+          "quote": "Feed a refrigerated starter twice before baking: once the evening before, and again the next morning about eight hours before mixing."
+        },
+        {
+          "id": 57,
+          "quote": "A neglected starter develops a layer of grey liquid hooch on top; stir it in for vigour or pour it off for mildness, then feed twice before baking."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.4,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q29",
+      "kind": "multi_hop",
+      "question": "For pour-over coffee, how long after boiling should the kettle wait, and what should the grind resemble?",
+      "retrieved": [
+        50,
+        49,
+        51,
+        52,
+        47,
+        48,
+        53,
+        113
+      ],
+      "gold": [
+        48,
+        49
+      ],
+      "gold_chunks": [
+        {
+          "doc": "coffee-brewing.md",
+          "chunk": 1
+        },
+        {
+          "doc": "coffee-brewing.md",
+          "chunk": 2
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 0.5,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 0.5,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q30",
+      "kind": "multi_hop",
+      "question": "What settings does sunny-16 give on a bright day, and why must slide film be metered more precisely than colour negative film?",
+      "retrieved": [
+        67,
+        71,
+        72,
+        70,
+        66,
+        68,
+        69,
+        132
+      ],
+      "gold": [
+        70,
+        71
+      ],
+      "gold_chunks": [
+        {
+          "doc": "film-photography.md",
+          "chunk": 4
+        },
+        {
+          "doc": "film-photography.md",
+          "chunk": 5
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "Sunny-16 gives correct exposure on a bright day by setting f/16 at a shutter speed equal to the film's ISO [70]. Because slide film has a narrow latitude compared to colour negative film, slide must be metered more precisely [71].",
+      "citations": [
+        {
+          "id": 70,
+          "quote": "Built-in meters average the whole scene, which misleads when a bright sky dominates the frame."
+        },
+        {
+          "id": 71,
+          "quote": "Colour negative film stores a reversed negative image and scans beautifully; its huge exposure latitude (roughly minus one to plus three stops) makes it forgiving for beginners."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.4,
+      "reciprocal_rank": 0.5,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q31",
+      "kind": "multi_hop",
+      "question": "What tyre pressure range prevents pinch punctures, and how is lazy bicycle shifting fixed with the barrel adjuster?",
+      "retrieved": [
+        19,
+        16,
+        15,
+        20,
+        23,
+        22,
+        18,
+        26
+      ],
+      "gold": [
+        16,
+        19
+      ],
+      "gold_chunks": [
+        {
+          "doc": "bicycle-maintenance.md",
+          "chunk": 2
+        },
+        {
+          "doc": "bicycle-maintenance.md",
+          "chunk": 5
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.4,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q32",
+      "kind": "multi_hop",
+      "question": "Where should a home router be placed for best coverage, and what is the first wired test when Wi-Fi is slow?",
+      "retrieved": [
+        93,
+        88,
+        87,
+        92,
+        89,
+        91,
+        90,
+        118
+      ],
+      "gold": [
+        88,
+        93
+      ],
+      "gold_chunks": [
+        {
+          "doc": "home-networking.md",
+          "chunk": 1
+        },
+        {
+          "doc": "home-networking.md",
+          "chunk": 6
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "Place the router centrally, elevated, and away from metal filing cabinets, aquariums, and thick concrete [88]; first test wired: plug a laptop into the router with Ethernet [93] to diagnose the slow Wi-Fi issue.",
+      "citations": [
+        {
+          "id": 88,
+          "quote": "Place the router centrally, elevated, and away from metal filing cabinets, aquariums, and thick concrete."
+        },
+        {
+          "id": 93,
+          "quote": "Diagnose in layers. First test wired: plug a laptop into the router with Ethernet and run a speed test. If wired is slow, the problem is the broadband line or router, not Wi-Fi."
+        },
+        {
+          "id": 93,
+          "quote": "Diagnose in layers. First test wired: plug a laptop into the router with Ethernet and run a speed test. If wired is slow, the problem is the broadband line or router, not Wi-Fi."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.4,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 1.0,
+      "judge_raw": "Score: 1.00"
+    },
+    {
+      "id": "q33",
+      "kind": "multi_hop",
+      "question": "When may a player castle in chess, and why do opening principles say to castle early?",
+      "retrieved": [
+        46,
+        42,
+        40,
+        44,
+        43,
+        45,
+        41,
+        159
+      ],
+      "gold": [
+        42,
+        44
+      ],
+      "gold_chunks": [
+        {
+          "doc": "chess-rules.md",
+          "chunk": 2
+        },
+        {
+          "doc": "chess-rules.md",
+          "chunk": 4
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.4,
+      "reciprocal_rank": 0.5,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q34",
+      "kind": "multi_hop",
+      "question": "How warm must soil be before sowing beans outdoors, and how quickly should a test hole drain?",
+      "retrieved": [
+        154,
+        156,
+        153,
+        124,
+        125,
+        118,
+        157,
+        155
+      ],
+      "gold": [
+        154,
+        156
+      ],
+      "gold_chunks": [
+        {
+          "doc": "vegetable-gardening.md",
+          "chunk": 1
+        },
+        {
+          "doc": "vegetable-gardening.md",
+          "chunk": 3
+        }
+      ],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "Soil should be warm to 10 degrees Celsius before sowing beans [154]. Test holes should drain in one to three hours [153].",
+      "citations": [
+        {
+          "id": 154,
+          "quote": "In early spring, spread 5 centimetres of compost over the beds and fork it into the top 20 centimetres without turning the soil fully."
+        },
+        {
+          "id": 153,
+          "quote": "A productive vegetable garden starts with a small, sunny plot and disciplined watering."
+        },
+        {
+          "id": 153,
+          "quote": "Choose the sunniest bed you have: tomatoes, peppers, and squash need at least eight hours of direct sun, while leafy greens tolerate four to six."
+        },
+        {
+          "id": 153,
+          "quote": "Raised beds 1.2 metres wide let you reach the centre from either side without stepping on the soil, which keeps roots uncompacted."
+        }
+      ],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.4,
+      "reciprocal_rank": 1.0,
+      "faithfulness": 0.0,
+      "judge_raw": "Score: 0.00"
+    },
+    {
+      "id": "q35",
+      "kind": "multi_hop",
+      "question": "How is a sourdough starter fed in the fermentation guide, and what is the grey liquid called hooch on an unfed starter?",
+      "retrieved": [
+        120,
+        57,
+        125,
+        119,
+        118,
+        56,
+        121,
+        123
+      ],
+      "gold": [
+        57,
+        120
+      ],
+      "gold_chunks": [
+        {
+          "doc": "fermentation-basics.md",
+          "chunk": 3
+        },
+        {
+          "doc": "sourdough-starter-troubleshooting.md",
+          "chunk": 2
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 1.0,
+      "context_precision_at_5": 0.4,
+      "reciprocal_rank": 1.0,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q36",
+      "kind": "multi_hop",
+      "question": "Which animals live in the splash zone of a rocky shore, and where should visitors step when exploring tide pools?",
+      "retrieved": [
+        148,
+        145,
+        152,
+        149,
+        147,
+        146,
+        151,
+        144
+      ],
+      "gold": [
+        145,
+        151
+      ],
+      "gold_chunks": [
+        {
+          "doc": "tide-pools.html",
+          "chunk": 1
+        },
+        {
+          "doc": "tide-pools.html",
+          "chunk": 7
+        }
+      ],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": 0.5,
+      "context_precision_at_5": 0.2,
+      "reciprocal_rank": 0.5,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q37",
+      "kind": "unanswerable",
+      "question": "Who won the world chess championship of 1820, and in which city was the deciding match played?",
+      "retrieved": [
+        46,
+        40,
+        43,
+        42,
+        44,
+        45,
+        41,
+        62
+      ],
+      "gold": [],
+      "gold_chunks": [],
+      "outcome": "abstained",
+      "abstain_reason": "no_valid_citations",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": null,
+      "context_precision_at_5": null,
+      "reciprocal_rank": null,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q38",
+      "kind": "unanswerable",
+      "question": "What coherence time in milliseconds do superconducting qubits retain in current laboratory quantum processors?",
+      "retrieved": [
+        130,
+        127,
+        29,
+        56,
+        17,
+        124,
+        54,
+        120
+      ],
+      "gold": [],
+      "gold_chunks": [],
+      "outcome": "abstained",
+      "abstain_reason": "low_relevance",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": null,
+      "context_precision_at_5": null,
+      "reciprocal_rank": null,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q39",
+      "kind": "unanswerable",
+      "question": "What is the capital city of Atlantis, and what is its current population?",
+      "retrieved": [
+        148,
+        144,
+        147,
+        152,
+        82,
+        151,
+        43,
+        134
+      ],
+      "gold": [],
+      "gold_chunks": [],
+      "outcome": "abstained",
+      "abstain_reason": "low_relevance",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": null,
+      "context_precision_at_5": null,
+      "reciprocal_rank": null,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q40",
+      "kind": "unanswerable",
+      "question": "What was the timetable and station list of the Millbrook narrow-gauge railway in 1874?",
+      "retrieved": [
+        64,
+        61,
+        62,
+        60,
+        65,
+        63,
+        144,
+        14
+      ],
+      "gold": [],
+      "gold_chunks": [],
+      "outcome": "answered",
+      "abstain_reason": null,
+      "error": null,
+      "answer_text": "The railway never arrived [60].",
+      "citations": [
+        {
+          "id": 60,
+          "quote": "Millbrook-under-Wold is an invented market town of 4,200 people in a limestone valley, and its history — watermills, a coaching inn, a railway that never quite arrived — is composed here as a compact local chronicle."
+        }
+      ],
+      "recall_at_5": null,
+      "context_precision_at_5": null,
+      "reciprocal_rank": null,
+      "faithfulness": 0.0,
+      "judge_raw": "Score: 0.00"
+    },
+    {
+      "id": "q41",
+      "kind": "unanswerable",
+      "question": "How many litres of fuel does a Boeing 737-800 burn per hour at cruise altitude?",
+      "retrieved": [
+        35,
+        34,
+        76,
+        85,
+        120,
+        21,
+        39,
+        82
+      ],
+      "gold": [],
+      "gold_chunks": [],
+      "outcome": "abstained",
+      "abstain_reason": "low_relevance",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": null,
+      "context_precision_at_5": null,
+      "reciprocal_rank": null,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q42",
+      "kind": "unanswerable",
+      "question": "What dosage of oleander leaf is toxic to cattle, in milligrams per kilogram of body weight?",
+      "retrieved": [
+        120,
+        158,
+        157,
+        99,
+        98,
+        11,
+        156,
+        12
+      ],
+      "gold": [],
+      "gold_chunks": [],
+      "outcome": "abstained",
+      "abstain_reason": "low_relevance",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": null,
+      "context_precision_at_5": null,
+      "reciprocal_rank": null,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q43",
+      "kind": "unanswerable",
+      "question": "What is the reflectivity percentage of a standard enhanced aluminium telescope mirror coating at 550 nanometres?",
+      "retrieved": [
+        139,
+        143,
+        132,
+        70,
+        134,
+        152,
+        141,
+        136
+      ],
+      "gold": [],
+      "gold_chunks": [],
+      "outcome": "abstained",
+      "abstain_reason": "low_relevance",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": null,
+      "context_precision_at_5": null,
+      "reciprocal_rank": null,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q44",
+      "kind": "unanswerable",
+      "question": "How long does a vinyl record pressing plant take to press one LP from mould to sleeve?",
+      "retrieved": [
+        31,
+        32,
+        72,
+        52,
+        30,
+        28,
+        66,
+        29
+      ],
+      "gold": [],
+      "gold_chunks": [],
+      "outcome": "abstained",
+      "abstain_reason": "low_relevance",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": null,
+      "context_precision_at_5": null,
+      "reciprocal_rank": null,
+      "faithfulness": null,
+      "judge_raw": null
+    },
+    {
+      "id": "q45",
+      "kind": "unanswerable",
+      "question": "What was the official postage rate for first-class airmail letters from London to New York in 1939?",
+      "retrieved": [
+        29,
+        32,
+        64,
+        62,
+        21,
+        85,
+        30,
+        110
+      ],
+      "gold": [],
+      "gold_chunks": [],
+      "outcome": "abstained",
+      "abstain_reason": "low_relevance",
+      "error": null,
+      "answer_text": null,
+      "citations": [],
+      "recall_at_5": null,
+      "context_precision_at_5": null,
+      "reciprocal_rank": null,
+      "faithfulness": null,
+      "judge_raw": null
+    }
+  ]
+}

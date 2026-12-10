@@ -6,8 +6,9 @@ safe to commit and redistribute with the project code.
 
 PDF/DOCX exclusion note: the corpus uses only Markdown (`.md`), plain text
 (`.txt`), and HTML (`.html`) — the three formats the ingestor supports.
-PDF/DOCX ingestion is NOT implemented; sub-decision open — founder
-disposition required before P6 closeout (see state/handoff/latest.md).
+PDF/DOCX ingestion is NOT implemented and is deferred post-P6 by
+ADR 0019 decision 3 (founder disposition at P6 closeout; revisit at the P7
+documents manager with golden coverage added).
 
 ## Corpus
 
@@ -61,15 +62,24 @@ dedicated starter-troubleshooting guide).
   quote); labelled as such in the report.
 - **abstention_rate** — fraction of unanswerable questions the system
   abstained on. `answered_but_unanswerable` is also reported as a count.
+- **relevance gate** (generation-side, recorded as
+  `config.min_top_cosine`) — before generation, if the best dense cosine
+  among the presented hits is below `MIN_TOP_COSINE` (0.54 in
+  `inf-rag::cite`), the question abstains as `low_relevance` without
+  calling the generator. The floor is dev-set calibrated on this golden
+  set (answerable/multi min 0.5809 vs unanswerable cluster ≤0.4997;
+  see ADR 0019) — disclosed, not a held-out estimate.
 - **faithfulness** — only in the optional judge pass (below): mean over
   answered questions; unparsed judge outputs count 0 (the report records
   `faithfulness_scored` / `faithfulness_unparsed` counts). Judge
   generation errors on answered questions also count 0. **Not measured**
   in a fresh run, which makes the verdict
-  `PARTIAL_FAITHFULNESS_NOT_MEASURED` (exit 1). No judge model is pinned
-  yet: the judge must be a larger pinned model, and faithfulness stays
-  `not_measured` until one is pinned — a 0.8B model judging its own
-  answers is not a valid faithfulness measurement.
+  `PARTIAL_FAITHFULNESS_NOT_MEASURED` (exit 1). The pinned judge is
+  `qwen3.5-2b-chat` (Qwen3.5-2B-Q4_K_M, SHA-256 in
+  `models/manifest.json`, ADR 0019) with the pinned Qwen3.5-0.8B
+  tokenizer (byte-identical to the 2B upstream tokenizer) — a 0.8B
+  model judging its own answers is not a valid faithfulness
+  measurement and must not be substituted.
 - **errors** — count of per-question rows with a recorded generation or
   judge-generation error (`error` field set), recomputed from the final
   rows whenever a report is written (including the judge pass);
@@ -124,13 +134,13 @@ Judge pass (separate scoring pass over a saved report; no generation):
 ```sh
 cargo run -p inf-cli -- eval \
   --judge-report eval/reports/report.json \
-  --judge-model <PINNED_LARGER_JUDGE_MODEL> \
-  --judge-tokenizer <matching-tokenizer>
+  --judge-model models/Qwen3.5-2B-Q4_K_M.gguf \
+  --judge-tokenizer models/Qwen3.5-0.8B-tokenizer.json
 ```
 
-No judge model is pinned yet (see the faithfulness note above); the
-placeholder above is deliberate — do not substitute the 0.8B chat model
-used for generation.
+Fetch/verify the judge with `scripts/fetch-models.sh --only
+qwen3.5-2b-chat` (SHA-256 pinned Session 21, ADR 0019). Do not
+substitute the 0.8B chat model used for generation.
 
 This loads the report, scores each answered question's answer against its
 stored citations with the judge chat model (fixed seed 42), parses a 0.0–1.0

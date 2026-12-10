@@ -6,6 +6,25 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 21, P6 closeout: judge pinned, relevance gate, ADR 0019)
+
+- Judge pinned: `qwen3.5-2b-chat` (Qwen3.5-2B-Q4_K_M,
+  SHA-256 `aaf42c8b…` in `models/manifest.json`) +
+  `--judge-report` passes (v1: faithfulness 0.7619;
+  v2: 0.7500 — both FAIL vs ≥0.85, retained verbatim).
+- Relevance gate in `inf-rag::cite` (`MIN_TOP_COSINE = 0.54`):
+  generation abstains `low_relevance` without calling the
+  generator when the best presented-hit cosine is below the
+  floor (dev-set calibrated on the golden set, disclosed in
+  ADR 0019); prompt quote-bound-claims + abstention example.
+  Report config records `min_top_cosine`.
+- P6 CLOSED via ADR 0019 (founder disposition): recall@5
+  0.9722 / MRR 0.8542 / citation 1.0000 / abstention 0.8889
+  PASS; faithfulness FAIL renegotiated to post-v1.0 stretch.
+  Official report committed at `eval/reports/` (v2 judged,
+  verdict FAIL retained). PDF/DOCX ingestion deferred
+  post-P6 (MD/TXT/HTML ship).
+
 ### Added (Session 21, P6b increment 2: golden set + inf eval)
 
 - `eval/corpus/` (25 authored licence-clean docs: 17 MD /

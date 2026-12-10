@@ -749,3 +749,59 @@ golden-set `inf eval` increment (judge-free metrics first,
 4B judge dev-time). Evidence: `/var/tmp/opencode/p6b1/`
 (tests 101 rag+cli, smoke-r2 both ask outcomes verbatim,
 workspace gate 265).
+
+## P6b increment 2 + P6 closeout — golden set, `inf eval`, judge, tuning round (Session 21)
+
+Golden set: 25 authored docs (17 MD / 4 TXT / 4 HTML) + 45
+questions (27 answerable / 9 multi_hop / 9 unanswerable, gold
+chunk ordinals verified against dumped chunks). Retrieval
+(macro over answerable+multi): recall@5 **0.9722**, MRR
+**0.8542**, context precision@5 0.2389 (gold proxy, non-gated)
+— identical in v1/v2 (retrieval unchanged by tuning).
+
+**v1 full run** (single-run labelled; generation 2781 s,
+judge 549 s): citation validity 1.0000 (21/21 answered),
+abstention 0.6667 (3/9 unanswerable answered: q40/q42/q45),
+faithfulness **0.7619** (16×1.0, 5×0.0; 21/21 scored, 0
+unparsed) → verdict FAIL. Evidence:
+`/var/tmp/opencode/p6b2/fullrun/` (unjudged) +
+`/var/tmp/opencode/p6-closeout/report-v1-judged.*`.
+
+**Judge pin (founder pick):** Qwen3.5-2B-Q4_K_M
+(`qwen3.5-2b-chat`, 1,280,835,840 B, SHA-256 `aaf42c8b…`
+pinned in `models/manifest.json`, fetch-verified) with the
+pinned Qwen3.5-0.8B tokenizer (byte-identical to upstream
+Qwen3.5-2B tokenizer.json, SHA `5f9e4d49…`). Dev-time only.
+
+**Bounded tuning round (founder-approved, kill pre-stated):**
+relevance gate `MIN_TOP_COSINE=0.54` over presented-hit dense
+cosines (calibration `/var/tmp/opencode/p6-closeout/calib.txt`:
+answerable+multi min 0.5809, unanswerable cluster ≤0.4997
+except q37/q40 outliers — **dev-set calibrated on this golden
+set, disclosed**) + prompt strengthening (quote-bound claims,
+topic abstention, second few-shot abstention example).
+Mini-golden smoke (8q: q01/q05/q08/q10/q18/q33/q40/q42,
+1747 s incl. ingest): gate abstained q42 (`low_relevance`),
+control q01 intact, q10 flipped to answered/1.0, q18/q33
+flipped to abstained.
+
+**v2 full run** (generation 3430 s, judge 313 s; official
+committed report `eval/reports/report.json`): recall@5
+0.9722 PASS, MRR 0.8542 PASS, citation validity 1.0000 PASS,
+abstention **0.8889 PASS** (8/9; q42/q45 flipped to gated
+`low_relevance` — 7 total incl. already-abstained
+q38/q39/q41/q43/q44 — q40 sole answered-but-unanswerable), faithfulness **0.7500 FAIL**
+(15/20; zeros q12/q13/q15/q34/q40; 20/20 scored, 0 unparsed,
+all metrics independently recomputed from report rows) →
+verdict **FAIL**. Errors 0 both runs. Per-question churn
+v1→v2: +4 faith-1 flips, +3 faith-0 flips, −4 faith-1 lost to
+format abstention, q34 degraded 1.0→0.0 — prompt wording is
+not a reliable lever on the 0.8B generator; the residual is
+entailment, which mechanical quote validation cannot catch.
+
+**Disposition (ADR 0019):** P6 closed with faithfulness FAIL
+retained and renegotiated to a post-v1.0 stretch item;
+PDF/DOCX deferred post-P6 (MD/TXT/HTML ship). Evidence:
+`/var/tmp/opencode/p6-closeout/` (calib, mini1, fullrun2,
+judge logs, fetch-verify). No faithfulness claim is made for
+the 0.8B RAG path.

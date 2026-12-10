@@ -43,7 +43,7 @@ pub use chunk::{chunk_doc, ChunkDraft, ChunkerConfig};
 pub use cite::{
     answer_with_citations, breadcrumb, build_answer_prompt, parse_answer, validate_answer,
     validate_quote, AbstainReason, AnswerOutcome, CitationGenerator, RawAnswer, RetrievedChunk,
-    ValidatedAnswer,
+    ValidatedAnswer, MIN_TOP_COSINE,
 };
 pub use eval::{
     build_judge_prompt, faithfulness_mean, load_golden, parse_golden_str, parse_judge_score,

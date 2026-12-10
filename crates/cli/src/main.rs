@@ -27,7 +27,7 @@ use inf_rag::{
     answer_with_citations, breadcrumb, build_judge_prompt, chunk_doc, faithfulness_mean,
     hybrid_search, ingest_path, load_golden, mmr_select, parse_judge_score, precision_at_k,
     recall_at_k, reciprocal_rank, AbstainReason, AnswerOutcome, ChunkerConfig, CitationGenerator,
-    EvalKind, GoldChunkRef, HybridHit, RagStore, RetrievedChunk, SourceFormat,
+    EvalKind, GoldChunkRef, HybridHit, RagStore, RetrievedChunk, SourceFormat, MIN_TOP_COSINE,
 };
 
 /// CLI failure: a plain message (exit 1) or a usage error (exit 2).
@@ -1219,6 +1219,7 @@ fn materialise_chunks(
             title,
             heading_path: chunk.heading_path.clone(),
             text: chunk.text.clone(),
+            vector_score: hit.vector_score,
         });
     }
     Ok(retrieved)
@@ -1487,6 +1488,7 @@ fn print_ask_abstention(reason: AbstainReason) {
         AbstainReason::NoSources => "no sources retrieved",
         AbstainReason::NoValidCitations => "no valid citations",
         AbstainReason::ModelAbstained => "model abstained",
+        AbstainReason::LowRelevance => "retrieved sources below relevance threshold",
     };
     eprintln!("ask: abstained ({label})");
 }
@@ -1958,6 +1960,10 @@ struct EvalConfigReport {
     #[serde(default)]
     ranking_limit: usize,
     ask_limit: usize,
+    /// Relevance-gate floor recorded for this run (`None` in reports written
+    /// before the gate existed; the judge pass preserves the field).
+    #[serde(default)]
+    min_top_cosine: Option<f32>,
     rerank_model: Option<String>,
     rerank_pool: usize,
     mmr_lambda: f64,
@@ -2174,6 +2180,12 @@ fn render_report_md(report: &EvalReport) -> String {
         ("chunker", cfg.chunker.clone()),
         ("limit", cfg.limit.to_string()),
         ("ask_limit", cfg.ask_limit.to_string()),
+        (
+            "min_top_cosine",
+            cfg.min_top_cosine
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "none".to_string()),
+        ),
         ("ranking_limit", cfg.ranking_limit.to_string()),
         ("instruction", cfg.instruction.clone()),
         (
@@ -2339,6 +2351,7 @@ fn abstain_reason_label(reason: AbstainReason) -> &'static str {
         AbstainReason::NoSources => "no_sources",
         AbstainReason::NoValidCitations => "no_valid_citations",
         AbstainReason::ModelAbstained => "model_abstained",
+        AbstainReason::LowRelevance => "low_relevance",
     }
 }
 
@@ -2644,6 +2657,13 @@ fn cmd_eval_fresh(args: &EvalArgs) -> Result<(), CliError> {
             limit: args.limit,
             ranking_limit,
             ask_limit: args.ask_limit,
+            // Recorded only when generation actually ran (the gate lives in
+            // the generation phase); retrieval-only reports record None.
+            min_top_cosine: if args.skip_generation {
+                None
+            } else {
+                Some(MIN_TOP_COSINE)
+            },
             rerank_model: args.rerank_model.as_ref().map(|p| embedding_model_id(p)),
             rerank_pool: args.rerank_pool,
             mmr_lambda: args.mmr_lambda,
@@ -3896,6 +3916,7 @@ mod tests {
                 limit: 8,
                 ranking_limit: 8,
                 ask_limit: 4,
+                min_top_cosine: None,
                 rerank_model: None,
                 rerank_pool: 30,
                 mmr_lambda: 0.7,

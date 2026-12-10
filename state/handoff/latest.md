@@ -1,119 +1,120 @@
-# Session handoff — 2026-12-10 (Session 21 checkpoint 5: P6b increment 2)
+# Session handoff — 2026-12-11 (Session 21 closeout: P6 CLOSED via ADR 0019)
 
 ## Objective
 
-Land P6b increment 2: the golden set (25 authored docs, 45
-questions with gold chunk labels) and the `inf eval` runner
-(retrieval metrics, generation-phase citation/abstention
-metrics, optional judge scoring pass), panel-gated, with
-retrieval-only full-run evidence. P6 closeout (full
-generation run + judge/PDF-DOCX dispositions) is sequenced
-immediately after this commit.
+Close out P6 (RAG): wait for the background full generation
+eval, pin the Qwen3.5-2B judge and run the faithfulness pass
+(founder pick), disposition PDF/DOCX (founder pick: deferral
+ADR), run the founder-approved bounded tuning round after the
+v1 FAIL, close P6 by ADR 0019 with the faithfulness FAIL
+retained, commit `eval/reports/`, and run Session 21 EOL
+(counters 20→21).
 
 ## Phase
 
-**P6b in progress — increments 1–2 landed; P6 closeout pending.**
-Commits: `dd5617b` (S20), `6a9f55c` (audit), `7e5b756`
-(P6a1), `179d760` (P6a2), `6ca019e` (P6a3), `6bd632b`
-(P6b1), this incr2 commit (git log). Tree clean after.
-`sessions_completed=20` (S21 in progress), counter 0.
+**P6 CLOSED (Session 21, ADR 0019) — 4/5 gate metrics PASS,
+faithfulness FAIL retained as post-v1.0 stretch.** Commits:
+`403706f` (P6b incr2) + this closeout commit (git log).
+`sessions_completed=21`, alignment counter 0 (audit done at
+S21 start, ADR 0018). Next: P7 Frontend (Tauri 2, ADR 0005).
 
 ## Decisions made
 
-- **Golden set:** 25 original licence-clean docs (17 MD /
-  4 TXT / 4 HTML, 535–758 words); 45 questions (27
-  answerable / 9 multi_hop / 9 unanswerable ≈ 60/20/20 per
-  ADR 0004) with gold (doc, chunk-ordinal) labels verified
-  against dumped chunk texts under default chunker.
-- **Metrics:** recall@5 (macro, multi-hop partial credit)
-  and MRR over answerable+multi_hop; context precision@5
-  gold-based proxy (non-gated); citation validity =
-  answered-with-≥1-citation ÷ answered (mechanical, labelled);
-  abstention over unanswerable with answered-but-unanswerable
-  counted explicitly; faithfulness only via judge pass with
-  denominator = answered (unparsed/error = 0, counts recorded).
-  Verdicts PASS/FAIL/PARTIAL/PARTIAL_FAITHFULNESS_NOT_MEASURED;
-  partial runs can never PASS.
-- **Judge:** must be a larger pinned model; none pinned yet
-  (0.8B self-judge explicitly invalid in README). Pinning
-  manifest-optional Qwen3.5-2B + judge pass is a closeout
-  founder decision. **PDF/DOCX:** NOT implemented; honest
-  README/handoff recording, founder disposition at closeout
-  (build parsers vs deferral ADR) — not silently dropped.
-- **Panels:** incr2 round1 R1 APPROVE_WITH_NOTES, R2/Q1/Q2
-  findings → fix G1–G8 + micro (judge-error accounting);
-  reruns all APPROVE-family, Q1 APPROVED-for-increment with
-  closeout list (judge pin, full-run report, PDF/DOCX
-  disposition). Zero blockers for this commit.
+- **Judge pinned (founder pick 1):** `qwen3.5-2b-chat`
+  Qwen3.5-2B-Q4_K_M 1,280,835,840 B, SHA-256 `aaf42c8b…`
+  pinned in manifest optional + fetch-verified; judge
+  tokenizer = pinned 0.8B tokenizer.json (byte-identical to
+  upstream 2B tokenizer, sha `5f9e4d49…`). Dev-time only.
+- **v1 full run FAIL:** recall@5 0.9722 / MRR 0.8542 /
+  citation 1.0000 PASS; abstention 0.6667 FAIL; faithfulness
+  0.7619 FAIL (21/21 scored). Generation 2781 s, judge 549 s.
+- **Bounded tuning round (founder-approved, kill fired):**
+  relevance gate `MIN_TOP_COSINE=0.54` (dev-set calibrated on
+  golden, disclosed) + prompt quote-bound/abstention example.
+  v2: abstention 0.8889 PASS, faithfulness 0.7500 FAIL
+  (15/20; prompt churn, entailment residual). Generation
+  3430 s, judge 313 s.
+- **ADR close (founder pick 3):** ADR 0019 — P6 closes with
+  faithfulness FAIL retained verbatim, renegotiated to
+  post-v1.0 stretch; official report = v2 judged at
+  `eval/reports/` (report verdict FAIL, unedited).
+- **Panel closed:** round1 R1/R2 APPROVE_WITH_NOTES, Q2
+  APPROVED, Q1 CHANGES_REQUESTED (stale README line only);
+  fix batch (README deferral line, manifest date/tokenizer-sha,
+  `--skip-generation` records `min_top_cosine` None, gate test
+  mixed-None/+inf extension); Q1 rerun APPROVED + fresh
+  APPROVE_WITH_NOTES. Zero blockers. Residuals: rerank
+  vector_score-preservation + serde-compat tests suggested
+  (not added), `inf ask` loads chat model before gate can
+  abstain, ask presents limit-8 hits vs gate calibrated at 4.
+- **PDF/DOCX deferred (founder pick 2):** ADR 0019 decision 3 —
+  MD/TXT/HTML ship; revisit at P7 documents manager under
+  ADR 0004 constraints with golden coverage added.
 
 ## Verification
 
 | Claim | Command | Observed |
 |---|---|---|
-| rag+cli tests (final) | `cargo test -p inf-rag -p inf-cli` (`/var/tmp/opencode/p6b2/tests-r3.txt`) | exit 0; **120 passed**, 0 failed |
-| Workspace gate | `scripts/gates/task-gate.sh "cargo test --workspace" "cargo fmt --all -- --check" "cargo clippy --workspace --all-targets -- -D warnings"` (`/var/tmp/opencode/p6b2/task-gate.txt`) | OK 3/3 exit 0; **284 passed** in-log |
-| Retrieval metrics (full 45, generation skipped) | fixer run `/var/tmp/opencode/evaldev1/report.json` + orchestrator-visible rerun `/var/tmp/opencode/evaldev2/report.json` | recall@5 **0.9722**, MRR **0.8542**, context_precision@5 **0.2389**, errors 0; verdict PARTIAL_FAITHFULNESS_NOT_MEASURED exit 1 (by design). Independently recomputed by Q2/R1 lanes (35/36, 30.75/36, 8.6/36) |
-| Gold ordinals | Q2 spot-checks vs `evaldev1/index.sqlite` chunk texts | q01/q25/q36 gold passages verified in dumped chunks |
-| Judge-mode contract | retained `/var/tmp/opencode/p6b2/judge-reject.txt` | fresh flags rejected exit 2 naming `--limit` |
-| Scope | `git status --short` pre-commit | incr2: rag eval/lib/store-read/Cargo, cli main/Cargo, eval/**, lock + docs/state. No engine/server/schema edits |
-| Panels | 4 lanes + reruns + fresh | Closed zero blockers for increment (see Decisions) |
+| v1 metrics (FAIL) | `inf eval` fullrun (2781 s) + `--judge-report` (549 s) on 2B judge | recall@5 0.9722, MRR 0.8542, citation 1.0, abstention 0.6667, faithfulness 0.7619 (21/21, 0 unparsed); exit 1 both passes (`/var/tmp/opencode/p6b2/fullrun/`, `p6-closeout/report-v1-judged.*`) |
+| Gate calibration | `python3 /var/tmp/opencode/p6-closeout/calibrate.py` (45× `inf search` on fullrun index) | answerable+multi min top-cosine 0.5809; unanswerable ≤0.4997 except q37 0.5958 / q40 0.6165; floor 0.54 in empty gap (`calib.txt`) |
+| Tuning smoke (8q mini-golden + judge) | `inf eval --golden /var/tmp/opencode/p6-closeout/mini-golden.json` + judge pass | 1747 s; q42 → `low_relevance`, q01 control faith 1.0 intact, q10 flip answered/1.0, q18/q33 flip abstained, q40 still answered/0.0 |
+| v2 metrics (official) | `inf eval` fullrun2 (3430 s) + judge (313 s, 20/20, 0 unparsed); metrics independently recomputed from report rows in python | recall@5 0.9722 PASS, MRR 0.8542 PASS, citation 1.0000 PASS, abstention 0.8889 PASS, faithfulness 0.7500 FAIL (zeros q12/q13/q15/q34/q40); verdict FAIL exit 1; `config.min_top_cosine=0.54`, `judge_model=Qwen3.5-2B-Q4_K_M` |
+| Judge pin | `scripts/fetch-models.sh --only qwen3.5-2b-chat` | exit 0, `ok qwen3.5-2b-chat` (`/var/tmp/opencode/p6-closeout/fetch-verify.txt`); size 1,280,835,840 B matches manifest |
+| Workspace gate | `scripts/gates/task-gate.sh "cargo test --workspace" "cargo fmt --all -- --check" "cargo clippy --workspace --all-targets -- -D warnings"` | OK 3/3 exit 0; **286 passed** in-log (`/var/tmp/opencode/p6-closeout/task-gate-final.txt`, rerun after panel fixes); rag+cli subset 122 (+2 gate tests) |
+| Scope | `git status --short` pre-commit | cite.rs/lib.rs gate+prompt, cli plumbing+report field, manifest pin, eval/reports + eval/README, ADR 0019, roadmap/BENCHMARKS/CHANGELOG, state/docs. No engine/server/schema/NORTH-STAR edits; no new deps |
 | Screenshot gate | — | N/A: no UI change |
-| JSON validity | `python3 -m json.tool` on session-state + golden.json via loader tests | Valid |
+| JSON validity | `python3 -m json.tool state/session-state.json` | Valid |
 
 ## Risks and blockers
 
-- **P6 gate not yet closable:** faithfulness unmeasured (no
-  judge pinned), generation-phase metrics (citation /
-  abstention over full set) not yet run, PDF/DOCX ingestion
-  unimplemented. All three are explicit closeout items with
-  founder decisions — none silently dropped.
-- Full generation eval cost: 6-question partial took 1559 s
-  internal (fixer run incl. build+ingest); full 45q run is
-  a long background run — plan wall-clock accordingly.
-- 0.8B format compliance low (smoke abstention) — eval
-  generation metrics may be abstention-heavy; tuning round
-  may follow closeout numbers (prompt/retrieval thresholds).
-- Carried residuals: combining-mark FTS terms (theoretical),
-  outlier-first dims derivation (conservative fallback),
-  comma-packed `[2, 99]` citation markers retained (outside
-  instructed format), `[2],.` strip artefact (cosmetic),
-  concurrent ingest unsupported (documented).
+- **Faithfulness FAIL retained (ADR 0019):** 0.8B entailment
+  residual; no faithfulness claim for the 0.8B RAG path.
+  Closing it needs larger-generator eval / extractive
+  answering / entailment checking — post-v1.0 stretch.
+- **Gate calibration disclosure:** `MIN_TOP_COSINE=0.54` is
+  dev-set calibrated on the golden set it measures; outliers
+  q37/q40 sat above the floor. Re-validate on any future
+  golden set.
+- **PDF/DOCX absent:** P7 documents manager must not promise
+  them until parsers land (ADR 0004 constraints + golden
+  coverage), per ADR 0019 decision 3.
+- **Prompt churn lesson:** 0.8B outcomes flip chaotically
+  under prompt edits (13 flips v1→v2); ~40% of answerable
+  questions still format-abstain. Do not iterate prompt
+  wording against this golden set expecting monotonic gains.
+- Carried residuals unchanged (combining-mark FTS terms,
+  comma-packed citation markers, `[2],.` strip artefact,
+  concurrent ingest unsupported).
 
 ## Uncommitted files
 
-- None after this checkpoint commit (git log). Weights
-  gitignored. Dev eval reports live only in
-  `/var/tmp/opencode/evaldev*` (not committed).
+- None after this closeout commit (git log). Weights
+  gitignored (`models/Qwen3.5-2B-Q4_K_M.gguf` fetched,
+  sha-verified, not committed). Evidence in
+  `/var/tmp/opencode/p6-closeout/` + `p6b2/fullrun/`.
 
 ## Next actions
 
-1. **Full generation eval run** (background): `inf eval`
-   (no --skip-generation) over all 45 → commit
-   `eval/reports/report.json` + `report.md`; record
-   citation_validity / abstention_rate / answered-but-
-   unanswerable from that report (single-run labelled).
-2. **Founder decisions:** (a) pin Qwen3.5-2B judge (fetch +
-   sha pin in manifest optional) and run `--judge-report`
-   pass for faithfulness, or waive via ADR disposition;
-   (b) PDF/DOCX: build parsers now or deferral ADR.
-3. **P6 closeout record:** gate verdict per metric with
-   evidence (recall/MRR pass already measured), roadmap
-   P6 closeout note, BENCHMARKS eval section; panel on
-   closeout diff; commit. Then P7 (Tauri shell).
-4. Session 21 EOL after closeout: counters 20→21,
-   regenerate handoff, commit.
+1. **P7 Frontend (fresh session, approval gate first):**
+   roadmap P7 section — Tauri 2 shell (ADR 0005), chat UI
+   with streaming + citations/source drawer, documents
+   manager (MD/TXT/HTML only per ADR 0019), retrieval
+   inspector, screenshot gate on every major state.
+2. Session 22 start: read state/handoff/activeContext,
+   north-star alignment check (counter 0; audit due after
+   10 more sessions), present P7 plan + weakest assumption.
 
 ## Signposts for the next session
 
-- Plan: `docs/plans/0001-roadmap.md` → P6 gate (line ~320)
-  + Option A paragraph; `docs/adr/0004-rag-architecture.md`
-- Spec: `docs/specs/0001-product-spec.md`; eval definitions
-  in `eval/README.md`
-- Last commits: `6bd632b feat(rag): P6b increment 1 …`,
-  `6ca019e` P6a3, `179d760` P6a2, `7e5b756` P6a1,
-  `6a9f55c` audit, `dd5617b` S20; incr2 on top (git log)
+- Plan: `docs/plans/0001-roadmap.md` → P7 section (after
+  P6 closeout paragraph); ADR 0005 (Tauri), ADR 0019 (P6
+  disposition), ADR 0004 (RAG)
+- Spec: `docs/specs/0001-product-spec.md`; eval
+  definitions in `eval/README.md`
+- Last commits: `403706f` P6b incr2, this closeout commit
+  (git log); `6bd632b` P6b1, `6ca019e` P6a3
 - Read first: `state/session-state.json`, this file,
   `docs/activeContext.md`
-- Evidence: `/var/tmp/opencode/p6b2/` (tests-r3 120,
-  task-gate 284, judge-reject), `/var/tmp/opencode/evaldev1|2/`
-  (retrieval reports), `p6b1/`, `p6a3/`, `p6a2/`, `p6a1/`, `p6/`
+- Evidence: `/var/tmp/opencode/p6-closeout/` (calib,
+  mini1, fullrun2, judge logs, task-gate 286),
+  `/var/tmp/opencode/p6b2/fullrun/` (v1), `p6b1/`, `p6a3/`

@@ -362,6 +362,22 @@ synthesis). *Change-my-mind trigger:* P6a recall@5 <0.85
 after tuning → fund LLM-generated contextual prefixes
 (batch engine job) before P6b.
 
+**Closeout (Session 21, ADR 0019):** P6 CLOSED under founder
+disposition with one gate item failed and retained. Official
+committed report (`eval/reports/`, v2 after the bounded tuning
+round): recall@5 0.9722 PASS, MRR 0.8542 PASS, citation
+validity 1.0000 PASS, abstention 0.8889 PASS (relevance gate
+`MIN_TOP_COSINE=0.54`, dev-set calibrated on this golden set —
+disclosed in ADR 0019), faithfulness 0.7500 FAIL (≥0.85; v1
+pre-tuning 0.7619 also FAIL — prompt churn, generator
+entailment residual). Judge pinned: Qwen3.5-2B-Q4_K_M
+(`qwen3.5-2b-chat`, SHA `aaf42c8b…`), 21/21 then 20/20 scored,
+0 unparsed both runs. PDF/DOCX ingestion deferred post-P6 by
+ADR (MD/TXT/HTML ship; revisit at P7 documents manager).
+Faithfulness renegotiated to a post-v1.0 stretch item; no
+faithfulness claim is made for the 0.8B path. Detail:
+`docs/BENCHMARKS.md` P6b closeout section.
+
 ### P7 — Frontend (S12–S13)
 
 - Chat UI with streaming, thinking blocks, markdown/code/KaTeX, stop/regenerate/
