@@ -2,7 +2,8 @@
 //! and a key/value index manifest for recording corpus/model drift.
 //!
 //! This module makes no embedding-model calls: callers compute vectors and
-//! attach them with [`RagStore::set_embedding`].
+//! attach them with [`RagStore::set_embedding`] or atomically at insert time
+//! with [`RagStore::insert_document_with_embeddings`].
 
 use std::fmt;
 use std::path::Path;
@@ -20,6 +21,10 @@ pub enum StoreError {
     EmptyVector,
     /// A chunk id that does not exist was targeted.
     ChunkNotFound(i64),
+    /// `insert_document_with_embeddings` chunk/embedding count mismatch.
+    EmbeddingCountMismatch { chunks: usize, embeddings: usize },
+    /// `insert_document_with_embeddings` embeddings disagree on dimensionality.
+    EmbeddingDimsMismatch,
 }
 
 impl fmt::Display for StoreError {
@@ -28,6 +33,15 @@ impl fmt::Display for StoreError {
             Self::Sqlite(e) => write!(f, "sqlite: {e}"),
             Self::EmptyVector => write!(f, "embedding vector is empty"),
             Self::ChunkNotFound(id) => write!(f, "chunk {id} not found"),
+            Self::EmbeddingCountMismatch { chunks, embeddings } => {
+                write!(
+                    f,
+                    "chunk/embedding count mismatch: {chunks} chunks, {embeddings} embeddings"
+                )
+            }
+            Self::EmbeddingDimsMismatch => {
+                write!(f, "embedding dims mismatch within batch")
+            }
         }
     }
 }
@@ -36,7 +50,10 @@ impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Sqlite(e) => Some(e),
-            Self::EmptyVector | Self::ChunkNotFound(_) => None,
+            Self::EmptyVector
+            | Self::ChunkNotFound(_)
+            | Self::EmbeddingCountMismatch { .. }
+            | Self::EmbeddingDimsMismatch => None,
         }
     }
 }
@@ -74,6 +91,7 @@ CREATE TABLE IF NOT EXISTS documents (
     format TEXT NOT NULL,
     sha256 TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_documents_sha256 ON documents(sha256);
 CREATE TABLE IF NOT EXISTS chunks (
     id INTEGER PRIMARY KEY,
     doc_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -148,13 +166,26 @@ impl RagStore {
         let result = self.insert_document_inner(title, source_path, format, sha256, chunks);
         match result {
             Ok(doc_id) => {
-                self.conn.execute_batch("COMMIT")?;
+                self.commit_tx()?;
                 Ok(doc_id)
             }
             Err(e) => {
                 // Best-effort rollback; the original error is the reportable one.
                 let _ = self.conn.execute_batch("ROLLBACK");
                 Err(e)
+            }
+        }
+    }
+
+    /// Commit the current transaction; on failure attempt a best-effort
+    /// rollback first so no dangling transaction leaks into subsequent
+    /// same-connection operations.
+    fn commit_tx(&self) -> Result<(), StoreError> {
+        match self.conn.execute_batch("COMMIT") {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e.into())
             }
         }
     }
@@ -182,6 +213,125 @@ impl RagStore {
         Ok(doc_id)
     }
 
+    /// Insert a document, its chunks, and caller-supplied embeddings in ONE
+    /// transaction (atomic embed-then-insert for CLI callers).
+    ///
+    /// Validation happens before any write: `embeddings.len()` must equal
+    /// `chunks.len()`, every embedding must be non-empty, and all embeddings
+    /// must share one dimensionality — otherwise an error is returned and
+    /// nothing is written. On success the chunk rows carry their `f32` LE
+    /// embedding blobs, `embedding_model`, and dims, and the manifest's
+    /// `embedding_model`/`embedding_dims`/`chunker` are recorded first-wins
+    /// (`INSERT OR IGNORE`, mirroring [`RagStore::set_embedding`]) inside the
+    /// same transaction — a failed insert records no manifest entries at
+    /// all. An empty chunk/embedding pair inserts a chunk-less document and
+    /// writes no embedding manifest entries (the `chunker` entry is still
+    /// recorded).
+    #[allow(clippy::too_many_arguments)] // document fields + model + embeddings
+    pub fn insert_document_with_embeddings(
+        &mut self,
+        title: &str,
+        source_path: &str,
+        format: &str,
+        sha256: &str,
+        chunks: &[ChunkDraft],
+        embedding_model: &str,
+        embeddings: &[Vec<f32>],
+        chunker_config: &str,
+    ) -> Result<i64, StoreError> {
+        if chunks.len() != embeddings.len() {
+            return Err(StoreError::EmbeddingCountMismatch {
+                chunks: chunks.len(),
+                embeddings: embeddings.len(),
+            });
+        }
+        if embeddings.iter().any(|v| v.is_empty()) {
+            return Err(StoreError::EmptyVector);
+        }
+        let dims = embeddings.first().map(|v| v.len());
+        if let Some(dims) = dims {
+            if embeddings.iter().any(|v| v.len() != dims) {
+                return Err(StoreError::EmbeddingDimsMismatch);
+            }
+        }
+        let blobs: Vec<Vec<u8>> = embeddings.iter().map(|v| encode_f32_blob(v)).collect();
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = self.insert_document_with_embeddings_inner(
+            title,
+            source_path,
+            format,
+            sha256,
+            chunks,
+            embedding_model,
+            &blobs,
+            dims,
+            chunker_config,
+        );
+        match result {
+            Ok(doc_id) => {
+                self.commit_tx()?;
+                Ok(doc_id)
+            }
+            Err(e) => {
+                // Best-effort rollback; the original error is the reportable one.
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_document_with_embeddings_inner(
+        &self,
+        title: &str,
+        source_path: &str,
+        format: &str,
+        sha256: &str,
+        chunks: &[ChunkDraft],
+        embedding_model: &str,
+        blobs: &[Vec<u8>],
+        dims: Option<usize>,
+        chunker_config: &str,
+    ) -> Result<i64, StoreError> {
+        self.conn.execute(
+            "INSERT INTO documents (title, source_path, format, sha256) VALUES (?1, ?2, ?3, ?4)",
+            params![title, source_path, format, sha256],
+        )?;
+        let doc_id = self.conn.last_insert_rowid();
+        for (ordinal, (chunk, blob)) in chunks.iter().zip(blobs).enumerate() {
+            self.conn.execute(
+                "INSERT INTO chunks (doc_id, ordinal, heading_path, text, embedding, embedding_model, embedding_dims) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    doc_id,
+                    ordinal as i64,
+                    chunk.heading_path,
+                    chunk.text,
+                    blob,
+                    embedding_model,
+                    dims.map(|d| d as i64)
+                ],
+            )?;
+        }
+        // First-wins manifest recording, inside the same transaction
+        // (mirrors set_embedding_inner).
+        self.conn.execute(
+            "INSERT OR IGNORE INTO index_manifest (key, value) VALUES ('chunker', ?1)",
+            params![chunker_config],
+        )?;
+        if let Some(dims) = dims {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO index_manifest (key, value) VALUES ('embedding_model', ?1)",
+                params![embedding_model],
+            )?;
+            self.conn.execute(
+                "INSERT OR IGNORE INTO index_manifest (key, value) VALUES ('embedding_dims', ?1)",
+                params![dims.to_string()],
+            )?;
+        }
+        Ok(doc_id)
+    }
+
     /// Attach a caller-supplied embedding to a chunk, stored as an `f32`
     /// little-endian blob. The chunk update and the manifest writes happen
     /// in a single transaction.
@@ -201,17 +351,14 @@ impl RagStore {
         if vector.is_empty() {
             return Err(StoreError::EmptyVector);
         }
-        let mut blob = Vec::with_capacity(vector.len() * 4);
-        for value in vector {
-            blob.extend_from_slice(&value.to_le_bytes());
-        }
+        let blob = encode_f32_blob(vector);
         // UPDATE + both manifest inserts in a single transaction (mirrors
         // insert_document): a failure rolls back all three writes.
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let result = self.set_embedding_inner(chunk_id, model, vector.len(), &blob);
         match result {
             Ok(()) => {
-                self.conn.execute_batch("COMMIT")?;
+                self.commit_tx()?;
                 Ok(())
             }
             Err(e) => {
@@ -246,6 +393,30 @@ impl RagStore {
             params![dims.to_string()],
         )?;
         Ok(())
+    }
+
+    /// Whether a document with this SHA-256 hex digest is already stored.
+    pub fn has_document_with_sha256(&self, sha: &str) -> Result<bool, StoreError> {
+        let exists: i64 = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE sha256 = ?1)",
+            params![sha],
+            |row| row.get(0),
+        )?;
+        Ok(exists != 0)
+    }
+
+    /// Title of a stored document, if that document exists. (Needed by
+    /// callers rendering search hits, whose chunks carry only `doc_id`.)
+    pub fn document_title(&self, doc_id: i64) -> Result<Option<String>, StoreError> {
+        let title = self
+            .conn
+            .query_row(
+                "SELECT title FROM documents WHERE id = ?1",
+                params![doc_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(title)
     }
 
     /// Record (or replace) a manifest key/value pair.
@@ -418,6 +589,14 @@ fn row_to_chunk(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredChunk> {
         embedding_model: row.get(5)?,
         embedding,
     })
+}
+
+fn encode_f32_blob(vector: &[f32]) -> Vec<u8> {
+    let mut blob = Vec::with_capacity(vector.len() * 4);
+    for value in vector {
+        blob.extend_from_slice(&value.to_le_bytes());
+    }
+    blob
 }
 
 fn decode_blob(bytes: &[u8]) -> Vec<f32> {
@@ -668,6 +847,142 @@ mod tests {
             .exact_vector_search(&[1.0, 0.0, 0.0], "m", 10)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn has_document_with_sha256_and_document_title() {
+        let store = RagStore::open_in_memory().unwrap();
+        assert!(!store.has_document_with_sha256("abc123").unwrap());
+        let draft = ChunkDraft {
+            heading_path: String::new(),
+            text: "hello".to_string(),
+            contextual_text: "hello".to_string(),
+        };
+        let doc_id = store
+            .insert_document("My Title", "t.txt", "txt", "abc123", &[draft])
+            .unwrap();
+        assert!(store.has_document_with_sha256("abc123").unwrap());
+        assert!(!store.has_document_with_sha256("xyz789").unwrap());
+        assert_eq!(
+            store.document_title(doc_id).unwrap().as_deref(),
+            Some("My Title")
+        );
+        assert_eq!(store.document_title(999_999).unwrap(), None);
+    }
+
+    fn document_count(store: &RagStore) -> i64 {
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn draft(text: &str) -> ChunkDraft {
+        ChunkDraft {
+            heading_path: String::new(),
+            text: text.to_string(),
+            contextual_text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn insert_with_embeddings_roundtrip_and_manifest() {
+        let mut store = RagStore::open_in_memory().unwrap();
+        let doc_id = store
+            .insert_document_with_embeddings(
+                "T",
+                "t.txt",
+                "txt",
+                "sha1",
+                &[draft("one"), draft("two")],
+                "model-m",
+                &[vec![1.0, 0.0], vec![0.0, 1.0]],
+                "max_chars=1400;overlap_chars=180",
+            )
+            .unwrap();
+        let chunks = store.chunks_for_doc(doc_id).unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].embedding, Some(vec![1.0, 0.0]));
+        assert_eq!(chunks[1].embedding, Some(vec![0.0, 1.0]));
+        assert_eq!(chunks[0].embedding_model.as_deref(), Some("model-m"));
+        assert_eq!(
+            store.get_manifest("embedding_model").unwrap().as_deref(),
+            Some("model-m")
+        );
+        assert_eq!(
+            store.get_manifest("embedding_dims").unwrap().as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            store.get_manifest("chunker").unwrap().as_deref(),
+            Some("max_chars=1400;overlap_chars=180")
+        );
+        // Vector search sees the atomically inserted embeddings.
+        let hits = store
+            .exact_vector_search(&[1.0, 0.0], "model-m", 10)
+            .unwrap();
+        assert_eq!(hits[0].0, chunks[0].id);
+    }
+
+    #[test]
+    fn insert_with_embeddings_length_mismatch_writes_nothing() {
+        let mut store = RagStore::open_in_memory().unwrap();
+        let before = document_count(&store);
+        let result = store.insert_document_with_embeddings(
+            "T",
+            "t.txt",
+            "txt",
+            "sha-mismatch",
+            &[draft("one"), draft("two")],
+            "model-m",
+            &[vec![1.0, 0.0]],
+            "max_chars=1400;overlap_chars=180",
+        );
+        assert!(matches!(
+            result,
+            Err(StoreError::EmbeddingCountMismatch {
+                chunks: 2,
+                embeddings: 1
+            })
+        ));
+        assert!(!store.has_document_with_sha256("sha-mismatch").unwrap());
+        assert_eq!(document_count(&store), before);
+        assert_eq!(store.get_manifest("embedding_model").unwrap(), None);
+        // Atomicity: the chunker manifest entry is absent too.
+        assert_eq!(store.get_manifest("chunker").unwrap(), None);
+    }
+
+    #[test]
+    fn insert_with_embeddings_dims_mismatch_writes_nothing() {
+        let mut store = RagStore::open_in_memory().unwrap();
+        let before = document_count(&store);
+        let result = store.insert_document_with_embeddings(
+            "T",
+            "t.txt",
+            "txt",
+            "sha-dims",
+            &[draft("one"), draft("two")],
+            "model-m",
+            &[vec![1.0, 0.0], vec![1.0, 0.0, 0.0]],
+            "max_chars=1400;overlap_chars=180",
+        );
+        assert!(matches!(result, Err(StoreError::EmbeddingDimsMismatch)));
+        assert!(!store.has_document_with_sha256("sha-dims").unwrap());
+        assert_eq!(document_count(&store), before);
+        // Empty embedding also rejected with no writes.
+        let result = store.insert_document_with_embeddings(
+            "T",
+            "t.txt",
+            "txt",
+            "sha-empty",
+            &[draft("one")],
+            "model-m",
+            &[vec![]],
+            "max_chars=1400;overlap_chars=180",
+        );
+        assert!(matches!(result, Err(StoreError::EmptyVector)));
+        assert!(!store.has_document_with_sha256("sha-empty").unwrap());
+        assert_eq!(document_count(&store), before);
     }
 
     #[test]

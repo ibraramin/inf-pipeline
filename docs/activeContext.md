@@ -1,54 +1,52 @@
 # Active context
 
-Updated: 2026-12-10 (Session 21, P6a increment 1 landed — inf-rag library, panel closed)
+Updated: 2026-12-10 (Session 21, P6a increments 1–2 landed; incr3 next)
 
 ## Current task
 
-**P6a in progress (Option A). Increment 1 committed this
-checkpoint: `inf-rag` library — MD/TXT/HTML ingest with heading
-paths, contextual chunking (1400ch/180ov), SQLite store
-(FTS5 + vector blobs + index manifest), sanitised FTS search +
-exact cosine search. 41 rag tests; workspace gate 210.**
-Next: increment 2 (embedding wiring + `inf ingest` + RRF).
+**P6a in progress (Option A). Increments 1–2 committed:
+`inf-rag` ingest/chunk/store + embedding wiring (`inf ingest`
+sha-dedupe/atomic insert, `inf search` hybrid RRF k=60 with
+printed ranks), real-model smoke PASS (incl. keyword query
+proving fts+vec fusion). Workspace gate 229 tests.**
+Next: increment 3 (rerank + MMR).
 
 ## Recent decisions
 
-- Session 21 audit (ADR 0018, committed `6a9f55c`): TTFT@2k →
-  stretch (426.343 s retained), estimate ≈35 sessions, counter
-  reset 0. Carried flags unchanged (mean-cosine row, Phase-0
-  wording, CUDA clause).
-- Session 20 prep (`dd5617b`): embedding fetched (0.889857 vs
+- Audit (ADR 0018, `6a9f55c`): TTFT@2k → stretch, estimate
+  ≈35 sessions, counter reset 0.
+- S20 prep (`dd5617b`): embedding fetched (0.889857 vs
   0.213960), community reranker pinned+validated (0.98746 vs
-  ~1e-05), TTFT measured, schedule 13–17 for P6–P10.
-- Incr1 deviations recorded in crate docs: heading-path
-  prefixes (LLM prefixes trigger-gated on recall@5 <0.85),
-  blob+exact scan vs sqlite-vec, char vs token budgets.
-- Incr1 panel: R1 major heading-stack bug fixed (level-keyed
-  stack); closed R1/fresh APPROVE(_WITH_NOTES), R2/Q1/Q2
-  APPROVED, zero blockers.
+  ~1e-05), schedule 13–17 P6–P10.
+- Incr1 (`7e5b756`): library foundation; deviations recorded
+  (heading prefixes trigger-gated, blob exact-scan vs
+  sqlite-vec, char budgets).
+- Incr2: embed-all-then-atomic-insert (panel major fix);
+  one embedding model + chunker config per DB (mismatch
+  refused); search guards missing-DB and model mismatch;
+  chunker manifest inside insert tx. Panel closed across
+  both increments, zero blockers.
 
 ## In progress
 
-- P6a increment 2 next: embed `contextual_text` with pinned
-  Qwen3-Embedding-0.6B at ingest (CLI, sha256 dedupe), hybrid
-  FTS+dense RRF retrieval. Then rerank/MMR in P6a finish;
-  citations/golden set/`inf eval` in P6b.
+- P6a increment 3 next: rerank stage (pinned
+  Qwen3-Reranker-0.6B over hybrid top-N → top 6–8) + MMR in
+  inf-rag retrieval; CLI search gains rerank path; smoke
+  extended. Then P6b: citations, golden set, `inf eval`.
 
 ## Next
 
-1. P6a incr2: `inf ingest` CLI (embed + store), RRF fusion
-   in inf-rag, retrieval smoke on a small fixture corpus.
-2. PDF/DOCX sub-decision (licensing-safe extractors) before
-   they enter any golden set.
+1. P6a incr3 rerank+MMR (see handoff spec details at dispatch).
+2. PDF/DOCX sub-decision (licence-safe extractors) before
+   golden set (P6b).
 
 ## Blockers
 
-- None for P6a incr2. Carried: TTFT/prefill restructuring
-  deferred post-v1.0 (ADR 0018); community reranker pin
-  (re-pin if official GGUF appears); duplicate-ingestion
-  dedupe lands with CLI in incr2; combining-mark-only FTS
-  terms theoretical residual; P5 limits (decode-phase
-  cancel, SSE log-only errors, config unwired → P8).
-- Evidence: `/var/tmp/opencode/p6/` (S20),
-  `/var/tmp/opencode/p6a1/` (incr1: rag-tests-r4, task-gate
-  210, fmt/clippy logs).
+- None for incr3. Carried: TTFT/prefill deferred post-v1.0
+  (ADR 0018); community reranker pin; combining-mark FTS
+  residual (theoretical); concurrent ingest unsupported
+  (documented); P5 limits (decode-phase cancel, SSE
+  log-only errors, config unwired → P8).
+- Evidence: `/var/tmp/opencode/p6/` (S20), `p6a1/` (incr1),
+  `p6a2/` (incr2: tests-r3 65, smoke-r4, exit-codes-r2,
+  task-gate 229).

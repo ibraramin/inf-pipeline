@@ -6,6 +6,20 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 21, P6a increment 2: embedding wiring + hybrid retrieval)
+
+- `inf ingest` CLI: embeds `contextual_text` with the pinned
+  Qwen3-Embedding-0.6B (model id = file stem), sha256 dedupe,
+  embed-all-then-atomic-insert (no half-embedded documents),
+  one embedding model + chunker config per database (mismatch
+  refused). `inf search` CLI: hybrid FTS5+dense retrieval
+  (top-50/top-50, RRF k=60 in `inf-rag::hybrid_search`) with
+  per-hit ranks/scores printed; missing database is an error.
+- `scripts/rag-smoke.sh`: real-model smoke (3 fixture docs,
+  ingest + dedupe-skip + top-hit assertion) PASS. 65 rag+cli
+  tests; evidence `/var/tmp/opencode/p6a2/`. Rerank/MMR,
+  citations, golden set, `inf eval`, PDF/DOCX remain later.
+
 ### Added (Session 21, P6a increment 1: inf-rag ingestion/chunking/store)
 
 - `crates/rag` library foundation (Option A / ADR 0004):

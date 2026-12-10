@@ -1,11 +1,13 @@
 //! `inf-rag` — local retrieval-augmented generation (library only).
 //!
-//! Pipeline position: this is the Phase 6 (P6a) foundation increment —
+//! Pipeline position: Phase 6 (P6a) is underway. Landed so far:
 //! structure-aware ingestion of Markdown / plain text / HTML, deterministic
-//! contextual chunking, and a single-file SQLite store (metadata + FTS5 +
-//! vector blobs + index manifest) with exact vector search. It is a pure
-//! library: no CLI wiring, no embedding-model calls (the store accepts
-//! caller-supplied vectors), and no retrieval fusion / RRF (a later increment).
+//! contextual chunking, a single-file SQLite store (metadata + FTS5 +
+//! vector blobs + index manifest) with exact vector search and hybrid RRF
+//! retrieval, plus the `inf ingest` / `inf search` CLI wiring that embeds
+//! with the pinned Qwen3 embedding model. This crate itself stays a pure
+//! library: it makes no embedding-model calls (callers supply vectors via
+//! `set_embedding` / `insert_document_with_embeddings`).
 //!
 //! Recorded deviations from `docs/adr/0004-rag-architecture.md`:
 //!
@@ -20,14 +22,16 @@
 //!   simple and sufficient; swap only if scale or latency demands it.
 //!
 //! Deferred (later increments): PDF/DOCX ingestion, LLM contextual prefixes,
-//! embedding generation, hybrid retrieval / RRF, reranking, citations, eval.
+//! reranking / MMR, citations, eval.
 
 pub mod chunk;
 pub mod ingest;
+pub mod retrieve;
 pub mod store;
 
 pub use chunk::{chunk_doc, ChunkDraft, ChunkerConfig};
 pub use ingest::{ingest_path, ingest_str, Block, IngestError, IngestedDoc, SourceFormat};
+pub use retrieve::{hybrid_search, rrf_fuse, HybridHit};
 pub use store::{RagStore, StoreError, StoredChunk};
 
 /// Crate version, derived from `Cargo.toml`.

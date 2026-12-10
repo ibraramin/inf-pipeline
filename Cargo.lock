@@ -879,6 +879,7 @@ name = "inf-cli"
 version = "0.1.0"
 dependencies = [
  "inf-engine",
+ "inf-rag",
  "serde_json",
 ]
 
