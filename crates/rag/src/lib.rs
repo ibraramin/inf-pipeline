@@ -29,11 +29,12 @@
 //! ([`cite`]): prompt builder, tolerant parser, mechanical verbatim-quote
 //! validation, sentence filtering, and abstention.
 //!
-//! Deferred (later increments): PDF/DOCX ingestion, LLM contextual prefixes,
-//! golden-set eval.
+//! Deferred (later increments): PDF/DOCX ingestion, LLM contextual prefixes.
+//! Golden-set evaluation ([`eval`] + `inf eval`) landed in P6b increment 2.
 
 pub mod chunk;
 pub mod cite;
+pub mod eval;
 pub mod ingest;
 pub mod retrieve;
 pub mod store;
@@ -43,6 +44,11 @@ pub use cite::{
     answer_with_citations, breadcrumb, build_answer_prompt, parse_answer, validate_answer,
     validate_quote, AbstainReason, AnswerOutcome, CitationGenerator, RawAnswer, RetrievedChunk,
     ValidatedAnswer,
+};
+pub use eval::{
+    build_judge_prompt, faithfulness_mean, load_golden, parse_golden_str, parse_judge_score,
+    precision_at_k, recall_at_k, reciprocal_rank, validate_golden_set, EvalError, EvalKind,
+    GoldChunkRef, GoldenQuestion, GoldenSet,
 };
 pub use ingest::{ingest_path, ingest_str, Block, IngestError, IngestedDoc, SourceFormat};
 pub use retrieve::{hybrid_search, mmr_select, rrf_fuse, HybridHit};

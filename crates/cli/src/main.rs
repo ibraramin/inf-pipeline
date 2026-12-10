@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -24,12 +24,14 @@ use inf_engine::{
     truncate_embedding, Model, Qwen3Engine, RerankIds, TokenizerAdapter, RERANK_DEFAULT_INSTRUCTION,
 };
 use inf_rag::{
-    answer_with_citations, breadcrumb, chunk_doc, hybrid_search, ingest_path, mmr_select,
-    AbstainReason, AnswerOutcome, ChunkerConfig, CitationGenerator, HybridHit, RagStore,
-    RetrievedChunk,
+    answer_with_citations, breadcrumb, build_judge_prompt, chunk_doc, faithfulness_mean,
+    hybrid_search, ingest_path, load_golden, mmr_select, parse_judge_score, precision_at_k,
+    recall_at_k, reciprocal_rank, AbstainReason, AnswerOutcome, ChunkerConfig, CitationGenerator,
+    EvalKind, GoldChunkRef, HybridHit, RagStore, RetrievedChunk, SourceFormat,
 };
 
 /// CLI failure: a plain message (exit 1) or a usage error (exit 2).
+#[derive(Debug)]
 enum CliError {
     Message(String),
     Usage(String),
@@ -72,6 +74,7 @@ fn run() -> Result<(), CliError> {
         Some("ingest") => cmd_ingest(&argv[1..]),
         Some("search") => cmd_search(&argv[1..]),
         Some("ask") => cmd_ask(&argv[1..]),
+        Some("eval") => cmd_eval(&argv[1..]),
         Some("help") | Some("--help") | Some("-h") => {
             usage();
             Ok(())
@@ -92,6 +95,8 @@ fn usage() {
          \x20 inf ingest --embedding-model M --tokenizer T --db PATH FILE... [options]\n\
          \x20 inf search --embedding-model M --tokenizer T --db PATH --query TEXT [options]\n\
          \x20 inf ask --chat-model M --chat-tokenizer T --embedding-model M --tokenizer T --db PATH --query TEXT [options]\n\
+         \x20 inf eval --golden PATH --corpus DIR --embedding-model M --tokenizer T [--chat-model M --chat-tokenizer T] --out DIR [options]\n\
+         \x20 inf eval --judge-report PATH --judge-model M --judge-tokenizer T [--out DIR]\n\
          \x20 inf version\n\
          \n\
          run options:\n\
@@ -149,6 +154,29 @@ fn usage() {
          \x20 Answered output prints the answer plus a `Sources:` list of validated\n\
          \x20 verbatim quotes; when no validly-quoted source survives validation\n\
          \x20 it prints an abstention line.\n\
+         \n\
+         eval options:\n\
+         \x20 --limit N           retrieved hits recorded per question (default 8);\n\
+         \x20 --limit below 5 is raised to 5 for recall@5 measurement\n\
+         \x20 --ask-limit N       chunks fed to the generator (default 4)\n\
+         \x20 --rerank-model PATH --rerank-pool N --mmr-lambda F  as for search\n\
+         \x20 --instruction TEXT  embedding query instruction (default: web-search retrieval)\n\
+         \x20 --max-questions N   run only the first N questions (report marked partial;\n\
+         \x20 a partial run can never PASS)\n\
+         \x20 --skip-generation   retrieval-only mode (chat model not required)\n\
+         \x20 Fresh mode ingests the corpus (sorted by file name) into a fresh\n\
+         \x20 OUT/index.sqlite (a pre-existing file there is deleted first; a\n\
+         \x20 directory there is refused; the index persists for inspection)\n\
+         \x20 and writes OUT/report.json + report.md.\n\
+         \x20 Exit 0 only when every measured gate metric passes (recall@5>=0.85,\n\
+         \x20 MRR>=0.70, citation>=0.95, abstention>=0.80, faithfulness>=0.85 when\n\
+         \x20 judged); without a judge pass the verdict is\n\
+         \x20 PARTIAL_FAITHFULNESS_NOT_MEASURED and the exit code is 1.\n\
+         \x20 Judge mode (--judge-report report.json with --judge-model/\n\
+         \x20 --judge-tokenizer) scores a saved report with the judge chat model\n\
+         \x20 and rewrites report.json + report.md beside it. Fresh-run flags\n\
+         \x20 are rejected in judge mode (including --limit/--ask-limit/\n\
+         \x20 --instruction/--rerank-*); it runs no generation.\n\
          \n\
          Output: `inf run` prints the answer; `inf embed` prints a JSON vector, or\n\
          `cosine VALUE<TAB>TEXT` lines when --compare is used. Stats go to stderr.\n\
@@ -583,6 +611,64 @@ impl IngestArgs {
     }
 }
 
+/// Outcome of ingesting one file via [`ingest_one_file`].
+enum IngestOutcome {
+    Inserted {
+        doc_id: i64,
+        blocks: usize,
+        chunks: usize,
+    },
+    SkippedDuplicate,
+}
+
+/// Ingest one file: parse, dedupe by sha256, chunk, embed ALL chunks, then
+/// insert atomically. Shared by `inf ingest` and `inf eval` (identical
+/// per-file behaviour, including the embed-before-write atomicity).
+fn ingest_one_file(
+    store: &mut RagStore,
+    engine: &Qwen3Engine,
+    tokenizer: &TokenizerAdapter,
+    model_id: &str,
+    config: &ChunkerConfig,
+    chunker_str: &str,
+    path: &Path,
+) -> Result<IngestOutcome, String> {
+    let doc = ingest_path(path).map_err(|e| format!("error {}: {e}", path.display()))?;
+    if store
+        .has_document_with_sha256(&doc.source_sha256)
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(IngestOutcome::SkippedDuplicate);
+    }
+    let chunks = chunk_doc(&doc, config);
+    // Embed ALL chunks before any store write for this file: an embedding
+    // failure leaves no partial document behind.
+    let mut embeddings = Vec::with_capacity(chunks.len());
+    for draft in &chunks {
+        let vector = engine
+            .embed_text(tokenizer, &draft.contextual_text)
+            .map_err(|e| format!("embedding failed: {e}"))?;
+        embeddings.push(vector);
+    }
+    let doc_id = store
+        .insert_document_with_embeddings(
+            &doc.title,
+            &path.display().to_string(),
+            doc.format.as_str(),
+            &doc.source_sha256,
+            &chunks,
+            model_id,
+            &embeddings,
+            chunker_str,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(IngestOutcome::Inserted {
+        doc_id,
+        blocks: doc.blocks.len(),
+        chunks: chunks.len(),
+    })
+}
+
 /// Ingest files into the store at `--db` (created if absent).
 ///
 /// Concurrent ingest processes on one database are unsupported: the
@@ -632,48 +718,31 @@ fn cmd_ingest(args: &[String]) -> Result<(), CliError> {
 
     let mut failures = 0usize;
     for path in &args.files {
-        let result = (|| -> Result<(), String> {
-            let doc = ingest_path(path).map_err(|e| format!("error {}: {e}", path.display()))?;
-            if store
-                .has_document_with_sha256(&doc.source_sha256)
-                .map_err(|e| e.to_string())?
-            {
+        let result = ingest_one_file(
+            &mut store,
+            &engine,
+            &tokenizer,
+            &model_id,
+            &config,
+            &chunker_str,
+            path,
+        );
+        match result {
+            Ok(IngestOutcome::SkippedDuplicate) => {
                 println!("skip (duplicate sha256) {}", path.display());
-                return Ok(());
             }
-            let chunks = chunk_doc(&doc, &config);
-            // Embed ALL chunks before any store write for this file: an
-            // embedding failure leaves no partial document behind.
-            let mut embeddings = Vec::with_capacity(chunks.len());
-            for draft in &chunks {
-                let vector = engine
-                    .embed_text(&tokenizer, &draft.contextual_text)
-                    .map_err(|e| format!("embedding failed: {e}"))?;
-                embeddings.push(vector);
+            Ok(IngestOutcome::Inserted { blocks, chunks, .. }) => {
+                println!(
+                    "ingested {}: {} blocks, {} chunks",
+                    path.display(),
+                    blocks,
+                    chunks
+                );
             }
-            store
-                .insert_document_with_embeddings(
-                    &doc.title,
-                    &path.display().to_string(),
-                    doc.format.as_str(),
-                    &doc.source_sha256,
-                    &chunks,
-                    &model_id,
-                    &embeddings,
-                    &chunker_str,
-                )
-                .map_err(|e| e.to_string())?;
-            println!(
-                "ingested {}: {} blocks, {} chunks",
-                path.display(),
-                doc.blocks.len(),
-                chunks.len()
-            );
-            Ok(())
-        })();
-        if let Err(message) = result {
-            eprintln!("{message}");
-            failures += 1;
+            Err(message) => {
+                eprintln!("{message}");
+                failures += 1;
+            }
         }
     }
     if failures > 0 {
@@ -965,6 +1034,149 @@ fn rerank_order(
         .collect())
 }
 
+/// Loaded embedding (+ optional rerank) engines for retrieval. Shared by
+/// `inf search`, `inf ask`, and `inf eval` (eval loads once for all questions
+/// instead of once per question via `retrieve_hits`).
+struct Retriever {
+    engine: Qwen3Engine,
+    tokenizer: TokenizerAdapter,
+    model_id: String,
+    rerank_engine: Option<Qwen3Engine>,
+    rerank_ids: Option<RerankIds>,
+}
+
+impl Retriever {
+    /// Load the embedding engine/tokenizer (mirroring cmd_embed/cmd_ingest)
+    /// and, when requested, the reranker.
+    fn load(
+        embedding_model: &Path,
+        tokenizer_path: &Path,
+        rerank_model: Option<&Path>,
+    ) -> Result<Self, CliError> {
+        let engine = Qwen3Engine::load(embedding_model)
+            .map_err(|e| format!("cannot load {}: {e}", embedding_model.display()))
+            .map_err(CliError::from)?;
+        let tokenizer = TokenizerAdapter::from_file(tokenizer_path)
+            .map_err(|e| format!("cannot load {}: {e}", tokenizer_path.display()))
+            .map_err(CliError::from)?;
+        Self::from_loaded(
+            engine,
+            tokenizer,
+            embedding_model_id(embedding_model),
+            rerank_model,
+        )
+    }
+
+    /// Build a retriever from already-loaded engines (eval reuses its ingest
+    /// engine), loading only the optional reranker.
+    fn from_loaded(
+        engine: Qwen3Engine,
+        tokenizer: TokenizerAdapter,
+        model_id: String,
+        rerank_model: Option<&Path>,
+    ) -> Result<Self, CliError> {
+        // Opt-in reranker: loaded like cmd_embed/cmd_ingest engines. `Qwen3Engine`
+        // construction rejects any non-qwen3 architecture, so a wrong-arch
+        // --rerank-model fails cleanly here before any search work.
+        let rerank_engine = match rerank_model {
+            Some(path) => Some(
+                Qwen3Engine::load(path)
+                    .map_err(|e| format!("cannot load rerank model {}: {e}", path.display()))
+                    .map_err(CliError::from)?,
+            ),
+            None => None,
+        };
+        let rerank_ids = match &rerank_engine {
+            Some(_) => Some(
+                RerankIds::from_tokenizer(&tokenizer)
+                    .map_err(|e| CliError::from(format!("cannot resolve reranker tokens: {e}")))?,
+            ),
+            None => None,
+        };
+        Ok(Self {
+            engine,
+            tokenizer,
+            model_id,
+            rerank_engine,
+            rerank_ids,
+        })
+    }
+
+    /// Hybrid (+ optional rerank/MMR) retrieval for one query. Without
+    /// reranking the result list is exactly the hybrid-search order.
+    fn retrieve(
+        &self,
+        store: &RagStore,
+        query: &str,
+        instruction: &str,
+        limit: usize,
+        rerank_pool: usize,
+        mmr_lambda: f64,
+    ) -> Result<Vec<HybridHit>, CliError> {
+        let query_embedding = self
+            .engine
+            .embed_query(&self.tokenizer, instruction, query)
+            .map_err(|e| format!("embedding failed: {e}"))
+            .map_err(CliError::from)?;
+        // With reranking, fuse a wider pool first; without it, behaviour and
+        // output are unchanged (pool limit == requested limit).
+        let pool_limit = if self.rerank_engine.is_some() {
+            rerank_pool.max(limit)
+        } else {
+            limit
+        };
+        let mut hits = hybrid_search(
+            store,
+            query,
+            &query_embedding,
+            &self.model_id,
+            50,
+            50,
+            pool_limit,
+        )
+        .map_err(|e| e.to_string())
+        .map_err(CliError::from)?;
+
+        if let (Some(rerank_engine), Some(rerank_ids)) = (&self.rerank_engine, &self.rerank_ids) {
+            if !hits.is_empty() {
+                // Score each pooled chunk on its RAW text (not the contextual
+                // embedding text): the cross-encoder judges the passage itself.
+                let started = Instant::now();
+                for hit in &mut hits {
+                    let chunk = store
+                        .get_chunk(hit.chunk_id)
+                        .map_err(|e| e.to_string())
+                        .map_err(CliError::from)?
+                        .ok_or_else(|| {
+                            CliError::Message(format!("chunk {} not found", hit.chunk_id))
+                        })?;
+                    let score = rerank_engine
+                        .rerank_with_ids(
+                            &self.tokenizer,
+                            rerank_ids,
+                            RERANK_DEFAULT_INSTRUCTION,
+                            query,
+                            &chunk.text,
+                        )
+                        .map_err(|e| format!("reranking failed: {e}"))
+                        .map_err(CliError::from)?;
+                    hit.rerank_score = Some(score);
+                }
+                let scored = hits.len();
+                eprintln!(
+                    "rerank: scored {scored} chunks in {:.3} s",
+                    started.elapsed().as_secs_f64()
+                );
+
+                hits = rerank_order(store, hits, &self.model_id, mmr_lambda, limit)
+                    .map_err(CliError::from)?;
+            }
+        }
+
+        Ok(hits)
+    }
+}
+
 /// Shared retrieval for `inf search` and `inf ask`: load the embedding
 /// engine/tokenizer (mirroring cmd_embed/cmd_ingest), optionally load and
 /// apply the reranker (pool + MMR, stderr timing), and return fused hits.
@@ -972,103 +1184,44 @@ fn rerank_order(
 #[allow(clippy::too_many_arguments)]
 fn retrieve_hits(
     store: &RagStore,
-    embedding_model: &PathBuf,
-    tokenizer_path: &PathBuf,
+    embedding_model: &Path,
+    tokenizer_path: &Path,
     query: &str,
     instruction: &str,
     limit: usize,
-    rerank_model: Option<&PathBuf>,
+    rerank_model: Option<&Path>,
     rerank_pool: usize,
     mmr_lambda: f64,
 ) -> Result<Vec<HybridHit>, CliError> {
-    let model_id = embedding_model_id(embedding_model);
-    // Engine/tokenizer construction mirrors cmd_embed exactly.
-    let engine = Qwen3Engine::load(embedding_model)
-        .map_err(|e| format!("cannot load {}: {e}", embedding_model.display()))
-        .map_err(CliError::from)?;
-    let tokenizer = TokenizerAdapter::from_file(tokenizer_path)
-        .map_err(|e| format!("cannot load {}: {e}", tokenizer_path.display()))
-        .map_err(CliError::from)?;
+    let retriever = Retriever::load(embedding_model, tokenizer_path, rerank_model)?;
+    retriever.retrieve(store, query, instruction, limit, rerank_pool, mmr_lambda)
+}
 
-    // Opt-in reranker: loaded like cmd_embed/cmd_ingest engines. `Qwen3Engine`
-    // construction rejects any non-qwen3 architecture, so a wrong-arch
-    // --rerank-model fails cleanly here before any search work.
-    let rerank_engine = match rerank_model {
-        Some(path) => Some(
-            Qwen3Engine::load(path)
-                .map_err(|e| format!("cannot load rerank model {}: {e}", path.display()))
-                .map_err(CliError::from)?,
-        ),
-        None => None,
-    };
-    let rerank_ids = match &rerank_engine {
-        Some(_) => Some(
-            RerankIds::from_tokenizer(&tokenizer)
-                .map_err(|e| CliError::from(format!("cannot resolve reranker tokens: {e}")))?,
-        ),
-        None => None,
-    };
-
-    let query_embedding = engine
-        .embed_query(&tokenizer, instruction, query)
-        .map_err(|e| format!("embedding failed: {e}"))
-        .map_err(CliError::from)?;
-    // With reranking, fuse a wider pool first; without it, behaviour and
-    // output are unchanged (pool limit == requested limit).
-    let pool_limit = if rerank_engine.is_some() {
-        rerank_pool.max(limit)
-    } else {
-        limit
-    };
-    let mut hits = hybrid_search(
-        store,
-        query,
-        &query_embedding,
-        &model_id,
-        50,
-        50,
-        pool_limit,
-    )
-    .map_err(|e| e.to_string())
-    .map_err(CliError::from)?;
-
-    if let (Some(rerank_engine), Some(rerank_ids)) = (&rerank_engine, &rerank_ids) {
-        if !hits.is_empty() {
-            // Score each pooled chunk on its RAW text (not the contextual
-            // embedding text): the cross-encoder judges the passage itself.
-            let started = Instant::now();
-            for hit in &mut hits {
-                let chunk = store
-                    .get_chunk(hit.chunk_id)
-                    .map_err(|e| e.to_string())
-                    .map_err(CliError::from)?
-                    .ok_or_else(|| {
-                        CliError::Message(format!("chunk {} not found", hit.chunk_id))
-                    })?;
-                let score = rerank_engine
-                    .rerank_with_ids(
-                        &tokenizer,
-                        rerank_ids,
-                        RERANK_DEFAULT_INSTRUCTION,
-                        query,
-                        &chunk.text,
-                    )
-                    .map_err(|e| format!("reranking failed: {e}"))
-                    .map_err(CliError::from)?;
-                hit.rerank_score = Some(score);
-            }
-            let scored = hits.len();
-            eprintln!(
-                "rerank: scored {scored} chunks in {:.3} s",
-                started.elapsed().as_secs_f64()
-            );
-
-            hits =
-                rerank_order(store, hits, &model_id, mmr_lambda, limit).map_err(CliError::from)?;
-        }
+/// Materialise retrieved chunks (with document titles for breadcrumbs).
+fn materialise_chunks(
+    store: &RagStore,
+    hits: &[HybridHit],
+) -> Result<Vec<RetrievedChunk>, CliError> {
+    let mut retrieved: Vec<RetrievedChunk> = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let chunk = store
+            .get_chunk(hit.chunk_id)
+            .map_err(|e| e.to_string())
+            .map_err(CliError::from)?
+            .ok_or_else(|| CliError::Message(format!("chunk {} not found", hit.chunk_id)))?;
+        let title = store
+            .document_title(chunk.doc_id)
+            .map_err(|e| e.to_string())
+            .map_err(CliError::from)?
+            .unwrap_or_default();
+        retrieved.push(RetrievedChunk {
+            chunk_id: chunk.id,
+            title,
+            heading_path: chunk.heading_path.clone(),
+            text: chunk.text.clone(),
+        });
     }
-
-    Ok(hits)
+    Ok(retrieved)
 }
 
 fn cmd_search(args: &[String]) -> Result<(), CliError> {
@@ -1108,7 +1261,7 @@ fn cmd_search(args: &[String]) -> Result<(), CliError> {
         &args.query,
         &args.instruction,
         args.limit,
-        args.rerank_model.as_ref(),
+        args.rerank_model.as_deref(),
         args.rerank_pool,
         args.mmr_lambda,
     )?;
@@ -1262,11 +1415,7 @@ struct ChatGenerator {
 }
 
 impl ChatGenerator {
-    fn load(
-        model_path: &PathBuf,
-        tokenizer_path: &PathBuf,
-        max_tokens: usize,
-    ) -> Result<Self, String> {
+    fn load(model_path: &Path, tokenizer_path: &Path, max_tokens: usize) -> Result<Self, String> {
         let model = Model::load(model_path)
             .map_err(|e| format!("cannot load {}: {e}", model_path.display()))?;
         let tokenizer = TokenizerAdapter::from_file(tokenizer_path)
@@ -1376,31 +1525,13 @@ fn cmd_ask(args: &[String]) -> Result<(), CliError> {
         &args.query,
         &args.instruction,
         args.limit,
-        args.rerank_model.as_ref(),
+        args.rerank_model.as_deref(),
         args.rerank_pool,
         args.mmr_lambda,
     )?;
 
     // Materialise retrieved chunks (with document titles for breadcrumbs).
-    let mut retrieved: Vec<RetrievedChunk> = Vec::with_capacity(hits.len());
-    for hit in &hits {
-        let chunk = store
-            .get_chunk(hit.chunk_id)
-            .map_err(|e| e.to_string())
-            .map_err(CliError::from)?
-            .ok_or_else(|| CliError::Message(format!("chunk {} not found", hit.chunk_id)))?;
-        let title = store
-            .document_title(chunk.doc_id)
-            .map_err(|e| e.to_string())
-            .map_err(CliError::from)?
-            .unwrap_or_default();
-        retrieved.push(RetrievedChunk {
-            chunk_id: chunk.id,
-            title,
-            heading_path: chunk.heading_path.clone(),
-            text: chunk.text.clone(),
-        });
-    }
+    let retrieved = materialise_chunks(&store, &hits)?;
 
     // No sources: abstain without loading (or calling) the chat model.
     if retrieved.is_empty() {
@@ -1446,6 +1577,1203 @@ fn cmd_ask(args: &[String]) -> Result<(), CliError> {
         AnswerOutcome::Abstained { reason } => print_ask_abstention(reason),
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// `inf eval` — golden-set evaluation (P6b increment 2)
+// ---------------------------------------------------------------------------
+
+use serde::{Deserialize, Serialize};
+
+/// Roadmap P6 gate thresholds.
+const GATE_RECALL_AT_5: f64 = 0.85;
+const GATE_MRR: f64 = 0.70;
+const GATE_CITATION: f64 = 0.95;
+const GATE_FAITHFULNESS: f64 = 0.85;
+const GATE_ABSTENTION: f64 = 0.80;
+/// Generation cap for judge scoring (a score line is short).
+const JUDGE_MAX_TOKENS: usize = 128;
+/// Verdict strings recorded in the report.
+const VERDICT_PASS: &str = "PASS";
+const VERDICT_FAIL: &str = "FAIL";
+const VERDICT_PARTIAL: &str = "PARTIAL_FAITHFULNESS_NOT_MEASURED";
+/// Partial run (truncated question set) that otherwise passes: never PASS.
+const VERDICT_PARTIAL_RUN: &str = "PARTIAL";
+
+/// Parsed `inf eval` invocation (fresh run or judge pass; see `parse`).
+#[derive(Debug, PartialEq)]
+struct EvalArgs {
+    golden: Option<PathBuf>,
+    corpus: Option<PathBuf>,
+    embedding_model: Option<PathBuf>,
+    tokenizer: Option<PathBuf>,
+    chat_model: Option<PathBuf>,
+    chat_tokenizer: Option<PathBuf>,
+    instruction: String,
+    rerank_model: Option<PathBuf>,
+    rerank_pool: usize,
+    mmr_lambda: f64,
+    limit: usize,
+    ask_limit: usize,
+    max_questions: Option<usize>,
+    skip_generation: bool,
+    judge_model: Option<PathBuf>,
+    judge_tokenizer: Option<PathBuf>,
+    judge_report: Option<PathBuf>,
+    out: Option<PathBuf>,
+}
+
+impl EvalArgs {
+    fn parse(args: &[String]) -> Result<Self, String> {
+        let mut golden = None;
+        let mut corpus = None;
+        let mut embedding_model = None;
+        let mut tokenizer = None;
+        let mut chat_model = None;
+        let mut chat_tokenizer = None;
+        let mut instruction = SEARCH_DEFAULT_INSTRUCTION.to_string();
+        let mut rerank_model = None;
+        let mut rerank_pool = 30usize;
+        let mut mmr_lambda = 0.7f64;
+        let mut limit = 8usize;
+        let mut ask_limit = 4usize;
+        let mut max_questions = None;
+        let mut skip_generation = false;
+        let mut judge_model = None;
+        let mut judge_tokenizer = None;
+        let mut judge_report = None;
+        let mut out = None;
+        // Presence-tracked fresh-run flags (rejected in judge mode, G4).
+        let mut explicit_limit = false;
+        let mut explicit_ask_limit = false;
+        let mut explicit_instruction = false;
+        let mut explicit_rerank_model = false;
+        let mut explicit_rerank_pool = false;
+        let mut explicit_mmr_lambda = false;
+
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--golden" => golden = Some(PathBuf::from(take_value(args, &mut i, "--golden")?)),
+                "--corpus" => corpus = Some(PathBuf::from(take_value(args, &mut i, "--corpus")?)),
+                "--embedding-model" => {
+                    embedding_model = Some(PathBuf::from(take_value(
+                        args,
+                        &mut i,
+                        "--embedding-model",
+                    )?))
+                }
+                "--tokenizer" => {
+                    tokenizer = Some(PathBuf::from(take_value(args, &mut i, "--tokenizer")?))
+                }
+                "--chat-model" => {
+                    chat_model = Some(PathBuf::from(take_value(args, &mut i, "--chat-model")?))
+                }
+                "--chat-tokenizer" => {
+                    chat_tokenizer =
+                        Some(PathBuf::from(take_value(args, &mut i, "--chat-tokenizer")?))
+                }
+                "--instruction" => {
+                    explicit_instruction = true;
+                    instruction = take_value(args, &mut i, "--instruction")?
+                }
+                "--rerank-model" => {
+                    explicit_rerank_model = true;
+                    rerank_model = Some(PathBuf::from(take_value(args, &mut i, "--rerank-model")?))
+                }
+                "--rerank-pool" => {
+                    explicit_rerank_pool = true;
+                    rerank_pool =
+                        parse_usize("--rerank-pool", &take_value(args, &mut i, "--rerank-pool")?)?
+                }
+                "--mmr-lambda" => {
+                    explicit_mmr_lambda = true;
+                    mmr_lambda =
+                        parse_f64("--mmr-lambda", &take_value(args, &mut i, "--mmr-lambda")?)?
+                }
+                "--limit" => {
+                    explicit_limit = true;
+                    limit = parse_usize("--limit", &take_value(args, &mut i, "--limit")?)?
+                }
+                "--ask-limit" => {
+                    explicit_ask_limit = true;
+                    ask_limit =
+                        parse_usize("--ask-limit", &take_value(args, &mut i, "--ask-limit")?)?
+                }
+                "--max-questions" => {
+                    max_questions = Some(parse_usize(
+                        "--max-questions",
+                        &take_value(args, &mut i, "--max-questions")?,
+                    )?);
+                }
+                "--skip-generation" => skip_generation = true,
+                "--judge-model" => {
+                    judge_model = Some(PathBuf::from(take_value(args, &mut i, "--judge-model")?))
+                }
+                "--judge-tokenizer" => {
+                    judge_tokenizer = Some(PathBuf::from(take_value(
+                        args,
+                        &mut i,
+                        "--judge-tokenizer",
+                    )?))
+                }
+                "--judge-report" => {
+                    judge_report = Some(PathBuf::from(take_value(args, &mut i, "--judge-report")?))
+                }
+                "--out" => out = Some(PathBuf::from(take_value(args, &mut i, "--out")?)),
+                other => return Err(format!("unknown argument {other:?}")),
+            }
+            i += 1;
+        }
+
+        if rerank_pool == 0 {
+            return Err("--rerank-pool must be >= 1".to_string());
+        }
+        if !(0.0..=1.0).contains(&mmr_lambda) {
+            return Err(format!(
+                "bad value for --mmr-lambda: {mmr_lambda} (must be in [0, 1])"
+            ));
+        }
+        if limit == 0 {
+            return Err("--limit must be >= 1".to_string());
+        }
+        if ask_limit == 0 {
+            return Err("--ask-limit must be >= 1".to_string());
+        }
+        if matches!(max_questions, Some(0)) {
+            return Err("--max-questions must be >= 1".to_string());
+        }
+
+        if judge_report.is_some() {
+            // Judge pass over a saved report; no generation, no fresh inputs.
+            if skip_generation {
+                return Err(
+                    "--skip-generation cannot be combined with --judge-report (judge mode scores an existing report)"
+                        .to_string(),
+                );
+            }
+            if judge_model.is_none() {
+                return Err("--judge-model is required with --judge-report".to_string());
+            }
+            if judge_tokenizer.is_none() {
+                return Err("--judge-tokenizer is required with --judge-report".to_string());
+            }
+            for (present, flag) in [
+                (&golden, "--golden"),
+                (&corpus, "--corpus"),
+                (&embedding_model, "--embedding-model"),
+                (&tokenizer, "--tokenizer"),
+                (&chat_model, "--chat-model"),
+                (&chat_tokenizer, "--chat-tokenizer"),
+            ] {
+                if present.is_some() {
+                    return Err(format!(
+                        "{flag} cannot be combined with --judge-report (judge mode scores an existing report)"
+                    ));
+                }
+            }
+            if max_questions.is_some() {
+                return Err("--max-questions cannot be combined with --judge-report".to_string());
+            }
+            for (present, flag) in [
+                (explicit_limit, "--limit"),
+                (explicit_ask_limit, "--ask-limit"),
+                (explicit_instruction, "--instruction"),
+                (explicit_rerank_model, "--rerank-model"),
+                (explicit_rerank_pool, "--rerank-pool"),
+                (explicit_mmr_lambda, "--mmr-lambda"),
+            ] {
+                if present {
+                    return Err(format!(
+                        "{flag} cannot be combined with --judge-report (fresh-run flags are rejected in judge mode)"
+                    ));
+                }
+            }
+            match judge_report
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .and_then(|n| n.to_str())
+            {
+                Some("report.json") => {}
+                _ => {
+                    return Err(
+                        "--judge-report must name a report.json file (judge mode rewrites it beside itself)"
+                            .to_string(),
+                    )
+                }
+            }
+        } else {
+            // Fresh run.
+            if judge_model.is_some() {
+                return Err(
+                    "--judge-model requires --judge-report (judge is a separate pass over a saved report)"
+                        .to_string(),
+                );
+            }
+            if judge_tokenizer.is_some() {
+                return Err(
+                    "--judge-tokenizer requires --judge-report (judge is a separate pass over a saved report)"
+                        .to_string(),
+                );
+            }
+            if golden.is_none() {
+                return Err("--golden is required".to_string());
+            }
+            if corpus.is_none() {
+                return Err("--corpus is required".to_string());
+            }
+            if embedding_model.is_none() {
+                return Err("--embedding-model is required".to_string());
+            }
+            if tokenizer.is_none() {
+                return Err("--tokenizer is required".to_string());
+            }
+            if out.is_none() {
+                return Err("--out is required".to_string());
+            }
+            if !skip_generation {
+                if chat_model.is_none() {
+                    return Err(
+                        "--chat-model is required unless --skip-generation is given".to_string()
+                    );
+                }
+                if chat_tokenizer.is_none() {
+                    return Err(
+                        "--chat-tokenizer is required unless --skip-generation is given"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+
+        Ok(Self {
+            golden,
+            corpus,
+            embedding_model,
+            tokenizer,
+            chat_model,
+            chat_tokenizer,
+            instruction,
+            rerank_model,
+            rerank_pool,
+            mmr_lambda,
+            limit,
+            ask_limit,
+            max_questions,
+            skip_generation,
+            judge_model,
+            judge_tokenizer,
+            judge_report,
+            out,
+        })
+    }
+}
+
+/// One validated citation recorded in a report question.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct CitationEntry {
+    id: i64,
+    quote: String,
+}
+
+/// Per-question eval record (stored in report.json; judge mode loads it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct QuestionReport {
+    id: String,
+    kind: EvalKind,
+    question: String,
+    /// Retrieved chunk ids in final ranking order.
+    retrieved: Vec<i64>,
+    /// Resolved gold chunk ids.
+    gold: Vec<i64>,
+    gold_chunks: Vec<GoldChunkRef>,
+    /// "answered" | "abstained" | "error" | "not_run" (--skip-generation).
+    outcome: String,
+    abstain_reason: Option<String>,
+    error: Option<String>,
+    answer_text: Option<String>,
+    citations: Vec<CitationEntry>,
+    recall_at_5: Option<f64>,
+    #[serde(default)]
+    context_precision_at_5: Option<f64>,
+    reciprocal_rank: Option<f64>,
+    /// Judge faithfulness score for this question, when judged.
+    faithfulness: Option<f64>,
+    judge_raw: Option<String>,
+}
+
+/// Per-kind aggregate metrics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct KindMetrics {
+    kind: EvalKind,
+    count: usize,
+    recall_at_5: Option<f64>,
+    #[serde(default)]
+    context_precision_at_5: Option<f64>,
+    mrr: Option<f64>,
+    answered: usize,
+    abstained: usize,
+    #[serde(default)]
+    errors: usize,
+}
+
+/// Aggregate eval metrics. `None` means not measured for this run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct MetricsReport {
+    recall_at_5: Option<f64>,
+    mrr: Option<f64>,
+    /// % answered questions with >= 1 citation (mechanical, by construction).
+    citation_validity: Option<f64>,
+    faithfulness: Option<f64>,
+    /// Judge scores successfully parsed (judge pass only).
+    #[serde(default)]
+    faithfulness_scored: usize,
+    /// Answered questions whose judge output was unparsed/errored (count 0.0).
+    #[serde(default)]
+    faithfulness_unparsed: usize,
+    /// Gold-based context precision proxy at 5 (not a gate metric).
+    #[serde(default)]
+    context_precision_at_5: Option<f64>,
+    abstention_rate: Option<f64>,
+    answered_but_unanswerable: usize,
+    /// Questions whose generation (or judge generation) errored.
+    #[serde(default)]
+    errors: usize,
+    per_kind: Vec<KindMetrics>,
+}
+
+/// Run configuration recorded in the report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct EvalConfigReport {
+    golden: Option<String>,
+    corpus: Option<String>,
+    embedding_model: Option<String>,
+    tokenizer: Option<String>,
+    chat_model: Option<String>,
+    chunker: String,
+    #[serde(default)]
+    instruction: String,
+    limit: usize,
+    /// Effective ranking depth used for metrics: max(limit, 5).
+    #[serde(default)]
+    ranking_limit: usize,
+    ask_limit: usize,
+    rerank_model: Option<String>,
+    rerank_pool: usize,
+    mmr_lambda: f64,
+    skip_generation: bool,
+    judge_model: Option<String>,
+    judge_tokenizer: Option<String>,
+    max_questions: Option<usize>,
+    questions_total: usize,
+    questions_run: usize,
+}
+
+/// The eval report (report.json).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct EvalReport {
+    version: u32,
+    partial: bool,
+    verdict: String,
+    config: EvalConfigReport,
+    metrics: MetricsReport,
+    questions: Vec<QuestionReport>,
+}
+
+fn kind_label(kind: EvalKind) -> &'static str {
+    kind.as_str()
+}
+
+/// Effective ranking depth for metrics: at least 5 so recall@5 is honest
+/// even when --limit < 5 (G2).
+fn ranking_limit_for(limit: usize) -> usize {
+    limit.max(5)
+}
+
+fn mean(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        None
+    } else {
+        Some(values.iter().sum::<f64>() / values.len() as f64)
+    }
+}
+
+/// Aggregate metrics over recorded questions. `generation_run` is false for
+/// retrieval-only runs (citation/abstention then unmeasured). Macro averages
+/// cover answerable + multi_hop questions (non-empty gold).
+fn compute_metrics(questions: &[QuestionReport], generation_run: bool) -> MetricsReport {
+    let gold_questions: Vec<&QuestionReport> =
+        questions.iter().filter(|q| !q.gold.is_empty()).collect();
+    let recall = mean(
+        &gold_questions
+            .iter()
+            .filter_map(|q| q.recall_at_5)
+            .collect::<Vec<_>>(),
+    );
+    let mrr = mean(
+        &gold_questions
+            .iter()
+            .filter_map(|q| q.reciprocal_rank)
+            .collect::<Vec<_>>(),
+    );
+    let context_precision = mean(
+        &gold_questions
+            .iter()
+            .filter_map(|q| q.context_precision_at_5)
+            .collect::<Vec<_>>(),
+    );
+    let errors = questions.iter().filter(|q| q.outcome == "error").count();
+
+    let answered: Vec<&QuestionReport> = questions
+        .iter()
+        .filter(|q| q.outcome == "answered")
+        .collect();
+    let citation_validity = if generation_run && !answered.is_empty() {
+        let with_citation = answered.iter().filter(|q| !q.citations.is_empty()).count();
+        Some(with_citation as f64 / answered.len() as f64)
+    } else {
+        None
+    };
+
+    let unanswerable: Vec<&QuestionReport> = questions
+        .iter()
+        .filter(|q| q.kind == EvalKind::Unanswerable)
+        .collect();
+    let abstention_rate = if generation_run && !unanswerable.is_empty() {
+        let abstained = unanswerable
+            .iter()
+            .filter(|q| q.outcome == "abstained")
+            .count();
+        Some(abstained as f64 / unanswerable.len() as f64)
+    } else {
+        None
+    };
+    let answered_but_unanswerable = unanswerable
+        .iter()
+        .filter(|q| q.outcome == "answered")
+        .count();
+
+    let mut per_kind = Vec::new();
+    for kind in [
+        EvalKind::Answerable,
+        EvalKind::MultiHop,
+        EvalKind::Unanswerable,
+    ] {
+        let group: Vec<&QuestionReport> = questions.iter().filter(|q| q.kind == kind).collect();
+        let gold_group: Vec<&QuestionReport> = group
+            .iter()
+            .filter(|q| !q.gold.is_empty())
+            .copied()
+            .collect();
+        per_kind.push(KindMetrics {
+            kind,
+            count: group.len(),
+            recall_at_5: mean(
+                &gold_group
+                    .iter()
+                    .filter_map(|q| q.recall_at_5)
+                    .collect::<Vec<_>>(),
+            ),
+            mrr: mean(
+                &gold_group
+                    .iter()
+                    .filter_map(|q| q.reciprocal_rank)
+                    .collect::<Vec<_>>(),
+            ),
+            context_precision_at_5: mean(
+                &gold_group
+                    .iter()
+                    .filter_map(|q| q.context_precision_at_5)
+                    .collect::<Vec<_>>(),
+            ),
+            answered: group.iter().filter(|q| q.outcome == "answered").count(),
+            abstained: group.iter().filter(|q| q.outcome == "abstained").count(),
+            errors: group.iter().filter(|q| q.outcome == "error").count(),
+        });
+    }
+
+    MetricsReport {
+        recall_at_5: recall,
+        mrr,
+        citation_validity,
+        faithfulness: None,
+        faithfulness_scored: 0,
+        faithfulness_unparsed: 0,
+        context_precision_at_5: context_precision,
+        abstention_rate,
+        answered_but_unanswerable,
+        errors,
+        per_kind,
+    }
+}
+
+/// Verdict from measured metrics and the partial flag: FAIL if any measured
+/// metric misses its gate; PASS only when faithfulness was measured and
+/// passes and the run was not partial. A partial run that otherwise passes
+/// is PARTIAL; faithfulness-unmeasured partial runs stay
+/// PARTIAL_FAITHFULNESS_NOT_MEASURED.
+fn eval_verdict(metrics: &MetricsReport, partial: bool) -> String {
+    let measured_fails = [
+        (metrics.recall_at_5, GATE_RECALL_AT_5),
+        (metrics.mrr, GATE_MRR),
+        (metrics.citation_validity, GATE_CITATION),
+        (metrics.faithfulness, GATE_FAITHFULNESS),
+        (metrics.abstention_rate, GATE_ABSTENTION),
+    ]
+    .iter()
+    .any(|(value, gate)| value.is_some_and(|v| v < *gate));
+    if measured_fails {
+        return VERDICT_FAIL.to_string();
+    }
+    if metrics.faithfulness.is_none() {
+        return VERDICT_PARTIAL.to_string();
+    }
+    if partial {
+        return VERDICT_PARTIAL_RUN.to_string();
+    }
+    VERDICT_PASS.to_string()
+}
+
+fn fmt_opt(value: Option<f64>) -> String {
+    value.map_or_else(|| "not_measured".to_string(), |v| format!("{v:.4}"))
+}
+
+fn md_escape(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace(['\n', '\r'], " ")
+}
+
+/// Render report.md: config block, metrics vs gate thresholds, per-kind
+/// breakdown, per-question rows.
+fn render_report_md(report: &EvalReport) -> String {
+    let cfg = &report.config;
+    let m = &report.metrics;
+    let mut out = String::new();
+    out.push_str("# inf eval report\n\n");
+    out.push_str(&format!("Verdict: **{}**\n\n", report.verdict));
+    out.push_str(&format!(
+        "Partial run (questions truncated): {}\n\n",
+        report.partial
+    ));
+
+    out.push_str("## Config\n\n");
+    out.push_str("| field | value |\n|---|---|\n");
+    let rows: Vec<(&str, String)> = vec![
+        ("golden", cfg.golden.clone().unwrap_or_default()),
+        ("corpus", cfg.corpus.clone().unwrap_or_default()),
+        (
+            "embedding_model",
+            cfg.embedding_model.clone().unwrap_or_default(),
+        ),
+        ("tokenizer", cfg.tokenizer.clone().unwrap_or_default()),
+        (
+            "chat_model",
+            cfg.chat_model.clone().unwrap_or_else(|| "none".to_string()),
+        ),
+        ("chunker", cfg.chunker.clone()),
+        ("limit", cfg.limit.to_string()),
+        ("ask_limit", cfg.ask_limit.to_string()),
+        ("ranking_limit", cfg.ranking_limit.to_string()),
+        ("instruction", cfg.instruction.clone()),
+        (
+            "rerank_model",
+            cfg.rerank_model
+                .clone()
+                .unwrap_or_else(|| "none".to_string()),
+        ),
+        ("rerank_pool", cfg.rerank_pool.to_string()),
+        ("mmr_lambda", format!("{}", cfg.mmr_lambda)),
+        ("skip_generation", cfg.skip_generation.to_string()),
+        (
+            "judge_model",
+            cfg.judge_model
+                .clone()
+                .unwrap_or_else(|| "none".to_string()),
+        ),
+        (
+            "judge_tokenizer",
+            cfg.judge_tokenizer.clone().unwrap_or_default(),
+        ),
+        (
+            "max_questions",
+            cfg.max_questions
+                .map_or_else(|| "none".to_string(), |n| n.to_string()),
+        ),
+        ("questions_total", cfg.questions_total.to_string()),
+        ("questions_run", cfg.questions_run.to_string()),
+    ];
+    for (key, value) in rows {
+        out.push_str(&format!("| {key} | {} |\n", md_escape(&value)));
+    }
+
+    out.push_str("\n## Metrics vs gate thresholds\n\n");
+    out.push_str("| metric | value | threshold | measured | pass |\n|---|---|---|---|---|\n");
+    let metric_rows: [(&str, Option<f64>, f64); 5] = [
+        ("recall@5", m.recall_at_5, GATE_RECALL_AT_5),
+        ("mrr", m.mrr, GATE_MRR),
+        (
+            "citation_validity (mechanical: answered with >=1 citation)",
+            m.citation_validity,
+            GATE_CITATION,
+        ),
+        ("faithfulness", m.faithfulness, GATE_FAITHFULNESS),
+        ("abstention_rate", m.abstention_rate, GATE_ABSTENTION),
+    ];
+    for (name, value, gate) in metric_rows {
+        let (measured, pass) = match value {
+            Some(v) => ("yes", if v >= gate { "yes" } else { "no" }),
+            None => ("no", "n/a"),
+        };
+        out.push_str(&format!(
+            "| {name} | {} | {gate:.2} | {measured} | {pass} |\n",
+            fmt_opt(value)
+        ));
+    }
+    out.push_str(&format!(
+        "| context_precision@5 (gold-based proxy, not gated) | {} | \u{2014} | {} | n/a |\n",
+        fmt_opt(m.context_precision_at_5),
+        if m.context_precision_at_5.is_some() {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
+    out.push_str(&format!(
+        "\nAnswered-but-unanswerable questions: {}\n",
+        m.answered_but_unanswerable
+    ));
+    out.push_str(&format!(
+        "Generation errors: {} (per-kind in breakdown below)\nFaithfulness: scored={} unparsed={} (denominator = answered questions; unparsed count 0.0)\n",
+        m.errors, m.faithfulness_scored, m.faithfulness_unparsed
+    ));
+
+    out.push_str("\n## Per-kind breakdown\n\n");
+    out.push_str(
+        "| kind | count | recall@5 | context_precision@5 | mrr | answered | abstained | errors |\n|---|---|---|---|---|---|---|---|\n",
+    );
+    for k in &m.per_kind {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            kind_label(k.kind),
+            k.count,
+            fmt_opt(k.recall_at_5),
+            fmt_opt(k.context_precision_at_5),
+            fmt_opt(k.mrr),
+            k.answered,
+            k.abstained,
+            k.errors
+        ));
+    }
+
+    out.push_str("\n## Per-question results\n\n");
+    out.push_str(
+        "| id | kind | outcome | recall@5 | rr | faithfulness | citations | answer |\n|---|---|---|---|---|---|---|---|\n",
+    );
+    for q in &report.questions {
+        let answer = q
+            .answer_text
+            .clone()
+            .unwrap_or_else(|| q.abstain_reason.clone().unwrap_or_default());
+        let answer: String = answer.chars().take(120).collect();
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            md_escape(&q.id),
+            kind_label(q.kind),
+            md_escape(&q.outcome),
+            fmt_opt(q.recall_at_5),
+            fmt_opt(q.reciprocal_rank),
+            fmt_opt(q.faithfulness),
+            q.citations.len(),
+            md_escape(&answer)
+        ));
+    }
+    out
+}
+
+/// Write `report.json` + `report.md` into `out_dir` (created if absent).
+fn write_report(out_dir: &Path, report: &EvalReport) -> Result<(), String> {
+    fs::create_dir_all(out_dir).map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
+    let json = serde_json::to_string_pretty(report)
+        .map_err(|e| format!("cannot serialise report: {e}"))?;
+    let json_path = out_dir.join("report.json");
+    fs::write(&json_path, format!("{json}\n"))
+        .map_err(|e| format!("cannot write {}: {e}", json_path.display()))?;
+    let md_path = out_dir.join("report.md");
+    fs::write(&md_path, render_report_md(report))
+        .map_err(|e| format!("cannot write {}: {e}", md_path.display()))?;
+    Ok(())
+}
+
+/// Print the stdout summary lines and map the verdict to the exit result:
+/// Ok only for PASS; FAIL/PARTIAL return a Message error (exit 1).
+fn finish_eval(report: &EvalReport) -> Result<(), CliError> {
+    let m = &report.metrics;
+    println!(
+        "eval: verdict={} partial={} questions={}/{}",
+        report.verdict, report.partial, report.config.questions_run, report.config.questions_total
+    );
+    println!(
+        "eval: recall@5={} mrr={} context_precision@5={} citation_validity={} faithfulness={} abstention_rate={} answered_but_unanswerable={} errors={}",
+        fmt_opt(m.recall_at_5),
+        fmt_opt(m.mrr),
+        fmt_opt(m.context_precision_at_5),
+        fmt_opt(m.citation_validity),
+        fmt_opt(m.faithfulness),
+        fmt_opt(m.abstention_rate),
+        m.answered_but_unanswerable,
+        m.errors
+    );
+    if report.verdict == VERDICT_PASS {
+        Ok(())
+    } else {
+        Err(CliError::Message(format!(
+            "eval verdict {} (see report.json/report.md)",
+            report.verdict
+        )))
+    }
+}
+
+fn abstain_reason_label(reason: AbstainReason) -> &'static str {
+    match reason {
+        AbstainReason::NoSources => "no_sources",
+        AbstainReason::NoValidCitations => "no_valid_citations",
+        AbstainReason::ModelAbstained => "model_abstained",
+    }
+}
+
+fn cmd_eval(args: &[String]) -> Result<(), CliError> {
+    let args = EvalArgs::parse(args).map_err(CliError::Usage)?;
+    if args.judge_report.is_some() {
+        cmd_eval_judge(&args)
+    } else {
+        cmd_eval_fresh(&args)
+    }
+}
+
+/// Resolve gold `(doc file name, ordinal)` references to stored chunk ids:
+/// look the document up by ingest map (falling back to
+/// `document_id_by_source_path` on `corpus_dir/doc`), then find the chunk
+/// with the matching ordinal.
+fn resolve_gold(
+    store: &RagStore,
+    doc_id_by_name: &HashMap<String, i64>,
+    corpus_dir: &Path,
+    refs: &[GoldChunkRef],
+) -> Result<Vec<i64>, CliError> {
+    let mut ids = Vec::with_capacity(refs.len());
+    for gold_ref in refs {
+        let source_path = corpus_dir.join(&gold_ref.doc);
+        let doc_id = match doc_id_by_name.get(&gold_ref.doc) {
+            Some(id) => Some(*id),
+            None => store
+                .document_id_by_source_path(&source_path.display().to_string())
+                .map_err(|e| e.to_string())
+                .map_err(CliError::from)?,
+        }
+        .ok_or_else(|| {
+            CliError::Message(format!(
+                "gold doc {:?} was not ingested from {}",
+                gold_ref.doc,
+                corpus_dir.display()
+            ))
+        })?;
+        let chunks = store
+            .chunks_for_doc(doc_id)
+            .map_err(|e| e.to_string())
+            .map_err(CliError::from)?;
+        let chunk = chunks
+            .iter()
+            .find(|c| c.ordinal == gold_ref.chunk)
+            .ok_or_else(|| {
+                CliError::Message(format!(
+                    "gold chunk {}#{} not found (doc has {} chunks)",
+                    gold_ref.doc,
+                    gold_ref.chunk,
+                    chunks.len()
+                ))
+            })?;
+        ids.push(chunk.id);
+    }
+    Ok(ids)
+}
+
+/// Fresh eval run: ingest the corpus into a fresh `OUT/index.sqlite`, run
+/// retrieval (+ generation unless skipped) for each golden question, and
+/// write OUT/report.json + report.md.
+fn cmd_eval_fresh(args: &EvalArgs) -> Result<(), CliError> {
+    let golden_path = args.golden.clone().expect("validated by parse");
+    let corpus_dir = args.corpus.clone().expect("validated by parse");
+    let embedding_model = args.embedding_model.clone().expect("validated by parse");
+    let tokenizer_path = args.tokenizer.clone().expect("validated by parse");
+    let out_dir = args.out.clone().expect("validated by parse");
+
+    let started = Instant::now();
+    let golden = load_golden(&golden_path)
+        .map_err(|e| format!("cannot load golden {}: {e}", golden_path.display()))
+        .map_err(CliError::from)?;
+    let questions_total = golden.questions.len();
+    let run_questions: Vec<_> = match args.max_questions {
+        Some(n) => golden.questions.iter().take(n).collect(),
+        None => golden.questions.iter().collect(),
+    };
+    let partial = run_questions.len() < questions_total;
+
+    if !corpus_dir.is_dir() {
+        return Err(CliError::Message(format!(
+            "corpus is not a directory: {}",
+            corpus_dir.display()
+        )));
+    }
+    // Corpus docs sorted by file name; unsupported files are skipped.
+    let mut corpus_files: Vec<PathBuf> = Vec::new();
+    let entries = fs::read_dir(&corpus_dir)
+        .map_err(|e| format!("cannot read corpus {}: {e}", corpus_dir.display()))
+        .map_err(CliError::from)?;
+    for entry in entries {
+        let entry = entry
+            .map_err(|e| format!("cannot read corpus entry: {e}"))
+            .map_err(CliError::from)?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        if SourceFormat::from_extension(ext).is_some() {
+            corpus_files.push(path);
+        } else {
+            eprintln!("eval: skipping unsupported corpus file {}", path.display());
+        }
+    }
+    corpus_files.sort_by_key(|p| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+
+    // Fresh index at exactly OUT/index.sqlite: refuse a directory there,
+    // delete a pre-existing file (and sqlite sidecars) first.
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("cannot create {}: {e}", out_dir.display()))
+        .map_err(CliError::from)?;
+    let db_path = out_dir.join("index.sqlite");
+    if db_path.is_dir() {
+        return Err(CliError::Message(format!(
+            "refusing to use {} as the eval index: it is a directory",
+            db_path.display()
+        )));
+    }
+    for candidate in [
+        db_path.clone(),
+        PathBuf::from(format!("{}-wal", db_path.display())),
+        PathBuf::from(format!("{}-shm", db_path.display())),
+        PathBuf::from(format!("{}-journal", db_path.display())),
+    ] {
+        if candidate.is_file() {
+            fs::remove_file(&candidate)
+                .map_err(|e| format!("cannot remove {}: {e}", candidate.display()))
+                .map_err(CliError::from)?;
+        }
+    }
+    let mut store = RagStore::open(&db_path)
+        .map_err(|e| format!("cannot open {}: {e}", db_path.display()))
+        .map_err(CliError::from)?;
+
+    let config = ChunkerConfig::default();
+    let chunker_str = format!(
+        "max_chars={};overlap_chars={}",
+        config.max_chars, config.overlap_chars
+    );
+    let model_id = embedding_model_id(&embedding_model);
+    let engine = Qwen3Engine::load(&embedding_model)
+        .map_err(|e| format!("cannot load {}: {e}", embedding_model.display()))
+        .map_err(CliError::from)?;
+    let tokenizer = TokenizerAdapter::from_file(&tokenizer_path)
+        .map_err(|e| format!("cannot load {}: {e}", tokenizer_path.display()))
+        .map_err(CliError::from)?;
+
+    let mut doc_id_by_name: HashMap<String, i64> = HashMap::new();
+    for path in &corpus_files {
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match ingest_one_file(
+            &mut store,
+            &engine,
+            &tokenizer,
+            &model_id,
+            &config,
+            &chunker_str,
+            path,
+        ) {
+            Ok(IngestOutcome::Inserted { doc_id, .. }) => {
+                doc_id_by_name.insert(file_name, doc_id);
+            }
+            Ok(IngestOutcome::SkippedDuplicate) => {
+                eprintln!("eval: skip (duplicate sha256) {}", path.display());
+            }
+            Err(message) => {
+                return Err(CliError::Message(message));
+            }
+        }
+    }
+
+    let ranking_limit = ranking_limit_for(args.limit);
+    // Reuse the ingest engine/tokenizer for retrieval (no second load).
+    let retriever = Retriever::from_loaded(
+        engine,
+        tokenizer,
+        model_id.clone(),
+        args.rerank_model.as_deref(),
+    )?;
+
+    // Chat generator loads lazily on the first question with sources
+    // (mirrors cmd_ask: no sources -> no model load).
+    let mut generator: Option<ChatGenerator> = None;
+
+    let mut question_reports: Vec<QuestionReport> = Vec::with_capacity(run_questions.len());
+    for q in &run_questions {
+        eprintln!("eval: {} ({})", q.id, q.question);
+        let gold_ids = if q.gold.is_empty() {
+            Vec::new()
+        } else {
+            resolve_gold(&store, &doc_id_by_name, &corpus_dir, &q.gold)?
+        };
+        let hits = retriever.retrieve(
+            &store,
+            &q.question,
+            &args.instruction,
+            ranking_limit,
+            args.rerank_pool,
+            args.mmr_lambda,
+        )?;
+        let hit_ids: Vec<i64> = hits.iter().map(|h| h.chunk_id).collect();
+        let (recall_q, rr_q, precision_q) = if gold_ids.is_empty() {
+            (None, None, None)
+        } else {
+            (
+                Some(recall_at_k(&hit_ids, &gold_ids, 5)),
+                Some(reciprocal_rank(&hit_ids, &gold_ids)),
+                Some(precision_at_k(&hit_ids, &gold_ids, 5)),
+            )
+        };
+        let mut report_q = QuestionReport {
+            id: q.id.clone(),
+            kind: q.kind,
+            question: q.question.clone(),
+            retrieved: hit_ids,
+            gold: gold_ids.clone(),
+            gold_chunks: q.gold.clone(),
+            outcome: "not_run".to_string(),
+            abstain_reason: None,
+            error: None,
+            answer_text: None,
+            citations: Vec::new(),
+            recall_at_5: recall_q,
+            context_precision_at_5: precision_q,
+            reciprocal_rank: rr_q,
+            faithfulness: None,
+            judge_raw: None,
+        };
+
+        if !args.skip_generation {
+            let ask_hits: Vec<HybridHit> = hits.iter().take(args.ask_limit).cloned().collect();
+            let ask_chunks = materialise_chunks(&store, &ask_hits)?;
+            if ask_chunks.is_empty() {
+                report_q.outcome = "abstained".to_string();
+                report_q.abstain_reason =
+                    Some(abstain_reason_label(AbstainReason::NoSources).to_string());
+            } else {
+                if generator.is_none() {
+                    let gen = ChatGenerator::load(
+                        args.chat_model.as_ref().expect("validated by parse"),
+                        args.chat_tokenizer.as_ref().expect("validated by parse"),
+                        220,
+                    )
+                    .map_err(CliError::from)?;
+                    generator = Some(gen);
+                }
+                let gen = generator.as_ref().expect("just loaded");
+                match answer_with_citations(gen, &q.question, &ask_chunks) {
+                    Ok(AnswerOutcome::Answered {
+                        text, citations, ..
+                    }) => {
+                        report_q.outcome = "answered".to_string();
+                        report_q.answer_text = Some(text);
+                        report_q.citations = citations
+                            .into_iter()
+                            .map(|(id, quote)| CitationEntry { id, quote })
+                            .collect();
+                    }
+                    Ok(AnswerOutcome::Abstained { reason }) => {
+                        report_q.outcome = "abstained".to_string();
+                        report_q.abstain_reason = Some(abstain_reason_label(reason).to_string());
+                    }
+                    Err(message) => {
+                        eprintln!("eval: generation failed for {}: {message}", q.id);
+                        report_q.outcome = "error".to_string();
+                        report_q.error = Some(message);
+                    }
+                }
+            }
+        }
+        question_reports.push(report_q);
+    }
+
+    let generation_run = !args.skip_generation;
+    let mut metrics = compute_metrics(&question_reports, generation_run);
+    metrics.faithfulness = None;
+    let verdict = eval_verdict(&metrics, partial);
+
+    let report = EvalReport {
+        version: 1,
+        partial,
+        verdict,
+        config: EvalConfigReport {
+            golden: Some(golden_path.display().to_string()),
+            corpus: Some(corpus_dir.display().to_string()),
+            embedding_model: Some(model_id),
+            tokenizer: Some(embedding_model_id(&tokenizer_path)),
+            chat_model: args.chat_model.as_ref().map(|p| embedding_model_id(p)),
+            chunker: chunker_str,
+            instruction: args.instruction.clone(),
+            limit: args.limit,
+            ranking_limit,
+            ask_limit: args.ask_limit,
+            rerank_model: args.rerank_model.as_ref().map(|p| embedding_model_id(p)),
+            rerank_pool: args.rerank_pool,
+            mmr_lambda: args.mmr_lambda,
+            skip_generation: args.skip_generation,
+            judge_model: None,
+            judge_tokenizer: None,
+            max_questions: args.max_questions,
+            questions_total,
+            questions_run: run_questions.len(),
+        },
+        metrics,
+        questions: question_reports,
+    };
+
+    write_report(&out_dir, &report).map_err(CliError::from)?;
+    eprintln!(
+        "eval: wrote report in {:.3} s",
+        started.elapsed().as_secs_f64()
+    );
+    finish_eval(&report)
+}
+
+/// Recompute aggregate/per-kind `errors` from the final per-question rows
+/// (count of rows with `error.is_some()`). Pure over the report value;
+/// called by the judge pass after scoring so judge generation errors are
+/// reflected in the rewritten aggregates (M1).
+fn recompute_error_counts(report: &mut EvalReport) {
+    report.metrics.errors = report
+        .questions
+        .iter()
+        .filter(|q| q.error.is_some())
+        .count();
+    for kind_metrics in &mut report.metrics.per_kind {
+        kind_metrics.errors = report
+            .questions
+            .iter()
+            .filter(|q| q.kind == kind_metrics.kind && q.error.is_some())
+            .count();
+    }
+}
+
+/// Judge pass: load a saved report, score every answered question with the
+/// judge chat model (seed 42 via `ChatGenerator`), and rewrite report
+/// JSON+MD with the faithfulness aggregate.
+fn cmd_eval_judge(args: &EvalArgs) -> Result<(), CliError> {
+    let judge_report_path = args.judge_report.clone().expect("validated by parse");
+    let judge_model = args.judge_model.clone().expect("validated by parse");
+    let judge_tokenizer = args.judge_tokenizer.clone().expect("validated by parse");
+
+    let raw = fs::read_to_string(&judge_report_path)
+        .map_err(|e| format!("cannot read {}: {e}", judge_report_path.display()))
+        .map_err(CliError::from)?;
+    let mut report: EvalReport = serde_json::from_str(&raw)
+        .map_err(|e| format!("cannot parse {}: {e}", judge_report_path.display()))
+        .map_err(CliError::from)?;
+
+    let generator = ChatGenerator::load(&judge_model, &judge_tokenizer, JUDGE_MAX_TOKENS)
+        .map_err(CliError::from)?;
+
+    // One slot per answered question; None = unparsed output or generation
+    // error, counted as 0.0 by faithfulness_mean (denominator = answered).
+    let mut scores: Vec<Option<f64>> = Vec::new();
+    for q in &mut report.questions {
+        if q.outcome != "answered" {
+            continue;
+        }
+        // Clear any stale score from a previous judge run: a failed or
+        // unparsed re-judge must not leave the old faithfulness in place.
+        q.faithfulness = None;
+        let Some(answer) = q.answer_text.clone() else {
+            scores.push(None);
+            continue;
+        };
+        let citations: Vec<(i64, String)> = q
+            .citations
+            .iter()
+            .map(|c| (c.id, c.quote.clone()))
+            .collect();
+        let prompt = build_judge_prompt(&q.question, &answer, &citations);
+        match generator.generate(&prompt) {
+            Ok(raw_score) => {
+                q.judge_raw = Some(raw_score.clone());
+                q.faithfulness = parse_judge_score(&raw_score);
+                if q.faithfulness.is_none() {
+                    eprintln!(
+                        "eval judge: no score parsed for {} (raw: {raw_score:?})",
+                        q.id
+                    );
+                }
+                scores.push(q.faithfulness);
+            }
+            Err(message) => {
+                eprintln!("eval judge: generation failed for {}: {message}", q.id);
+                q.error = Some(message);
+                scores.push(None);
+            }
+        }
+    }
+    let (faithfulness, scored, unparsed) = faithfulness_mean(&scores);
+    eprintln!(
+        "eval judge: scored {scored}/{} answered questions ({unparsed} unparsed, counted 0.0)",
+        scores.len()
+    );
+
+    report.metrics.faithfulness = if scores.is_empty() {
+        None
+    } else {
+        Some(faithfulness)
+    };
+    report.metrics.faithfulness_scored = scored;
+    report.metrics.faithfulness_unparsed = unparsed;
+    recompute_error_counts(&mut report);
+    report.config.judge_model = Some(embedding_model_id(&judge_model));
+    report.config.judge_tokenizer = Some(embedding_model_id(&judge_tokenizer));
+    report.verdict = eval_verdict(&report.metrics, report.partial);
+
+    // report.json + report.md are rewritten BESIDE the judged report.json
+    // regardless of --out (parser guarantees the file is named report.json).
+    let beside_dir = judge_report_path
+        .parent()
+        .map(Path::to_path_buf)
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| PathBuf::from("."));
+    write_report(&beside_dir, &report).map_err(CliError::from)?;
+    if let Some(out_dir) = &args.out {
+        if out_dir != &beside_dir {
+            write_report(out_dir, &report).map_err(CliError::from)?;
+        }
+    }
+    finish_eval(&report)
 }
 
 #[cfg(test)]
@@ -2110,5 +3438,492 @@ mod tests {
             argv.extend(strings(&[extra, bad]));
             assert!(AskArgs::parse(&argv).is_err(), "extra {extra}");
         }
+    }
+
+    fn eval_fresh_base() -> Vec<String> {
+        strings(&[
+            "--golden",
+            "eval/golden.json",
+            "--corpus",
+            "eval/corpus",
+            "--embedding-model",
+            "emb.gguf",
+            "--tokenizer",
+            "tok.json",
+            "--out",
+            "eval/reports",
+        ])
+    }
+
+    #[test]
+    fn eval_args_skip_generation_needs_no_chat_model() {
+        let mut argv = eval_fresh_base();
+        argv.push("--skip-generation".to_string());
+        let parsed = EvalArgs::parse(&argv).unwrap();
+        assert!(parsed.skip_generation);
+        assert_eq!(parsed.limit, 8);
+        assert_eq!(parsed.ask_limit, 4);
+    }
+
+    #[test]
+    fn eval_args_full_mode_requires_chat_model_and_out() {
+        // Missing chat model without --skip-generation.
+        assert!(EvalArgs::parse(&eval_fresh_base()).is_err());
+        // Missing --out.
+        let mut argv = strings(&[
+            "--golden",
+            "g.json",
+            "--corpus",
+            "c",
+            "--embedding-model",
+            "e.gguf",
+            "--tokenizer",
+            "t.json",
+            "--chat-model",
+            "c.gguf",
+            "--chat-tokenizer",
+            "ct.json",
+        ]);
+        assert!(EvalArgs::parse(&argv).is_err());
+        // Happy full mode.
+        argv.extend(strings(&["--out", "o", "--max-questions", "6"]));
+        let parsed = EvalArgs::parse(&argv).unwrap();
+        assert_eq!(parsed.max_questions, Some(6));
+    }
+
+    #[test]
+    fn eval_args_judge_mode_rules() {
+        let judge = strings(&[
+            "--judge-report",
+            "eval/reports/report.json",
+            "--judge-model",
+            "j.gguf",
+            "--judge-tokenizer",
+            "jt.json",
+        ]);
+        assert!(EvalArgs::parse(&judge).is_ok());
+        // --skip-generation + --judge-report combo rejected.
+        let mut argv = judge.clone();
+        argv.push("--skip-generation".to_string());
+        assert!(EvalArgs::parse(&argv).is_err());
+        // Judge report without judge model rejected.
+        assert!(EvalArgs::parse(&strings(&["--judge-report", "r.json"])).is_err());
+        // Judge model without judge report rejected (separate pass only).
+        let mut argv = eval_fresh_base();
+        argv.push("--skip-generation".to_string());
+        argv.extend(strings(&["--judge-model", "j.gguf"]));
+        assert!(EvalArgs::parse(&argv).is_err());
+        // Fresh-only flags combined with judge report rejected.
+        let mut argv = judge.clone();
+        argv.extend(strings(&["--golden", "g.json"]));
+        assert!(EvalArgs::parse(&argv).is_err());
+        // Presence-tracked fresh-run flags rejected in judge mode (G4).
+        for extra in [
+            strings(&["--limit", "3"]),
+            // Explicit default value: presence, not value, is rejected (M2).
+            strings(&["--limit", "8"]),
+            strings(&["--ask-limit", "2"]),
+            strings(&["--instruction", "x"]),
+            strings(&["--rerank-model", "r.gguf"]),
+            strings(&["--rerank-pool", "10"]),
+            strings(&["--mmr-lambda", "0.5"]),
+        ] {
+            let mut argv = judge.clone();
+            argv.extend(extra);
+            let err = EvalArgs::parse(&argv).unwrap_err();
+            assert!(err.contains("judge mode"), "{err}");
+        }
+        // Judge report file must be named report.json (G4b).
+        let bad_name = strings(&[
+            "--judge-report",
+            "eval/reports/my-report.json",
+            "--judge-model",
+            "j.gguf",
+            "--judge-tokenizer",
+            "jt.json",
+        ]);
+        let err = EvalArgs::parse(&bad_name).unwrap_err();
+        assert!(err.contains("report.json"), "{err}");
+    }
+
+    #[test]
+    fn eval_args_bad_values_rejected() {
+        for extra in [
+            strings(&["--limit", "0"]),
+            strings(&["--ask-limit", "0"]),
+            strings(&["--rerank-pool", "0"]),
+            strings(&["--mmr-lambda", "1.5"]),
+            strings(&["--max-questions", "0"]),
+            strings(&["--nope"]),
+        ] {
+            let mut argv = eval_fresh_base();
+            argv.push("--skip-generation".to_string());
+            argv.extend(extra);
+            assert!(EvalArgs::parse(&argv).is_err(), "{argv:?}");
+        }
+        // Missing --golden in fresh mode.
+        let argv = strings(&[
+            "--corpus",
+            "c",
+            "--embedding-model",
+            "e.gguf",
+            "--tokenizer",
+            "t.json",
+            "--out",
+            "o",
+            "--skip-generation",
+        ]);
+        assert!(EvalArgs::parse(&argv).is_err());
+    }
+
+    #[test]
+    fn eval_verdict_partial_without_faithfulness_and_fail_on_miss() {
+        let base = MetricsReport {
+            recall_at_5: Some(0.9),
+            mrr: Some(0.8),
+            citation_validity: Some(1.0),
+            faithfulness: None,
+            faithfulness_scored: 0,
+            faithfulness_unparsed: 0,
+            context_precision_at_5: Some(0.5),
+            abstention_rate: Some(0.9),
+            answered_but_unanswerable: 0,
+            errors: 0,
+            per_kind: Vec::new(),
+        };
+        assert_eq!(eval_verdict(&base, false), VERDICT_PARTIAL);
+        // Partial + faithfulness-unmeasured stays PARTIAL_FAITHFULNESS_NOT_MEASURED.
+        assert_eq!(eval_verdict(&base, true), VERDICT_PARTIAL);
+        let mut judged = base.clone();
+        judged.faithfulness = Some(0.9);
+        assert_eq!(eval_verdict(&judged, false), VERDICT_PASS);
+        // Partial runs can never PASS (G5).
+        assert_eq!(eval_verdict(&judged, true), VERDICT_PARTIAL_RUN);
+        let mut misses = judged.clone();
+        misses.faithfulness = Some(0.5);
+        assert_eq!(eval_verdict(&misses, false), VERDICT_FAIL);
+        assert_eq!(eval_verdict(&misses, true), VERDICT_FAIL);
+        let mut low_recall = base;
+        low_recall.recall_at_5 = Some(0.5);
+        assert_eq!(eval_verdict(&low_recall, false), VERDICT_FAIL);
+        // Context precision is not gated: low precision alone never FAILs.
+        let mut low_precision = judged.clone();
+        low_precision.context_precision_at_5 = Some(0.0);
+        assert_eq!(eval_verdict(&low_precision, false), VERDICT_PASS);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn qrow(
+        id: &str,
+        kind: EvalKind,
+        gold: Vec<i64>,
+        outcome: &str,
+        recall: Option<f64>,
+        rr: Option<f64>,
+        precision: Option<f64>,
+        citations: usize,
+    ) -> QuestionReport {
+        QuestionReport {
+            id: id.to_string(),
+            kind,
+            question: format!("q {id}"),
+            retrieved: Vec::new(),
+            gold,
+            gold_chunks: Vec::new(),
+            outcome: outcome.to_string(),
+            abstain_reason: None,
+            error: None,
+            answer_text: None,
+            citations: (0..citations)
+                .map(|i| CitationEntry {
+                    id: i as i64 + 1,
+                    quote: "quote".to_string(),
+                })
+                .collect(),
+            recall_at_5: recall,
+            context_precision_at_5: precision,
+            reciprocal_rank: rr,
+            faithfulness: None,
+            judge_raw: None,
+        }
+    }
+
+    #[test]
+    fn compute_metrics_hand_computed_macro() {
+        let rows = vec![
+            // Answerable, full hit, answered with citation.
+            qrow(
+                "q1",
+                EvalKind::Answerable,
+                vec![10],
+                "answered",
+                Some(1.0),
+                Some(1.0),
+                Some(1.0),
+                1,
+            ),
+            // Multi-hop partial: 1/2 gold -> recall 0.5.
+            qrow(
+                "q2",
+                EvalKind::MultiHop,
+                vec![20, 21],
+                "answered",
+                Some(0.5),
+                Some(0.5),
+                Some(0.2),
+                1,
+            ),
+            // Unanswerable abstained: excluded from recall/MRR/precision.
+            qrow(
+                "q3",
+                EvalKind::Unanswerable,
+                vec![],
+                "abstained",
+                None,
+                None,
+                None,
+                0,
+            ),
+            // Answerable generation error: counted in errors, excluded from
+            // the citation denominator.
+            qrow(
+                "q4",
+                EvalKind::Answerable,
+                vec![30],
+                "error",
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+                0,
+            ),
+        ];
+        let m = compute_metrics(&rows, true);
+        // Macro over q1,q2,q4: recall (1+0.5+0)/3, mrr same, precision (1+0.2+0)/3.
+        assert!((m.recall_at_5.unwrap() - 0.5).abs() < 1e-12, "{m:?}");
+        assert!((m.mrr.unwrap() - 0.5).abs() < 1e-12);
+        assert!((m.context_precision_at_5.unwrap() - 0.4).abs() < 1e-12);
+        // Citation validity over answered only (q1,q2): 2/2.
+        assert_eq!(m.citation_validity, Some(1.0));
+        assert_eq!(m.abstention_rate, Some(1.0));
+        assert_eq!(m.answered_but_unanswerable, 0);
+        assert_eq!(m.errors, 1);
+        let ans = m
+            .per_kind
+            .iter()
+            .find(|k| k.kind == EvalKind::Answerable)
+            .unwrap();
+        assert_eq!((ans.count, ans.errors, ans.answered), (2, 1, 1));
+        assert_eq!(ans.recall_at_5, Some(0.5));
+        let mh = m
+            .per_kind
+            .iter()
+            .find(|k| k.kind == EvalKind::MultiHop)
+            .unwrap();
+        assert_eq!(mh.recall_at_5, Some(0.5));
+        assert_eq!(mh.context_precision_at_5, Some(0.2));
+        let un = m
+            .per_kind
+            .iter()
+            .find(|k| k.kind == EvalKind::Unanswerable)
+            .unwrap();
+        assert_eq!(un.recall_at_5, None);
+        assert_eq!(un.abstained, 1);
+        // Retrieval-only: generation metrics unmeasured.
+        let m2 = compute_metrics(&rows, false);
+        assert_eq!(m2.citation_validity, None);
+        assert_eq!(m2.abstention_rate, None);
+        assert_eq!(m2.errors, 1);
+    }
+
+    #[test]
+    fn compute_metrics_empty_is_all_null() {
+        let m = compute_metrics(&[], true);
+        assert_eq!(m.recall_at_5, None);
+        assert_eq!(m.mrr, None);
+        assert_eq!(m.context_precision_at_5, None);
+        assert_eq!(m.citation_validity, None);
+        assert_eq!(m.abstention_rate, None);
+        assert_eq!(m.errors, 0);
+        assert!(m
+            .per_kind
+            .iter()
+            .all(|k| k.count == 0 && k.recall_at_5.is_none()));
+    }
+
+    #[test]
+    fn resolve_gold_against_in_memory_store() {
+        let store = RagStore::open_in_memory().unwrap();
+        let draft = |text: &str| inf_rag::ChunkDraft {
+            heading_path: String::new(),
+            text: text.to_string(),
+            contextual_text: text.to_string(),
+        };
+        let corpus = Path::new("eval/corpus");
+        let source_path = corpus.join("fab.md").display().to_string();
+        let doc_id = store
+            .insert_document(
+                "T",
+                &source_path,
+                "md",
+                "sha-fab",
+                &[draft("zero"), draft("one"), draft("two")],
+            )
+            .unwrap();
+        let chunks = store.chunks_for_doc(doc_id).unwrap();
+        let by_name = HashMap::from([("fab.md".to_string(), doc_id)]);
+        let ids = resolve_gold(
+            &store,
+            &by_name,
+            corpus,
+            &[
+                GoldChunkRef {
+                    doc: "fab.md".to_string(),
+                    chunk: 1,
+                },
+                GoldChunkRef {
+                    doc: "fab.md".to_string(),
+                    chunk: 2,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(ids, vec![chunks[1].id, chunks[2].id]);
+        // Missing ordinal -> Err naming the gold ref.
+        let err = resolve_gold(
+            &store,
+            &by_name,
+            corpus,
+            &[GoldChunkRef {
+                doc: "fab.md".to_string(),
+                chunk: 9,
+            }],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, CliError::Message(ref msg) if msg.contains("fab.md#9")),
+            "{err:?}"
+        );
+        // Missing doc -> Err.
+        assert!(resolve_gold(
+            &store,
+            &by_name,
+            corpus,
+            &[GoldChunkRef {
+                doc: "nope.md".to_string(),
+                chunk: 0,
+            }],
+        )
+        .is_err());
+        // Source-path fallback (empty map) also resolves.
+        let ids = resolve_gold(
+            &store,
+            &HashMap::new(),
+            corpus,
+            &[GoldChunkRef {
+                doc: "fab.md".to_string(),
+                chunk: 0,
+            }],
+        )
+        .unwrap();
+        assert_eq!(ids, vec![chunks[0].id]);
+    }
+    #[test]
+    fn ranking_limit_for_raises_below_five() {
+        assert_eq!(ranking_limit_for(3), 5);
+        assert_eq!(ranking_limit_for(5), 5);
+        assert_eq!(ranking_limit_for(8), 8);
+        assert_eq!(ranking_limit_for(0), 5);
+    }
+
+    #[test]
+    fn recompute_error_counts_matches_rows() {
+        let mut rows = vec![
+            qrow(
+                "q1",
+                EvalKind::Answerable,
+                vec![10],
+                "answered",
+                Some(1.0),
+                Some(1.0),
+                Some(1.0),
+                1,
+            ),
+            qrow(
+                "q2",
+                EvalKind::Answerable,
+                vec![11],
+                "error",
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+                0,
+            ),
+            qrow(
+                "q3",
+                EvalKind::MultiHop,
+                vec![20, 21],
+                "error",
+                Some(0.5),
+                Some(0.5),
+                Some(0.2),
+                0,
+            ),
+            qrow(
+                "q4",
+                EvalKind::Unanswerable,
+                vec![],
+                "abstained",
+                None,
+                None,
+                None,
+                0,
+            ),
+        ];
+        rows[1].error = Some("judge generation failed".to_string());
+        rows[2].error = Some("generation failed".to_string());
+        let mut report = EvalReport {
+            version: 1,
+            partial: false,
+            verdict: "FAIL".to_string(),
+            config: EvalConfigReport {
+                golden: None,
+                corpus: None,
+                embedding_model: None,
+                tokenizer: None,
+                chat_model: None,
+                chunker: "max_chars=1400;overlap_chars=180".to_string(),
+                instruction: String::new(),
+                limit: 8,
+                ranking_limit: 8,
+                ask_limit: 4,
+                rerank_model: None,
+                rerank_pool: 30,
+                mmr_lambda: 0.7,
+                skip_generation: false,
+                judge_model: None,
+                judge_tokenizer: None,
+                max_questions: None,
+                questions_total: rows.len(),
+                questions_run: rows.len(),
+            },
+            metrics: compute_metrics(&rows, true),
+            questions: rows,
+        };
+        // Stale aggregates start wrong on purpose.
+        report.metrics.errors = 99;
+        recompute_error_counts(&mut report);
+        assert_eq!(report.metrics.errors, 2);
+        let by_kind = |kind: EvalKind| {
+            report
+                .metrics
+                .per_kind
+                .iter()
+                .find(|k| k.kind == kind)
+                .unwrap()
+                .errors
+        };
+        assert_eq!(by_kind(EvalKind::Answerable), 1);
+        assert_eq!(by_kind(EvalKind::MultiHop), 1);
+        assert_eq!(by_kind(EvalKind::Unanswerable), 0);
     }
 }

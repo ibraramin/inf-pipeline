@@ -1,54 +1,48 @@
 # Active context
 
-Updated: 2026-12-10 (Session 21, P6b increment 1 landed; golden set + eval next)
+Updated: 2026-12-10 (Session 21, P6b increment 2 landed; P6 closeout pending full run)
 
 ## Current task
 
-**P6b in progress. Increment 1 committed this checkpoint:
-structured citations + `inf ask` (mechanical quote validation
-with min-substance, sentence filtering, typed abstention).
-Smoke honesty on record: sourdough query abstains (0.8B format
-non-compliance, validation held); chess query answers with a
-verbatim-but-irrelevant multi-word quote (entailment residual
-→ eval increment). Workspace gate 265. Next: golden set +
-`inf eval` to close the P6 gate.**
+**P6b increment 2 committed this checkpoint: golden set
+(25 docs / 45 questions) + `inf eval` runner. Retrieval-only
+full run: recall@5 0.9722, MRR 0.8542 (both above roadmap
+gate); context precision@5 (gold proxy) 0.2389. Generation
+metrics + faithfulness pending the full closeout run.
+Workspace gate 284.**
 
 ## Recent decisions
 
-- Audit (ADR 0018): TTFT → stretch, ≈35 sessions, counter 0.
-- P6a (incr1–3): ingest/chunk/store, embedding wiring +
-  hybrid RRF, rerank+MMR opt-in (latency BENCHMARKS-labelled).
-- P6b incr1: citations limited to kept-sentence ids; invalid
-  inline ids stripped; seed pinned 42 (documented vs cmd_run
-  default); mechanical validity ≠ entailment — faithfulness
-  measured only in eval increment. Panels closed incr1
-  zero blockers (R1 adjudicated residual out of scope).
+- Audit (ADR 0018, `6a9f55c`): TTFT → stretch, ≈35 sessions.
+- P6a incr1–3 (`7e5b756`, `179d760`, `6ca019e`): library,
+  embedding wiring + RRF, rerank+MMR opt-in.
+- P6b incr1 (`6bd632b`): structured citations + `inf ask`;
+  smoke honesty on record (abstention on format, chess
+  entailment residual → eval).
+- P6b incr2 (this commit): eval verdicts PASS/FAIL/PARTIAL/
+  PARTIAL_FAITHFULNESS_NOT_MEASURED, partial never PASS;
+  faithfulness denominator = answered (unparsed=0); judge
+  must be larger pinned model (none pinned; 0.8B self-judge
+  invalid per README). Panels closed zero blockers.
 
 ## In progress
 
-- Nothing between increments; P6b increment 2 (golden set +
-  `inf eval`) is next.
+- P6 closeout sequenced next: full generation eval run
+  (background, ~45 questions) → committed report; founder
+  decisions on judge pinning + PDF/DOCX disposition.
 
 ## Next
 
-1. Golden set under `eval/` (25 licence-clean authored docs —
-   MD/TXT/HTML unless PDF/DOCX sub-decision taken; 30–60
-   questions ~60/20/20 answerable/multi-hop/unanswerable
-   with gold chunk labels per ADR 0004).
-2. `inf eval`: index golden corpus, run retrieval+ask per
-   question, judge-free metrics (recall@5, MRR, citation
-   validity mechanical, abstention) → `eval/reports/`;
-   4B-judge faithfulness only if judge pinned, else flagged
-   not-measured. Roadmap P6 gate at end.
+1. Full `inf eval` generation run → `eval/reports/` commit.
+2. Founder: pin Qwen3.5-2B judge (+sha/fetch) and judge pass,
+   or waive faithfulness via ADR; PDF/DOCX parsers or
+   deferral ADR. Then P6 gate verdict recorded; P7 next.
 
 ## Blockers
 
-- None for P6b incr2 start. Carried: weakest-assumption now
-  measured by eval (recall/citation/abstention judge-free;
-  faithfulness needs judge pin decision); 0.8B format
-  compliance low (abstention-heavy — eval will quantify);
-  rerank CPU latency opt-in; combining-mark FTS residual;
-  TTFT deferred; P5 limits → P8.
-- Evidence: `/var/tmp/opencode/p6b1/` (tests-r2 101,
-  smoke-r2 both ask outcomes, task-gate 265), `p6a3/`,
-  `p6a2/`, `p6a1/`, `p6/`.
+- None for closeout run start. Open gate items: faithfulness
+  unmeasured, PDF/DOCX unimplemented (both founder-disposition
+  at closeout, honestly recorded — not silently dropped).
+- Evidence: `/var/tmp/opencode/p6b2/` (tests-r3 120,
+  task-gate 284), `/var/tmp/opencode/evaldev1|evaldev2/`
+  (retrieval reports), `p6b1/`, `p6a3/`, `p6a2/`, `p6a1/`, `p6/`.

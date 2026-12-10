@@ -6,6 +6,24 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 21, P6b increment 2: golden set + inf eval)
+
+- `eval/corpus/` (25 authored licence-clean docs: 17 MD /
+  4 TXT / 4 HTML) + `eval/golden.json` (45 questions =
+  27 answerable / 9 multi_hop / 9 unanswerable, gold chunk
+  ordinals verified against dumped chunk texts).
+- `inf eval`: fresh-index build, retrieval metrics
+  (recall@5 0.9722, MRR 0.8542 — both above roadmap gate;
+  gold-based context precision@5 0.2389 proxy, non-gated),
+  optional generation phase (citation validity mechanical,
+  abstention on unanswerable), optional judge scoring pass
+  (`--judge-report`) requiring a larger pinned judge
+  (none pinned yet — faithfulness not_measured, verdict
+  PARTIAL). Reports JSON+MD under `eval/reports/` at closeout
+  run. PDF/DOCX ingestion NOT implemented (founder
+  disposition pending at P6 closeout). 120 rag+cli tests;
+  workspace gate 284.
+
 ### Added (Session 21, P6b increment 1: structured citations + inf ask)
 
 - `inf-rag::cite`: answer prompt (numbered sources, delimited

@@ -419,6 +419,22 @@ impl RagStore {
         Ok(title)
     }
 
+    /// Id of a document by its recorded `source_path`, if present. When
+    /// several documents share a source path (re-ingested under a new
+    /// sha256), the lowest id wins. (Needed by `inf eval` to resolve gold
+    /// `(doc, ordinal)` references to stored chunk ids.)
+    pub fn document_id_by_source_path(&self, source_path: &str) -> Result<Option<i64>, StoreError> {
+        let id = self
+            .conn
+            .query_row(
+                "SELECT id FROM documents WHERE source_path = ?1 ORDER BY id ASC LIMIT 1",
+                params![source_path],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(id)
+    }
+
     /// Record (or replace) a manifest key/value pair.
     pub fn set_manifest(&self, key: &str, value: &str) -> Result<(), StoreError> {
         self.conn.execute(
@@ -868,6 +884,17 @@ mod tests {
             Some("My Title")
         );
         assert_eq!(store.document_title(999_999).unwrap(), None);
+    }
+
+    #[test]
+    fn document_id_by_source_path_lookup() {
+        let (store, doc_id, _ids) = sample_store();
+        assert_eq!(
+            store.document_id_by_source_path("guide.md").unwrap(),
+            Some(doc_id)
+        );
+        assert_eq!(store.document_id_by_source_path("nope.md").unwrap(), None);
+        assert_eq!(store.document_id_by_source_path("").unwrap(), None);
     }
 
     fn document_count(store: &RagStore) -> i64 {

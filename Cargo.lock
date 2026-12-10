@@ -880,6 +880,7 @@ version = "0.1.0"
 dependencies = [
  "inf-engine",
  "inf-rag",
+ "serde",
  "serde_json",
 ]
 
@@ -904,6 +905,8 @@ version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
  "rusqlite",
+ "serde",
+ "serde_json",
  "sha2",
 ]
 

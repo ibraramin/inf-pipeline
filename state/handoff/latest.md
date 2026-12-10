@@ -1,110 +1,119 @@
-# Session handoff — 2026-12-10 (Session 21 checkpoint 4: P6b increment 1)
+# Session handoff — 2026-12-10 (Session 21 checkpoint 5: P6b increment 2)
 
 ## Objective
 
-Land P6b increment 1 of Option A: structured citation-grounded
-answering in `inf-rag` (prompt builder, tolerant parser,
-mechanical quote validation, sentence filtering, typed
-abstention) plus `inf ask` CLI over the P6a retrieval path,
-with honest real-model smoke outcomes recorded.
+Land P6b increment 2: the golden set (25 authored docs, 45
+questions with gold chunk labels) and the `inf eval` runner
+(retrieval metrics, generation-phase citation/abstention
+metrics, optional judge scoring pass), panel-gated, with
+retrieval-only full-run evidence. P6 closeout (full
+generation run + judge/PDF-DOCX dispositions) is sequenced
+immediately after this commit.
 
 ## Phase
 
-**P6b in progress — increment 1 landed (Session 21).**
+**P6b in progress — increments 1–2 landed; P6 closeout pending.**
 Commits: `dd5617b` (S20), `6a9f55c` (audit), `7e5b756`
-(P6a1), `179d760` (P6a2), `6ca019e` (P6a3), this incr1
-commit (git log). Tree clean after. `sessions_completed=20`
-(S21 in progress), counter 0.
+(P6a1), `179d760` (P6a2), `6ca019e` (P6a3), `6bd632b`
+(P6b1), this incr2 commit (git log). Tree clean after.
+`sessions_completed=20` (S21 in progress), counter 0.
 
 ## Decisions made
 
-- **Validation contract:** quote valid iff whitespace-normalised
-  verbatim substring of cited chunk AND (≥2 tokens OR contains
-  ASCII digit). Closes one-word trivia ("France"); does NOT
-  guarantee entailment (multi-word irrelevant quotes pass —
-  documented in cite.rs; faithfulness is eval/judge metric
-  per ADR 0004 #6/#10, adjudicated by R1+fresh+Q1).
-- **Filtering:** kept sentences cite ≥1 valid id; invalid
-  inline ids stripped from kept text; citations = valid
-  (id, quote) pairs for kept sentences. Abstention reasons:
-  NoSources (generator not called) / NoValidCitations /
-  ModelAbstained. `dropped_sentences` surfaced via CLI stderr.
-- **Prompt:** numbered delimited sources (data-not-instructions
-  line), few-shot EXAMPLE with dummy ids 9001/9002, SUPPORT
-  verbatim-copy demand. Generator seed pinned 42 in ask
-  (cmd_run default differs — corrected in comments/help).
-- **Panels:** round1 R1 major (trivial quote) + Q1 (inline
-  ids) + Q2 (seed claim) fixed F1–F9; reruns R1
-  APPROVE_WITH_NOTES, Q1/Q2 APPROVED, fresh
-  APPROVE_WITH_NOTES; zero blockers. Residuals recorded:
-  `[2],.` punctuation artefact (cosmetic), comma-packed
-  `[2, 99]` markers retained (outside instructed format),
-  bracketed-quote truncation in tolerant SUPPORT parse
-  (verbatim check still applies), retrieval-score abstention
-  gate deferred to eval (uncalibrated without golden set).
+- **Golden set:** 25 original licence-clean docs (17 MD /
+  4 TXT / 4 HTML, 535–758 words); 45 questions (27
+  answerable / 9 multi_hop / 9 unanswerable ≈ 60/20/20 per
+  ADR 0004) with gold (doc, chunk-ordinal) labels verified
+  against dumped chunk texts under default chunker.
+- **Metrics:** recall@5 (macro, multi-hop partial credit)
+  and MRR over answerable+multi_hop; context precision@5
+  gold-based proxy (non-gated); citation validity =
+  answered-with-≥1-citation ÷ answered (mechanical, labelled);
+  abstention over unanswerable with answered-but-unanswerable
+  counted explicitly; faithfulness only via judge pass with
+  denominator = answered (unparsed/error = 0, counts recorded).
+  Verdicts PASS/FAIL/PARTIAL/PARTIAL_FAITHFULNESS_NOT_MEASURED;
+  partial runs can never PASS.
+- **Judge:** must be a larger pinned model; none pinned yet
+  (0.8B self-judge explicitly invalid in README). Pinning
+  manifest-optional Qwen3.5-2B + judge pass is a closeout
+  founder decision. **PDF/DOCX:** NOT implemented; honest
+  README/handoff recording, founder disposition at closeout
+  (build parsers vs deferral ADR) — not silently dropped.
+- **Panels:** incr2 round1 R1 APPROVE_WITH_NOTES, R2/Q1/Q2
+  findings → fix G1–G8 + micro (judge-error accounting);
+  reruns all APPROVE-family, Q1 APPROVED-for-increment with
+  closeout list (judge pin, full-run report, PDF/DOCX
+  disposition). Zero blockers for this commit.
 
 ## Verification
 
 | Claim | Command | Observed |
 |---|---|---|
-| rag+cli tests (final) | `cargo test -p inf-rag -p inf-cli` (`/var/tmp/opencode/p6b1/tests-r2.txt`) | exit 0; **101 passed**, 0 failed |
-| Workspace gate | `scripts/gates/task-gate.sh "cargo test --workspace" "cargo fmt --all -- --check" "cargo clippy --workspace --all-targets -- -D warnings"` (`/var/tmp/opencode/p6b1/task-gate.txt`) | OK 3/3 exit 0; **265 passed** in-log |
-| Real-model ask smoke | `scripts/rag-smoke.sh` orchestrator reruns (`smoke.txt`, `smoke-r2.txt`) | PASS structural: sourdough ABSTAINS (`ask: abstained (no valid citations)`); chess answers `France won the 1820 chess championship [6]` + verbatim-irrelevant quote — recorded honestly in BENCHMARKS/smoke comment, NOT claimed correct |
-| Limit-0 ask shortcut | retained `/var/tmp/opencode/p6b1/limit0-ask.txt` | `ask-limit0 exit=0`, instant, nonexistent rerank path never opened |
-| Wrong-arch rerank (incr3 carry) | retained `/var/tmp/opencode/p6a3/wrong-arch.txt` | exit 1 clean unsupported-architecture error |
-| Scope | `git status --short` pre-commit | incr1: cite.rs, rag lib.rs, cli main.rs, smoke script + docs/state/changelog. No engine/store-schema/server edits |
-| Panel | 4 lanes + reruns + fresh | Closed zero blockers (see Decisions) |
+| rag+cli tests (final) | `cargo test -p inf-rag -p inf-cli` (`/var/tmp/opencode/p6b2/tests-r3.txt`) | exit 0; **120 passed**, 0 failed |
+| Workspace gate | `scripts/gates/task-gate.sh "cargo test --workspace" "cargo fmt --all -- --check" "cargo clippy --workspace --all-targets -- -D warnings"` (`/var/tmp/opencode/p6b2/task-gate.txt`) | OK 3/3 exit 0; **284 passed** in-log |
+| Retrieval metrics (full 45, generation skipped) | fixer run `/var/tmp/opencode/evaldev1/report.json` + orchestrator-visible rerun `/var/tmp/opencode/evaldev2/report.json` | recall@5 **0.9722**, MRR **0.8542**, context_precision@5 **0.2389**, errors 0; verdict PARTIAL_FAITHFULNESS_NOT_MEASURED exit 1 (by design). Independently recomputed by Q2/R1 lanes (35/36, 30.75/36, 8.6/36) |
+| Gold ordinals | Q2 spot-checks vs `evaldev1/index.sqlite` chunk texts | q01/q25/q36 gold passages verified in dumped chunks |
+| Judge-mode contract | retained `/var/tmp/opencode/p6b2/judge-reject.txt` | fresh flags rejected exit 2 naming `--limit` |
+| Scope | `git status --short` pre-commit | incr2: rag eval/lib/store-read/Cargo, cli main/Cargo, eval/**, lock + docs/state. No engine/server/schema edits |
+| Panels | 4 lanes + reruns + fresh | Closed zero blockers for increment (see Decisions) |
 | Screenshot gate | — | N/A: no UI change |
-| JSON validity | `python3 -m json.tool state/session-state.json` | Valid (pre-commit) |
+| JSON validity | `python3 -m json.tool` on session-state + golden.json via loader tests | Valid |
 
 ## Risks and blockers
 
-- **Weakest assumption now measurable:** 0.8B format
-  compliance was 0/1 answerable in smoke (abstention-heavy);
-  golden-set eval will quantify answer/abstain rates —
-  expect tuning round (prompt format, retrieval thresholds,
-  maybe paraphrase queries per ADR 0004#4).
-- Entailment gap: irrelevant-but-verbatim quotes pass
-  mechanical validation (chess case). Eval faithfulness
-  (judge) + abstention-on-unanswerable are the measuring
-  instruments; a retrieval-score gate may follow from data.
-- Judge model for faithfulness not pinned (manifest optional
-  Qwen3.5-2B sha null; ADR says 4B dev-time) — incr2 must
-  pin-or-flag explicitly, not silently drop the gate item.
-- PDF/DOCX sub-decision open (licence-safe extractors).
-- Carried: rerank latency opt-in; community reranker pin;
-  combining-mark FTS residual; TTFT deferred; P5 limits → P8.
+- **P6 gate not yet closable:** faithfulness unmeasured (no
+  judge pinned), generation-phase metrics (citation /
+  abstention over full set) not yet run, PDF/DOCX ingestion
+  unimplemented. All three are explicit closeout items with
+  founder decisions — none silently dropped.
+- Full generation eval cost: 6-question partial took 1559 s
+  internal (fixer run incl. build+ingest); full 45q run is
+  a long background run — plan wall-clock accordingly.
+- 0.8B format compliance low (smoke abstention) — eval
+  generation metrics may be abstention-heavy; tuning round
+  may follow closeout numbers (prompt/retrieval thresholds).
+- Carried residuals: combining-mark FTS terms (theoretical),
+  outlier-first dims derivation (conservative fallback),
+  comma-packed `[2, 99]` citation markers retained (outside
+  instructed format), `[2],.` strip artefact (cosmetic),
+  concurrent ingest unsupported (documented).
 
 ## Uncommitted files
 
 - None after this checkpoint commit (git log). Weights
-  gitignored.
+  gitignored. Dev eval reports live only in
+  `/var/tmp/opencode/evaldev*` (not committed).
 
 ## Next actions
 
-1. **P6b increment 2 (closes P6):** golden set under `eval/`
-   (25 licence-clean authored docs; MD/TXT/HTML unless
-   PDF/DOCX sub-decision taken first; 30–60 questions
-   ~60/20/20 with gold chunk labels) + `inf eval` in
-   inf-rag/cli: index corpus, retrieval+ask per question
-   (config recorded), judge-free metrics recall@5 / MRR /
-   citation-validity (mechanical) / abstention → report
-   under `eval/reports/`; faithfulness via pinned judge or
-   explicit not-measured flag. Roadmap P6 gate verdict with
-   evidence; panel; commit.
-2. Session 21 EOL at P6b completion (or earlier checkpoint):
-   counters 20→21, regenerate handoff, commit.
+1. **Full generation eval run** (background): `inf eval`
+   (no --skip-generation) over all 45 → commit
+   `eval/reports/report.json` + `report.md`; record
+   citation_validity / abstention_rate / answered-but-
+   unanswerable from that report (single-run labelled).
+2. **Founder decisions:** (a) pin Qwen3.5-2B judge (fetch +
+   sha pin in manifest optional) and run `--judge-report`
+   pass for faithfulness, or waive via ADR disposition;
+   (b) PDF/DOCX: build parsers now or deferral ADR.
+3. **P6 closeout record:** gate verdict per metric with
+   evidence (recall/MRR pass already measured), roadmap
+   P6 closeout note, BENCHMARKS eval section; panel on
+   closeout diff; commit. Then P7 (Tauri shell).
+4. Session 21 EOL after closeout: counters 20→21,
+   regenerate handoff, commit.
 
 ## Signposts for the next session
 
-- Plan: `docs/plans/0001-roadmap.md` → P6 gate line +
-  Option A paragraph; `docs/adr/0004-rag-architecture.md`
-- Spec: `docs/specs/0001-product-spec.md` (RAG section)
-- Last commits: `6ca019e feat(rag): P6a increment 3 …`,
-  `179d760` incr2, `7e5b756` incr1, `6a9f55c` audit,
-  `dd5617b` S20; P6b incr1 on top (git log)
+- Plan: `docs/plans/0001-roadmap.md` → P6 gate (line ~320)
+  + Option A paragraph; `docs/adr/0004-rag-architecture.md`
+- Spec: `docs/specs/0001-product-spec.md`; eval definitions
+  in `eval/README.md`
+- Last commits: `6bd632b feat(rag): P6b increment 1 …`,
+  `6ca019e` P6a3, `179d760` P6a2, `7e5b756` P6a1,
+  `6a9f55c` audit, `dd5617b` S20; incr2 on top (git log)
 - Read first: `state/session-state.json`, this file,
   `docs/activeContext.md`
-- Evidence: `/var/tmp/opencode/p6b1/` (tests-r2 101,
-  smoke-r2 both ask outcomes verbatim, task-gate 265),
-  `p6a3/`, `p6a2/`, `p6a1/`, `p6/`
+- Evidence: `/var/tmp/opencode/p6b2/` (tests-r3 120,
+  task-gate 284, judge-reject), `/var/tmp/opencode/evaldev1|2/`
+  (retrieval reports), `p6b1/`, `p6a3/`, `p6a2/`, `p6a1/`, `p6/`
