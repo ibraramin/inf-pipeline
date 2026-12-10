@@ -1,60 +1,54 @@
 # Active context
 
-Updated: 2026-12-10 (Session 21, alignment audit recorded — ADR 0018; P6a starting)
+Updated: 2026-12-10 (Session 21, P6a increment 1 landed — inf-rag library, panel closed)
 
 ## Current task
 
-**Session 20 prep committed (`dd5617b`, panel closed). Session 21
-alignment audit recorded (ADR 0018: TTFT@2k → stretch, estimate
-≈35 sessions, counter reset 0). P6a (Option A) starting:
-ingest MD/TXT/HTML → contextual chunking → SQLite store →
-hybrid retrieval.**
+**P6a in progress (Option A). Increment 1 committed this
+checkpoint: `inf-rag` library — MD/TXT/HTML ingest with heading
+paths, contextual chunking (1400ch/180ov), SQLite store
+(FTS5 + vector blobs + index manifest), sanitised FTS search +
+exact cosine search. 41 rag tests; workspace gate 210.**
+Next: increment 2 (embedding wiring + `inf ingest` + RRF).
 
 ## Recent decisions
 
-- Embedding fetched + SHA-verified (`scripts/fetch-models.sh
-  --only qwen3-embedding-0.6b`); real-model sanity: paraphrase
-  0.889857 vs unrelated 0.213960, dims 1024, L2 1.0 (chat
-  baseline unchanged 0.8902/0.7973).
-- Reranker pinned: no official Qwen GGUF exists (HF masked
-  401) → community `mradermacher/Qwen3-Reranker-0.6B-GGUF`
-  Q8_0 (sha `c525a744…`) in manifest bundle set; in-engine
-  `/v1/rerank` relevant 0.98746 vs irrelevant ~1e-05.
-- TTFT@2k measured (single runs, exact 2048-token prompt;
-  `inf run` now prints prefill/ttft): CPU16T 93.227 s, GPU
-  wgpu 426.343 s vs north-star GPU <1 s — NOT met, no longer
-  unmeasured. Task gate OK 3/3, 169 tests; modes-check PASS.
-- Schedule P6–P10 re-estimated: 13–17 sessions (was 8 nominal;
-  ~18-session total exhausted Session 18). NORTH-STAR:67
-  stale — founder audit item, not agent-edited.
-- Alignment: counter was 9 at S20 start (<10, audit not due
-  this session); now 10 → full audit due Session 21 start.
+- Session 21 audit (ADR 0018, committed `6a9f55c`): TTFT@2k →
+  stretch (426.343 s retained), estimate ≈35 sessions, counter
+  reset 0. Carried flags unchanged (mean-cosine row, Phase-0
+  wording, CUDA clause).
+- Session 20 prep (`dd5617b`): embedding fetched (0.889857 vs
+  0.213960), community reranker pinned+validated (0.98746 vs
+  ~1e-05), TTFT measured, schedule 13–17 for P6–P10.
+- Incr1 deviations recorded in crate docs: heading-path
+  prefixes (LLM prefixes trigger-gated on recall@5 <0.85),
+  blob+exact scan vs sqlite-vec, char vs token budgets.
+- Incr1 panel: R1 major heading-stack bug fixed (level-keyed
+  stack); closed R1/fresh APPROVE(_WITH_NOTES), R2/Q1/Q2
+  APPROVED, zero blockers.
 
 ## In progress
 
-- Option A approved by founder at the Session 20 gate
-  ("Proceed with option A"): P6a ingest+store+retrieval /
-  P6b citations+golden set+`inf eval`, roadmap gate
-  unchanged. Panel-close + commit of prep diff, then the
-  Session 21 alignment audit, then P6a.
+- P6a increment 2 next: embed `contextual_text` with pinned
+  Qwen3-Embedding-0.6B at ingest (CLI, sha256 dedupe), hybrid
+  FTS+dense RRF retrieval. Then rerank/MMR in P6a finish;
+  citations/golden set/`inf eval` in P6b.
 
 ## Next
 
-1. Session 21 start: north-star alignment audit (counter 10)
-   before executing; flag stale :67 estimate + TTFT miss.
-2. Panel-close reruns, then Session 20 commit, then P6a
-   (Option A approved).
+1. P6a incr2: `inf ingest` CLI (embed + store), RRF fusion
+   in inf-rag, retrieval smoke on a small fixture corpus.
+2. PDF/DOCX sub-decision (licensing-safe extractors) before
+   they enter any golden set.
 
 ## Blockers
 
-- No blocker: founder approved Option A; P6a starts after
-  panel-close/commit + Session 21 alignment audit.
-- Carried limits unchanged: cancellation decode-phase only;
-  mid-stream SSE errors log-only; config-file loading
-  unwired (P8); TTFT@2k gate not met (needs prefill
-  restructuring, out of P6 scope unless reprioritised);
-  reranker is a community quant (re-pin if official GGUF
-  appears).
-- Evidence: `/var/tmp/opencode/p6/` (fetch, embed-real,
-  rerank-real, ttft/, modes-qwen3/, task-gate.txt,
-  workspace-tests.txt).
+- None for P6a incr2. Carried: TTFT/prefill restructuring
+  deferred post-v1.0 (ADR 0018); community reranker pin
+  (re-pin if official GGUF appears); duplicate-ingestion
+  dedupe lands with CLI in incr2; combining-mark-only FTS
+  terms theoretical residual; P5 limits (decode-phase
+  cancel, SSE log-only errors, config unwired → P8).
+- Evidence: `/var/tmp/opencode/p6/` (S20),
+  `/var/tmp/opencode/p6a1/` (incr1: rag-tests-r4, task-gate
+  210, fmt/clippy logs).

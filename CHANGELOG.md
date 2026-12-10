@@ -6,6 +6,25 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 21, P6a increment 1: inf-rag ingestion/chunking/store)
+
+- `crates/rag` library foundation (Option A / ADR 0004):
+  MD/TXT/HTML ingestion with heading paths (`pulldown-cmark`
+  events, hand-rolled HTML extractor), structure-aware
+  chunking (1400 chars, 180 overlap, heading-path contextual
+  text), SQLite store via `rusqlite =0.44.0` bundled (FTS5
+  external-content + triggers, vector blobs, index manifest),
+  FTS BM25 search with query sanitisation, exact cosine vector
+  search. Recorded deviations: heading-path prefixes instead
+  of LLM contextual prefixes (trigger-gated on recall@5
+  <0.85), blob+exact-scan instead of sqlite-vec (demo scale).
+  PDF/DOCX, embedding wiring, CLI, and RRF are later P6a
+  increments. 41 rag tests pass; workspace gate OK 3/3
+  (210 tests). Evidence `/var/tmp/opencode/p6a1/`.
+- Session 21 alignment audit (ADR 0018): TTFT@2k → stretch,
+  time estimate ≈35 sessions (founder-approved NORTH-STAR
+  edits); counter reset.
+
 ### Added (Session 20, P6 prep: embedding/reranker assets + TTFT@2k measurement)
 
 - `models/manifest.json`: reranker pinned (pending → bundle

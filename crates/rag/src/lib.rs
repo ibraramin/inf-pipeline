@@ -1,10 +1,34 @@
-//! `inf-rag` — local retrieval-augmented generation.
+//! `inf-rag` — local retrieval-augmented generation (library only).
 //!
-//! Phase 6 lands the pipeline described in `docs/adr/0004-rag-architecture.md`:
-//! structure-aware ingestion, contextual chunk prefixes, hybrid dense + FTS5
-//! BM25 retrieval with Reciprocal Rank Fusion, reranking, multi-query expansion,
-//! quote-validated citations, an index manifest (corpus + chunker + model
-//! hashes), and a committed evaluation harness with golden-set metrics.
+//! Pipeline position: this is the Phase 6 (P6a) foundation increment —
+//! structure-aware ingestion of Markdown / plain text / HTML, deterministic
+//! contextual chunking, and a single-file SQLite store (metadata + FTS5 +
+//! vector blobs + index manifest) with exact vector search. It is a pure
+//! library: no CLI wiring, no embedding-model calls (the store accepts
+//! caller-supplied vectors), and no retrieval fusion / RRF (a later increment).
+//!
+//! Recorded deviations from `docs/adr/0004-rag-architecture.md`:
+//!
+//! - **ADR point 2 (contextual prefixes):** this increment uses the
+//!   deterministic `title > heading_path` prefix instead of LLM-generated
+//!   50–100-token contextual prefixes. Per the roadmap P6 plan, LLM-generated
+//!   prefixes are a trigger-gated follow-up: only funded if `recall@5 < 0.85`
+//!   after tuning this increment's chunking/retrieval.
+//! - **ADR point 8 (vector storage):** vectors are stored as `f32` LE blobs
+//!   and searched with an exact Rust cosine scan instead of `sqlite-vec` for
+//!   this increment. At demo scale (far below 100k chunks) an exact scan is
+//!   simple and sufficient; swap only if scale or latency demands it.
+//!
+//! Deferred (later increments): PDF/DOCX ingestion, LLM contextual prefixes,
+//! embedding generation, hybrid retrieval / RRF, reranking, citations, eval.
+
+pub mod chunk;
+pub mod ingest;
+pub mod store;
+
+pub use chunk::{chunk_doc, ChunkDraft, ChunkerConfig};
+pub use ingest::{ingest_path, ingest_str, Block, IngestError, IngestedDoc, SourceFormat};
+pub use store::{RagStore, StoreError, StoredChunk};
 
 /// Crate version, derived from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

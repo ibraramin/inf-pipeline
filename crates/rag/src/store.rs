@@ -1,0 +1,697 @@
+//! SQLite store: documents, chunks, FTS5 full-text index, vector blobs,
+//! and a key/value index manifest for recording corpus/model drift.
+//!
+//! This module makes no embedding-model calls: callers compute vectors and
+//! attach them with [`RagStore::set_embedding`].
+
+use std::fmt;
+use std::path::Path;
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::chunk::ChunkDraft;
+
+/// Failure modes for store operations.
+#[derive(Debug)]
+pub enum StoreError {
+    /// Underlying SQLite failure.
+    Sqlite(rusqlite::Error),
+    /// `set_embedding` was given an empty vector.
+    EmptyVector,
+    /// A chunk id that does not exist was targeted.
+    ChunkNotFound(i64),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sqlite(e) => write!(f, "sqlite: {e}"),
+            Self::EmptyVector => write!(f, "embedding vector is empty"),
+            Self::ChunkNotFound(id) => write!(f, "chunk {id} not found"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sqlite(e) => Some(e),
+            Self::EmptyVector | Self::ChunkNotFound(_) => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e)
+    }
+}
+
+/// One stored chunk row, with its embedding decoded when present.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredChunk {
+    /// Chunk row id.
+    pub id: i64,
+    /// Owning document id.
+    pub doc_id: i64,
+    /// Position of the chunk within its document (0-based).
+    pub ordinal: usize,
+    /// Heading path of the source block.
+    pub heading_path: String,
+    /// Chunk text.
+    pub text: String,
+    /// Embedding model recorded for this chunk, if one was set.
+    pub embedding_model: Option<String>,
+    /// Decoded embedding vector, if one was set.
+    pub embedding: Option<Vec<f32>>,
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    source_path TEXT NOT NULL,
+    format TEXT NOT NULL,
+    sha256 TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chunks (
+    id INTEGER PRIMARY KEY,
+    doc_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    heading_path TEXT NOT NULL,
+    text TEXT NOT NULL,
+    embedding BLOB,
+    embedding_model TEXT,
+    embedding_dims INTEGER
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+    heading_path,
+    text,
+    content='chunks',
+    content_rowid='id'
+);
+CREATE TRIGGER IF NOT EXISTS chunks_fts_ai AFTER INSERT ON chunks BEGIN
+    INSERT INTO chunks_fts(rowid, heading_path, text)
+    VALUES (new.id, new.heading_path, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS chunks_fts_au AFTER UPDATE ON chunks BEGIN
+    INSERT INTO chunks_fts(chunks_fts, rowid, heading_path, text)
+    VALUES ('delete', old.id, old.heading_path, old.text);
+    INSERT INTO chunks_fts(rowid, heading_path, text)
+    VALUES (new.id, new.heading_path, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS chunks_fts_ad AFTER DELETE ON chunks BEGIN
+    INSERT INTO chunks_fts(chunks_fts, rowid, heading_path, text)
+    VALUES ('delete', old.id, old.heading_path, old.text);
+END;
+CREATE TABLE IF NOT EXISTS index_manifest (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+";
+
+/// A SQLite-backed RAG store (one file, or in-memory for tests).
+pub struct RagStore {
+    conn: Connection,
+}
+
+impl RagStore {
+    /// Open (creating if needed) the store at `path` and install the schema.
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        let conn = Connection::open(path)?;
+        Self::init(conn)
+    }
+
+    /// Open an in-memory store (used by tests and ephemeral indexes).
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        let conn = Connection::open_in_memory()?;
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> Result<Self, StoreError> {
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn })
+    }
+
+    /// Insert a document and its chunks in a single transaction; FTS5 is
+    /// kept in sync by triggers. Returns the new document id.
+    pub fn insert_document(
+        &self,
+        title: &str,
+        source_path: &str,
+        format: &str,
+        sha256: &str,
+        chunks: &[ChunkDraft],
+    ) -> Result<i64, StoreError> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = self.insert_document_inner(title, source_path, format, sha256, chunks);
+        match result {
+            Ok(doc_id) => {
+                self.conn.execute_batch("COMMIT")?;
+                Ok(doc_id)
+            }
+            Err(e) => {
+                // Best-effort rollback; the original error is the reportable one.
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    fn insert_document_inner(
+        &self,
+        title: &str,
+        source_path: &str,
+        format: &str,
+        sha256: &str,
+        chunks: &[ChunkDraft],
+    ) -> Result<i64, StoreError> {
+        self.conn.execute(
+            "INSERT INTO documents (title, source_path, format, sha256) VALUES (?1, ?2, ?3, ?4)",
+            params![title, source_path, format, sha256],
+        )?;
+        let doc_id = self.conn.last_insert_rowid();
+        for (ordinal, chunk) in chunks.iter().enumerate() {
+            self.conn.execute(
+                "INSERT INTO chunks (doc_id, ordinal, heading_path, text) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![doc_id, ordinal as i64, chunk.heading_path, chunk.text],
+            )?;
+        }
+        Ok(doc_id)
+    }
+
+    /// Attach a caller-supplied embedding to a chunk, stored as an `f32`
+    /// little-endian blob. The chunk update and the manifest writes happen
+    /// in a single transaction.
+    ///
+    /// The first call overall records `embedding_model` and
+    /// `embedding_dims` in the index manifest; later calls never overwrite
+    /// the manifest. A later call with a different model or dimensionality
+    /// is still stored exactly as given on that chunk's row — search filters
+    /// by model (and dims), so mixed-model rows coexist without silently
+    /// corrupting the recorded index identity.
+    pub fn set_embedding(
+        &self,
+        chunk_id: i64,
+        model: &str,
+        vector: &[f32],
+    ) -> Result<(), StoreError> {
+        if vector.is_empty() {
+            return Err(StoreError::EmptyVector);
+        }
+        let mut blob = Vec::with_capacity(vector.len() * 4);
+        for value in vector {
+            blob.extend_from_slice(&value.to_le_bytes());
+        }
+        // UPDATE + both manifest inserts in a single transaction (mirrors
+        // insert_document): a failure rolls back all three writes.
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = self.set_embedding_inner(chunk_id, model, vector.len(), &blob);
+        match result {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    fn set_embedding_inner(
+        &self,
+        chunk_id: i64,
+        model: &str,
+        dims: usize,
+        blob: &[u8],
+    ) -> Result<(), StoreError> {
+        let updated = self.conn.execute(
+            "UPDATE chunks SET embedding = ?1, embedding_model = ?2, embedding_dims = ?3 \
+             WHERE id = ?4",
+            params![blob, model, dims as i64, chunk_id],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::ChunkNotFound(chunk_id));
+        }
+        // First-call-wins manifest recording (INSERT OR IGNORE).
+        self.conn.execute(
+            "INSERT OR IGNORE INTO index_manifest (key, value) VALUES ('embedding_model', ?1)",
+            params![model],
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO index_manifest (key, value) VALUES ('embedding_dims', ?1)",
+            params![dims.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Record (or replace) a manifest key/value pair.
+    pub fn set_manifest(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO index_manifest (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Read a manifest value, if present.
+    pub fn get_manifest(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let value = self
+            .conn
+            .query_row(
+                "SELECT value FROM index_manifest WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(value)
+    }
+
+    /// Fetch one chunk by id, with its embedding decoded when present.
+    pub fn get_chunk(&self, id: i64) -> Result<Option<StoredChunk>, StoreError> {
+        let chunk = self
+            .conn
+            .query_row(
+                "SELECT id, doc_id, ordinal, heading_path, text, embedding_model, embedding \
+                 FROM chunks WHERE id = ?1",
+                params![id],
+                row_to_chunk,
+            )
+            .optional()?;
+        Ok(chunk)
+    }
+
+    /// All chunks of a document, in ordinal order.
+    pub fn chunks_for_doc(&self, doc_id: i64) -> Result<Vec<StoredChunk>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, doc_id, ordinal, heading_path, text, embedding_model, embedding \
+             FROM chunks WHERE doc_id = ?1 ORDER BY ordinal ASC",
+        )?;
+        let rows = stmt.query_map(params![doc_id], row_to_chunk)?;
+        let mut chunks = Vec::new();
+        for row in rows {
+            chunks.push(row?);
+        }
+        Ok(chunks)
+    }
+
+    /// Full-text search via FTS5 BM25, best (lowest score) first.
+    /// Returns `(chunk_id, bm25_score)` pairs.
+    ///
+    /// Query contract: caller text is treated as natural language, never as
+    /// raw FTS5 syntax. Term tokens (runs of Unicode alphanumeric characters
+    /// and `_`) are extracted, each emitted as a quoted phrase, and joined
+    /// with spaces (FTS5 AND semantics). All other characters — quotes,
+    /// operators, punctuation — are dropped, so queries like `C++` or an
+    /// unbalanced `"` cannot produce FTS5 syntax errors. Terms with no
+    /// alphanumeric character (e.g. `_`, `___`) are also dropped. A query
+    /// with zero terms returns an empty result.
+    pub fn fts_search(&self, query: &str, limit: usize) -> Result<Vec<(i64, f32)>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let match_query = sanitize_fts_query(query);
+        if match_query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT rowid, bm25(chunks_fts) FROM chunks_fts \
+             WHERE chunks_fts MATCH ?1 ORDER BY bm25(chunks_fts) ASC, rowid ASC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![match_query, limit as i64], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, f32>(1)?))
+        })?;
+        let mut hits = Vec::new();
+        for row in rows {
+            hits.push(row?);
+        }
+        Ok(hits)
+    }
+
+    /// Exact cosine search over stored embedding blobs for one model.
+    ///
+    /// Deviation from ADR 0004 point 8 (recorded): ADR 0004 specifies exact
+    /// vector search via `sqlite-vec`; this increment stores vectors as
+    /// `f32` LE blobs and runs an exact Rust cosine scan instead. At demo
+    /// scale (far below ~100k chunks) an exact scan is simple and sufficient;
+    /// swap to `sqlite-vec` (or ANN) only if scale or latency demands it.
+    ///
+    /// Only chunks whose `embedding_model` matches `model` and whose stored
+    /// dims equal the query length are considered; zero-norm (or non-finite)
+    /// stored vectors and rows whose blob length is not a whole number of
+    /// `f32` values are skipped (the scan continues past them). Norms are
+    /// computed in `f64`. Results are `(chunk_id, cosine)` ordered by cosine
+    /// descending (ties broken by chunk id for determinism).
+    pub fn exact_vector_search(
+        &self,
+        query: &[f32],
+        model: &str,
+        limit: usize,
+    ) -> Result<Vec<(i64, f32)>, StoreError> {
+        if query.is_empty() || limit == 0 || query_norm(query) == 0.0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id, embedding FROM chunks \
+             WHERE embedding_model = ?1 AND embedding_dims = ?2 AND embedding IS NOT NULL",
+        )?;
+        let rows = stmt.query_map(params![model, query.len() as i64], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut scored: Vec<(i64, f32)> = Vec::new();
+        for row in rows {
+            let (id, blob) = row?;
+            // Malformed blob (not a whole number of f32s): skip this row and
+            // keep scanning rather than aborting the whole search.
+            if blob.len() % 4 != 0 {
+                continue;
+            }
+            let vector = decode_blob(&blob);
+            if vector.len() != query.len() {
+                continue;
+            }
+            if let Some(score) = cosine(query, &vector) {
+                scored.push((id, score));
+            }
+        }
+        scored.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        scored.truncate(limit);
+        Ok(scored)
+    }
+}
+
+/// Build a safe FTS5 MATCH expression from natural-language caller text:
+/// each term token (Unicode alphanumeric or `_`) becomes a quoted phrase,
+/// joined with spaces (AND semantics). Tokens cannot contain `"`, so the
+/// quoting is always well-formed. Tokens with no alphanumeric character
+/// (`_`, `___`, …) are dropped: they match nothing meaningful in FTS5 and
+/// must not poison an otherwise-valid query.
+fn sanitize_fts_query(query: &str) -> String {
+    query
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|term| term.chars().any(|c| c.is_alphanumeric()))
+        .map(|term| format!("\"{term}\""))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn row_to_chunk(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredChunk> {
+    let id: i64 = row.get(0)?;
+    let blob: Option<Vec<u8>> = row.get(6)?;
+    // Blobs written by set_embedding are always whole f32s; decode_blob
+    // ignores any trailing partial word defensively.
+    let embedding = blob.map(|bytes| decode_blob(&bytes));
+    Ok(StoredChunk {
+        id,
+        doc_id: row.get(1)?,
+        ordinal: row.get::<_, i64>(2)? as usize,
+        heading_path: row.get(3)?,
+        text: row.get(4)?,
+        embedding_model: row.get(5)?,
+        embedding,
+    })
+}
+
+fn decode_blob(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .chunks_exact(4)
+        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect()
+}
+
+fn query_norm(query: &[f32]) -> f64 {
+    query
+        .iter()
+        .map(|v| f64::from(*v) * f64::from(*v))
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// Cosine similarity, or `None` for zero-norm / non-finite vectors.
+fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
+    let mut dot = 0.0f64;
+    let mut norm_a = 0.0f64;
+    let mut norm_b = 0.0f64;
+    for (x, y) in a.iter().zip(b.iter()) {
+        let (x, y) = (f64::from(*x), f64::from(*y));
+        dot += x * y;
+        norm_a += x * x;
+        norm_b += y * y;
+    }
+    let denom = norm_a.sqrt() * norm_b.sqrt();
+    if denom == 0.0 || !denom.is_finite() {
+        return None;
+    }
+    let score = (dot / denom) as f32;
+    score.is_finite().then_some(score)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk::ChunkerConfig;
+    use crate::ingest::{ingest_str, SourceFormat};
+
+    fn sample_store() -> (RagStore, i64, Vec<i64>) {
+        let store = RagStore::open_in_memory().unwrap();
+        let doc = ingest_str(
+            SourceFormat::Markdown,
+            "# Guide\nRust is a systems language.\n## Install\nCargo builds Rust projects quickly.\n",
+        );
+        let chunks = crate::chunk::chunk_doc(&doc, &ChunkerConfig::default());
+        let doc_id = store
+            .insert_document(
+                &doc.title,
+                "guide.md",
+                doc.format.as_str(),
+                &doc.source_sha256,
+                &chunks,
+            )
+            .unwrap();
+        let ids: Vec<i64> = store
+            .chunks_for_doc(doc_id)
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        (store, doc_id, ids)
+    }
+
+    #[test]
+    fn insert_get_roundtrip_and_order() {
+        let (store, doc_id, ids) = sample_store();
+        assert!(ids.len() >= 2);
+        let first = store.get_chunk(ids[0]).unwrap().unwrap();
+        assert_eq!(first.doc_id, doc_id);
+        assert_eq!(first.ordinal, 0);
+        assert_eq!(first.heading_path, "Guide");
+        assert!(first.text.contains("Rust is a systems language"));
+        assert_eq!(first.embedding, None);
+        assert_eq!(first.embedding_model, None);
+
+        let chunks = store.chunks_for_doc(doc_id).unwrap();
+        assert_eq!(chunks.iter().map(|c| c.id).collect::<Vec<_>>(), ids);
+        assert_eq!(
+            chunks.iter().map(|c| c.ordinal).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(chunks[1].heading_path, "Guide > Install");
+        assert!(store.get_chunk(999_999).unwrap().is_none());
+        assert!(store.chunks_for_doc(999_999).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fts_trigger_sync_top_hit_is_matching_chunk() {
+        let (store, _doc_id, ids) = sample_store();
+        let hits = store.fts_search("Cargo", 10).unwrap();
+        assert!(!hits.is_empty(), "FTS found nothing for inserted term");
+        assert_eq!(hits[0].0, ids[1], "top hit should be the Install chunk");
+        let hits = store.fts_search("systems", 10).unwrap();
+        assert_eq!(hits[0].0, ids[0]);
+        assert!(store.fts_search("", 10).unwrap().is_empty());
+        assert!(store.fts_search("nonexistentterm", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fts_search_sanitises_raw_syntax_and_ands_terms() {
+        let (store, _doc_id, ids) = sample_store();
+        // Raw FTS5 syntax characters are dropped, never an error.
+        assert!(store.fts_search("C++", 10).is_ok());
+        assert!(store.fts_search("\"unbalanced", 10).is_ok());
+        assert!(store.fts_search("!!! ???", 10).unwrap().is_empty());
+        // Multi-term AND: chunk 1 contains both "Cargo" and "Rust".
+        let hits = store.fts_search("Cargo Rust", 10).unwrap();
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].0, ids[1]);
+        // No single chunk contains both terms -> empty (AND, not OR).
+        assert!(store.fts_search("systems Cargo", 10).unwrap().is_empty());
+        // Absent term -> empty.
+        assert!(store
+            .fts_search("Cargo nonexistentterm", 10)
+            .unwrap()
+            .is_empty());
+        // Punctuation between terms is dropped, terms still extracted.
+        let hits = store.fts_search("Cargo, Rust!", 10).unwrap();
+        assert_eq!(hits[0].0, ids[1]);
+    }
+
+    #[test]
+    fn fts_search_drops_underscore_only_terms() {
+        let store = RagStore::open_in_memory().unwrap();
+        let draft = ChunkDraft {
+            heading_path: String::new(),
+            text: "foo bar baz".to_string(),
+            contextual_text: "foo bar baz".to_string(),
+        };
+        store
+            .insert_document("T", "t.txt", "txt", "sha", &[draft])
+            .unwrap();
+        // Underscore-only terms are dropped; with none left, Ok(empty).
+        assert!(store.fts_search("_", 10).unwrap().is_empty());
+        assert!(store.fts_search("___", 10).unwrap().is_empty());
+        assert!(store.fts_search("_ __", 10).unwrap().is_empty());
+        // Underscore token dropped, real term kept and still finds docs.
+        let hits = store.fts_search("_ foo", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        let hits = store.fts_search("___ foo", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        // Underscores inside a term with alphanumerics are kept.
+        assert!(store.fts_search("_foo", 10).is_ok());
+    }
+
+    #[test]
+    fn exact_vector_search_skips_malformed_blob_row() {
+        let store = RagStore::open_in_memory().unwrap();
+        let draft = |text: &str| ChunkDraft {
+            heading_path: String::new(),
+            text: text.to_string(),
+            contextual_text: text.to_string(),
+        };
+        let doc_id = store
+            .insert_document("T", "t.txt", "txt", "sha", &[draft("bad"), draft("good")])
+            .unwrap();
+        let chunks = store.chunks_for_doc(doc_id).unwrap();
+        store.set_embedding(chunks[0].id, "m", &[1.0, 0.0]).unwrap();
+        store.set_embedding(chunks[1].id, "m", &[1.0, 0.0]).unwrap();
+        // Corrupt the first row's blob to a non-multiple-of-4 length
+        // (simulating on-disk corruption); dims column still says 2.
+        store
+            .conn
+            .execute(
+                "UPDATE chunks SET embedding = X'0102030405' WHERE id = ?1",
+                params![chunks[0].id],
+            )
+            .unwrap();
+        // The scan must skip the malformed row, not abort.
+        let hits = store.exact_vector_search(&[1.0, 0.0], "m", 10).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].0, chunks[1].id);
+    }
+
+    #[test]
+    fn exact_vector_search_ranking_model_filter_and_manifest() {
+        let (store, _doc_id, ids) = sample_store();
+        assert_eq!(ids.len(), 2);
+        store.set_embedding(ids[0], "model-a", &[1.0, 0.0]).unwrap();
+        store.set_embedding(ids[1], "model-a", &[0.0, 1.0]).unwrap();
+        // A chunk under a different model must not leak into model-a search.
+        store.set_embedding(ids[1], "model-b", &[1.0, 0.0]).unwrap();
+
+        // Manifest records the first model/dims only.
+        assert_eq!(
+            store.get_manifest("embedding_model").unwrap().as_deref(),
+            Some("model-a")
+        );
+        assert_eq!(
+            store.get_manifest("embedding_dims").unwrap().as_deref(),
+            Some("2")
+        );
+
+        let hits = store
+            .exact_vector_search(&[1.0, 0.0], "model-a", 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, ids[0]);
+        assert!((hits[0].1 - 1.0).abs() < 1e-6);
+
+        let hits = store
+            .exact_vector_search(&[1.0, 0.0], "model-b", 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, ids[1]);
+
+        // Embedding round-trips through get_chunk as decoded f32.
+        let chunk = store.get_chunk(ids[0]).unwrap().unwrap();
+        assert_eq!(chunk.embedding, Some(vec![1.0, 0.0]));
+        assert_eq!(chunk.embedding_model.as_deref(), Some("model-a"));
+    }
+
+    #[test]
+    fn exact_vector_search_ranking_and_zero_norm_skip() {
+        let store = RagStore::open_in_memory().unwrap();
+        let draft = |text: &str| ChunkDraft {
+            heading_path: String::new(),
+            text: text.to_string(),
+            contextual_text: text.to_string(),
+        };
+        let doc_id = store
+            .insert_document(
+                "T",
+                "t.txt",
+                "txt",
+                "sha",
+                &[draft("near"), draft("far"), draft("zero")],
+            )
+            .unwrap();
+        let chunks = store.chunks_for_doc(doc_id).unwrap();
+        store.set_embedding(chunks[0].id, "m", &[1.0, 0.1]).unwrap();
+        store
+            .set_embedding(chunks[1].id, "m", &[-1.0, 0.0])
+            .unwrap();
+        store.set_embedding(chunks[2].id, "m", &[0.0, 0.0]).unwrap();
+
+        let hits = store.exact_vector_search(&[1.0, 0.0], "m", 10).unwrap();
+        assert_eq!(hits.len(), 2, "zero-norm vector must be skipped: {hits:?}");
+        assert_eq!(hits[0].0, chunks[0].id);
+        assert_eq!(hits[1].0, chunks[1].id);
+        assert!(hits[0].1 > hits[1].1);
+        // Dims mismatch filters everything out.
+        assert!(store
+            .exact_vector_search(&[1.0, 0.0, 0.0], "m", 10)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn manifest_roundtrip_and_embedding_validation() {
+        let (store, _doc_id, ids) = sample_store();
+        store.set_manifest("corpus_sha256", "abc123").unwrap();
+        assert_eq!(
+            store.get_manifest("corpus_sha256").unwrap().as_deref(),
+            Some("abc123")
+        );
+        store.set_manifest("corpus_sha256", "def456").unwrap();
+        assert_eq!(
+            store.get_manifest("corpus_sha256").unwrap().as_deref(),
+            Some("def456")
+        );
+        assert_eq!(store.get_manifest("missing").unwrap(), None);
+
+        assert!(matches!(
+            store.set_embedding(ids[0], "m", &[]),
+            Err(StoreError::EmptyVector)
+        ));
+        assert!(matches!(
+            store.set_embedding(999_999, "m", &[1.0]),
+            Err(StoreError::ChunkNotFound(_))
+        ));
+    }
+}

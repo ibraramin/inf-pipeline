@@ -9,3 +9,6 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+pulldown-cmark = "=0.13.6"
+sha2 = "=0.11.3"
