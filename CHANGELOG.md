@@ -6,6 +6,20 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 21, P6a increment 3: rerank + MMR — retrieval complete)
+
+- `inf search --rerank-model` (opt-in): pinned
+  Qwen3-Reranker-0.6B cross-encoder over the hybrid pool
+  (default 30) via engine `rerank_with_ids`, then MMR
+  diversification (`mmr_select`, λ default 0.7 per
+  `docs/CONFIG.md`) in `inf-rag`; per-hit rerank scores
+  printed, timing on stderr (~1.7–1.9 s/chunk CPU single-run
+  at pool 10/7 chunks — opt-in per ADR 0004 CPU caution).
+  Dims-mismatch/missing embeddings fall back to pure rerank
+  order. Smoke extended (pool-binding + rerank assertions).
+  82 rag+cli tests, workspace gate 246. P6b next: structured
+  citations, golden set, `inf eval`.
+
 ### Added (Session 21, P6a increment 2: embedding wiring + hybrid retrieval)
 
 - `inf ingest` CLI: embeds `contextual_text` with the pinned

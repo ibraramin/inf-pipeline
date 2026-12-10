@@ -6,7 +6,7 @@
 # searches and requires the top hit to be about sourdough.
 #
 # Usage: scripts/rag-smoke.sh [--skip-build]
-# Env:   MODEL TOKENIZER OUT INF THREADS
+# Env:   MODEL TOKENIZER RERANK_MODEL OUT INF THREADS
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,6 +14,7 @@ cd "$ROOT"
 
 MODEL="${MODEL:-models/Qwen3-Embedding-0.6B-Q8_0.gguf}"
 TOKENIZER="${TOKENIZER:-models/Qwen3-0.6B-tokenizer.json}"
+RERANK_MODEL="${RERANK_MODEL:-models/Qwen3-Reranker-0.6B-Q8_0.gguf}"
 OUT="${OUT:-/var/tmp/opencode/rag-smoke}"
 INF="${INF:-target/release/inf}"
 THREADS="${THREADS:-16}"
@@ -131,5 +132,54 @@ if ! grep -q 'vec #' <<<"$TOP_FTS_HIT"; then
   fail "rank-1 keyword hit carries no vec rank: $TOP_FTS_HIT"
 fi
 echo "rag-smoke: keyword top hit: $TOP_FTS_HIT"
+
+# Rerank search: cross-encoder (pool 10) + MMR over the fused pool. The
+# rank-1 line must carry a rerank score and still be the Sourdough chunk;
+# the timing line goes to stderr.
+[ -f "$RERANK_MODEL" ] || fail "rerank model not found: $RERANK_MODEL"
+echo "rag-smoke: rerank search (pool 10)"
+"$INF" search --embedding-model "$MODEL" --tokenizer "$TOKENIZER" --db "$DB" \
+  --query "Dutch oven bake" \
+  --rerank-model "$RERANK_MODEL" --rerank-pool 10 \
+  >"$OUT/search-rerank.stdout" 2>"$OUT/search-rerank.stderr" \
+  || { cat "$OUT/search-rerank.stderr" >&2; fail "rerank search failed"; }
+cat "$OUT/search-rerank.stdout"
+cat "$OUT/search-rerank.stderr"
+if ! grep -Eq '^rerank: scored [0-9]+ chunks in [0-9]+\.[0-9]{3} s$' "$OUT/search-rerank.stderr"; then
+  fail "rerank timing line missing or malformed in stderr: $(cat "$OUT/search-rerank.stderr")"
+fi
+TOP_RERANK_HIT="$(head -n 1 "$OUT/search-rerank.stdout")"
+if ! grep -q 'rerank' <<<"$TOP_RERANK_HIT"; then
+  fail "rank-1 rerank hit carries no rerank score: $TOP_RERANK_HIT"
+fi
+if ! grep -q 'Sourdough' <<<"$TOP_RERANK_HIT"; then
+  fail "rank-1 rerank hit is not a Sourdough hit: $TOP_RERANK_HIT"
+fi
+echo "rag-smoke: rerank top hit: $TOP_RERANK_HIT"
+
+# Pool binding: --rerank-pool 3 with --limit 1 must score exactly the
+# 3-chunk pool (not the full fused result set) and still print one
+# rerank-scored hit.
+echo "rag-smoke: rerank search (pool binding, --limit 1 --rerank-pool 3)"
+"$INF" search --embedding-model "$MODEL" --tokenizer "$TOKENIZER" --db "$DB" \
+  --query "Dutch oven bake" \
+  --rerank-model "$RERANK_MODEL" --rerank-pool 3 --limit 1 \
+  >"$OUT/search-rerank-pool.stdout" 2>"$OUT/search-rerank-pool.stderr" \
+  || { cat "$OUT/search-rerank-pool.stderr" >&2; fail "rerank pool search failed"; }
+cat "$OUT/search-rerank-pool.stdout"
+cat "$OUT/search-rerank-pool.stderr"
+if ! grep -Eq '^rerank: scored 3 chunks in [0-9]+\.[0-9]{3} s$' "$OUT/search-rerank-pool.stderr"; then
+  fail "expected 'rerank: scored 3 chunks' in stderr: $(cat "$OUT/search-rerank-pool.stderr")"
+fi
+TOP_RERANK_POOL_HIT="$(head -n 1 "$OUT/search-rerank-pool.stdout")"
+if ! grep -q 'rerank' <<<"$TOP_RERANK_POOL_HIT"; then
+  fail "rank-1 rerank pool hit carries no rerank score: $TOP_RERANK_POOL_HIT"
+fi
+POOL_LINE_COUNT="$(wc -l < "$OUT/search-rerank-pool.stdout")"
+POOL_LINE_COUNT="${POOL_LINE_COUNT//[[:space:]]/}"
+if [ "$POOL_LINE_COUNT" -ne 1 ]; then
+  fail "expected exactly 1 hit line for --limit 1, got $POOL_LINE_COUNT"
+fi
+echo "rag-smoke: rerank pool top hit: $TOP_RERANK_POOL_HIT"
 
 echo "PASS rag-smoke.sh"

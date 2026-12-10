@@ -10,6 +10,7 @@
 //! No argument-parsing dependency: the flag set is small and stable, and the
 //! engine workspace keeps its dependency budget for the inference path.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -19,8 +20,12 @@ use std::time::Instant;
 use inf_engine::chat::visible_answer;
 use inf_engine::parity::cosine;
 use inf_engine::sampling::{sample, Rng, SamplerParams};
-use inf_engine::{truncate_embedding, Model, Qwen3Engine, TokenizerAdapter};
-use inf_rag::{chunk_doc, hybrid_search, ingest_path, ChunkerConfig, HybridHit, RagStore};
+use inf_engine::{
+    truncate_embedding, Model, Qwen3Engine, RerankIds, TokenizerAdapter, RERANK_DEFAULT_INSTRUCTION,
+};
+use inf_rag::{
+    chunk_doc, hybrid_search, ingest_path, mmr_select, ChunkerConfig, HybridHit, RagStore,
+};
 
 /// CLI failure: a plain message (exit 1) or a usage error (exit 2).
 enum CliError {
@@ -114,8 +119,18 @@ fn usage() {
          \x20 any file failed.\n\
          \n\
          search options:\n\
-         \x20 --limit N           max hits (default 8; 0 prints no results)\n\
+         \x20 --limit N           max hits (default 8; 0 prints no results, no models loaded)\n\
          \x20 --instruction TEXT  embedding query instruction (default: web-search retrieval)\n\
+         \x20 --rerank-model PATH Qwen3 reranker GGUF; opt-in cross-encoder reranking\n\
+         \x20 --rerank-pool N     rerank candidate pool size (default 30; must be >= 1)\n\
+         \x20 --mmr-lambda F      MMR relevance/diversity tradeoff in [0, 1] (default 0.7)\n\
+         \x20 With --rerank-model, the printed `score` remains the RRF fusion\n\
+         \x20 score; ordering is rerank+MMR and each hit prints its rerank score.\n\
+         \x20 --rerank-pool/--mmr-lambda are validated always but only applied\n\
+         \x20 with --rerank-model.\n\
+         \x20 --instruction applies to the embedding query only; reranking always\n\
+         \x20 uses the reranker's default instruction. --tokenizer must be the\n\
+         \x20 Qwen3 tokenizer matching both (embedding and rerank) models.\n\
          \x20 The db must already exist (run `inf ingest` first); `:memory:`\n\
          \x20 is not supported for search.\n\
          \n\
@@ -136,6 +151,11 @@ fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, 
 
 fn parse_f32(flag: &str, raw: &str) -> Result<f32, String> {
     raw.parse::<f32>()
+        .map_err(|e| format!("bad value for {flag}: {raw:?} ({e})"))
+}
+
+fn parse_f64(flag: &str, raw: &str) -> Result<f64, String> {
+    raw.parse::<f64>()
         .map_err(|e| format!("bad value for {flag}: {raw:?} ({e})"))
 }
 
@@ -662,6 +682,9 @@ struct SearchArgs {
     query: String,
     limit: usize,
     instruction: String,
+    rerank_model: Option<PathBuf>,
+    rerank_pool: usize,
+    mmr_lambda: f64,
 }
 
 impl SearchArgs {
@@ -672,6 +695,9 @@ impl SearchArgs {
         let mut query = None;
         let mut limit = 8usize;
         let mut instruction = SEARCH_DEFAULT_INSTRUCTION.to_string();
+        let mut rerank_model = None;
+        let mut rerank_pool = 30usize;
+        let mut mmr_lambda = 0.7f64;
 
         let mut i = 0;
         while i < args.len() {
@@ -690,9 +716,29 @@ impl SearchArgs {
                 "--query" => query = Some(take_value(args, &mut i, "--query")?),
                 "--limit" => limit = parse_usize("--limit", &take_value(args, &mut i, "--limit")?)?,
                 "--instruction" => instruction = take_value(args, &mut i, "--instruction")?,
+                "--rerank-model" => {
+                    rerank_model = Some(PathBuf::from(take_value(args, &mut i, "--rerank-model")?))
+                }
+                "--rerank-pool" => {
+                    rerank_pool =
+                        parse_usize("--rerank-pool", &take_value(args, &mut i, "--rerank-pool")?)?
+                }
+                "--mmr-lambda" => {
+                    mmr_lambda =
+                        parse_f64("--mmr-lambda", &take_value(args, &mut i, "--mmr-lambda")?)?
+                }
                 other => return Err(format!("unknown argument {other:?}")),
             }
             i += 1;
+        }
+
+        if rerank_pool == 0 {
+            return Err("--rerank-pool must be >= 1".to_string());
+        }
+        if !(0.0..=1.0).contains(&mmr_lambda) {
+            return Err(format!(
+                "bad value for --mmr-lambda: {mmr_lambda} (must be in [0, 1])"
+            ));
         }
 
         Ok(Self {
@@ -702,6 +748,9 @@ impl SearchArgs {
             query: query.ok_or("--query is required")?,
             limit,
             instruction,
+            rerank_model,
+            rerank_pool,
+            mmr_lambda,
         })
     }
 }
@@ -713,8 +762,9 @@ impl SearchArgs {
 /// path are empty; when the heading path already starts with the title it is
 /// shown alone (no duplicated title). The parenthesised ranks suffix lists
 /// only the parts present (`fts #n`, `vec #n`, `cos <score:.4>`) and is
-/// omitted when none are present. The snippet is the first 200 characters
-/// of `text` with newlines collapsed to spaces.
+/// omitted when none are present. A `rerank <score:.3>` suffix follows the
+/// ranks suffix when the hit carries a rerank score. The snippet is the
+/// first 200 characters of `text` with newlines collapsed to spaces.
 fn format_hit(rank: usize, hit: &HybridHit, title: &str, heading_path: &str, text: &str) -> String {
     let breadcrumb = if title.is_empty() {
         heading_path.to_string()
@@ -749,9 +799,154 @@ fn format_hit(rank: usize, hit: &HybridHit, title: &str, heading_path: &str, tex
     if !parts.is_empty() {
         line.push_str(&format!(" ({})", parts.join(", ")));
     }
+    if let Some(rerank_score) = hit.rerank_score {
+        line.push_str(&format!(" rerank {rerank_score:.3}"));
+    }
     line.push(' ');
     line.push_str(&snippet);
     line
+}
+
+/// Why MMR diversification was skipped in favour of pure rerank order.
+#[derive(Debug, PartialEq)]
+enum RerankFallback {
+    /// A pooled chunk has no usable embedding (absent, or recorded under a
+    /// different model than the database model).
+    MissingEmbedding,
+    /// A pooled chunk's embedding dimensionality differs from the expected
+    /// dimensionality (`embedding_dims` manifest entry, else the dims of
+    /// the first pooled embedding present).
+    DimsMismatch(usize),
+}
+
+/// Pure ordering decision for rerank-scored pooled hits (no store access).
+///
+/// `embeddings` maps chunk id → its embedding for the database model
+/// (`None`/absent = missing or wrong-model embedding). When every pooled
+/// chunk has an embedding whose dims match `expected_dims` (or, if `None`,
+/// the dims of the first pooled embedding present), returns the MMR order
+/// over `(chunk_id, rerank_score, embedding)`. Otherwise returns pure
+/// rerank order (score descending, chunk id ascending on ties) and the
+/// fallback reason, so the caller can note it on stderr. At most `limit`
+/// ids are returned either way.
+fn mmr_or_rerank_order(
+    hits: &[HybridHit],
+    embeddings: &HashMap<i64, Option<Vec<f32>>>,
+    expected_dims: Option<usize>,
+    mmr_lambda: f64,
+    limit: usize,
+) -> (Vec<i64>, Option<RerankFallback>) {
+    let expected = expected_dims.or_else(|| {
+        hits.iter().find_map(|hit| {
+            embeddings
+                .get(&hit.chunk_id)
+                .and_then(|embedding| embedding.as_ref())
+                .map(|vector| vector.len())
+        })
+    });
+
+    let mut fallback: Option<RerankFallback> = None;
+    for hit in hits {
+        match embeddings.get(&hit.chunk_id) {
+            Some(Some(vector)) => {
+                if let Some(expected) = expected {
+                    if vector.len() != expected && fallback.is_none() {
+                        fallback = Some(RerankFallback::DimsMismatch(expected));
+                    }
+                }
+            }
+            _ => {
+                if fallback.is_none() {
+                    fallback = Some(RerankFallback::MissingEmbedding);
+                }
+            }
+        }
+    }
+
+    if fallback.is_some() {
+        let mut ordered: Vec<&HybridHit> = hits.iter().collect();
+        ordered.sort_by(|a, b| {
+            b.rerank_score
+                .unwrap_or(f32::NEG_INFINITY)
+                .partial_cmp(&a.rerank_score.unwrap_or(f32::NEG_INFINITY))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+        });
+        let ids: Vec<i64> = ordered
+            .into_iter()
+            .take(limit)
+            .map(|hit| hit.chunk_id)
+            .collect();
+        return (ids, fallback);
+    }
+
+    let candidates: Vec<(i64, f64, Vec<f32>)> = hits
+        .iter()
+        .filter_map(|hit| {
+            embeddings
+                .get(&hit.chunk_id)
+                .and_then(|embedding| embedding.clone())
+                .map(|vector| {
+                    (
+                        hit.chunk_id,
+                        f64::from(hit.rerank_score.unwrap_or(0.0)),
+                        vector,
+                    )
+                })
+        })
+        .collect();
+    (mmr_select(&candidates, mmr_lambda, limit), None)
+}
+
+/// Order rerank-scored pooled hits for output via [`mmr_or_rerank_order`],
+/// fetching each pooled chunk's embedding (for the database model) from the
+/// store first. Embeddings from another model must not be mixed into MMR,
+/// so they count as missing there. Expected dims come from the manifest's
+/// `embedding_dims` when present.
+fn rerank_order(
+    store: &RagStore,
+    hits: Vec<HybridHit>,
+    model_id: &str,
+    mmr_lambda: f64,
+    limit: usize,
+) -> Result<Vec<HybridHit>, String> {
+    let mut embeddings: HashMap<i64, Option<Vec<f32>>> = HashMap::new();
+    for hit in &hits {
+        let chunk = store
+            .get_chunk(hit.chunk_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("chunk {} not found", hit.chunk_id))?;
+        let embedding = match chunk.embedding {
+            Some(vector) if chunk.embedding_model.as_deref() == Some(model_id) => Some(vector),
+            _ => None,
+        };
+        embeddings.insert(hit.chunk_id, embedding);
+    }
+    let expected_dims = store
+        .get_manifest("embedding_dims")
+        .map_err(|e| e.to_string())?
+        .and_then(|raw| raw.parse::<usize>().ok());
+
+    let (order, fallback) =
+        mmr_or_rerank_order(&hits, &embeddings, expected_dims, mmr_lambda, limit);
+    if let Some(reason) = fallback {
+        let detail = match reason {
+            RerankFallback::MissingEmbedding => {
+                format!("missing embedding for model {model_id} on pooled chunk(s)")
+            }
+            RerankFallback::DimsMismatch(expected) => format!(
+                "embedding dims mismatch (expected {expected} dims for model {model_id}) \
+                 on pooled chunk(s)"
+            ),
+        };
+        eprintln!("rerank: MMR skipped ({detail}); using pure rerank order");
+    }
+
+    let mut by_id: HashMap<i64, HybridHit> = hits.into_iter().map(|h| (h.chunk_id, h)).collect();
+    Ok(order
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect())
 }
 
 fn cmd_search(args: &[String]) -> Result<(), CliError> {
@@ -777,6 +972,13 @@ fn cmd_search(args: &[String]) -> Result<(), CliError> {
     if let Some(message) = model_mismatch(existing_model.as_deref(), &model_id) {
         return Err(CliError::Message(message));
     }
+    // `--limit 0` prints no results; with reranking requested, short-circuit
+    // before loading the reranker (or embedding engine) so an empty result
+    // costs no model work.
+    if args.rerank_model.is_some() && args.limit == 0 {
+        println!("no results");
+        return Ok(());
+    }
     // Engine/tokenizer construction mirrors cmd_embed exactly.
     let engine = Qwen3Engine::load(&args.embedding_model)
         .map_err(|e| format!("cannot load {}: {e}", args.embedding_model.display()))
@@ -785,21 +987,83 @@ fn cmd_search(args: &[String]) -> Result<(), CliError> {
         .map_err(|e| format!("cannot load {}: {e}", args.tokenizer.display()))
         .map_err(CliError::from)?;
 
+    // Opt-in reranker: loaded like cmd_embed/cmd_ingest engines. `Qwen3Engine`
+    // construction rejects any non-qwen3 architecture, so a wrong-arch
+    // --rerank-model fails cleanly here before any search work.
+    let rerank_engine = match &args.rerank_model {
+        Some(path) => Some(
+            Qwen3Engine::load(path)
+                .map_err(|e| format!("cannot load rerank model {}: {e}", path.display()))
+                .map_err(CliError::from)?,
+        ),
+        None => None,
+    };
+    let rerank_ids = match &rerank_engine {
+        Some(_) => Some(
+            RerankIds::from_tokenizer(&tokenizer)
+                .map_err(|e| CliError::from(format!("cannot resolve reranker tokens: {e}")))?,
+        ),
+        None => None,
+    };
+
     let query_embedding = engine
         .embed_query(&tokenizer, &args.instruction, &args.query)
         .map_err(|e| format!("embedding failed: {e}"))
         .map_err(CliError::from)?;
-    let hits = hybrid_search(
+    // With reranking, fuse a wider pool first; without it, behaviour and
+    // output are unchanged (pool limit == requested limit).
+    let pool_limit = if rerank_engine.is_some() {
+        args.rerank_pool.max(args.limit)
+    } else {
+        args.limit
+    };
+    let mut hits = hybrid_search(
         &store,
         &args.query,
         &query_embedding,
         &model_id,
         50,
         50,
-        args.limit,
+        pool_limit,
     )
     .map_err(|e| e.to_string())
     .map_err(CliError::from)?;
+
+    if let (Some(rerank_engine), Some(rerank_ids)) = (&rerank_engine, &rerank_ids) {
+        if !hits.is_empty() {
+            // Score each pooled chunk on its RAW text (not the contextual
+            // embedding text): the cross-encoder judges the passage itself.
+            let started = Instant::now();
+            for hit in &mut hits {
+                let chunk = store
+                    .get_chunk(hit.chunk_id)
+                    .map_err(|e| e.to_string())
+                    .map_err(CliError::from)?
+                    .ok_or_else(|| {
+                        CliError::Message(format!("chunk {} not found", hit.chunk_id))
+                    })?;
+                let score = rerank_engine
+                    .rerank_with_ids(
+                        &tokenizer,
+                        rerank_ids,
+                        RERANK_DEFAULT_INSTRUCTION,
+                        &args.query,
+                        &chunk.text,
+                    )
+                    .map_err(|e| format!("reranking failed: {e}"))
+                    .map_err(CliError::from)?;
+                hit.rerank_score = Some(score);
+            }
+            let scored = hits.len();
+            eprintln!(
+                "rerank: scored {scored} chunks in {:.3} s",
+                started.elapsed().as_secs_f64()
+            );
+
+            hits = rerank_order(&store, hits, &model_id, args.mmr_lambda, args.limit)
+                .map_err(CliError::from)?;
+        }
+    }
 
     if hits.is_empty() {
         println!("no results");
@@ -1017,6 +1281,9 @@ mod tests {
         assert_eq!(args.query, "how do I bake sourdough?");
         assert_eq!(args.limit, 8);
         assert_eq!(args.instruction, SEARCH_DEFAULT_INSTRUCTION);
+        assert_eq!(args.rerank_model, None);
+        assert_eq!(args.rerank_pool, 30);
+        assert_eq!(args.mmr_lambda, 0.7);
 
         let args = SearchArgs::parse(&strings(&[
             "--embedding-model",
@@ -1035,6 +1302,93 @@ mod tests {
         .unwrap();
         assert_eq!(args.limit, 3);
         assert_eq!(args.instruction, "task");
+    }
+
+    #[test]
+    fn search_parses_rerank_flags() {
+        let args = SearchArgs::parse(&strings(&[
+            "--embedding-model",
+            "m.gguf",
+            "--tokenizer",
+            "t.json",
+            "--db",
+            "idx.sqlite",
+            "--query",
+            "q",
+            "--rerank-model",
+            "models/Qwen3-Reranker-0.6B-Q8_0.gguf",
+            "--rerank-pool",
+            "10",
+            "--mmr-lambda",
+            "0.5",
+            "--limit",
+            "4",
+        ]))
+        .unwrap();
+        assert_eq!(
+            args.rerank_model,
+            Some(PathBuf::from("models/Qwen3-Reranker-0.6B-Q8_0.gguf"))
+        );
+        assert_eq!(args.rerank_pool, 10);
+        assert_eq!(args.mmr_lambda, 0.5);
+        assert_eq!(args.limit, 4);
+
+        // Boundary lambda values are accepted.
+        for lambda in ["0", "0.0", "1", "1.0"] {
+            let args = SearchArgs::parse(&strings(&[
+                "--embedding-model",
+                "m",
+                "--tokenizer",
+                "t",
+                "--db",
+                "d",
+                "--query",
+                "q",
+                "--mmr-lambda",
+                lambda,
+            ]))
+            .unwrap();
+            assert!((0.0..=1.0).contains(&args.mmr_lambda));
+        }
+    }
+
+    #[test]
+    fn search_rejects_bad_rerank_flags() {
+        let base = [
+            "--embedding-model",
+            "m",
+            "--tokenizer",
+            "t",
+            "--db",
+            "d",
+            "--query",
+            "q",
+        ];
+        // Lambda out of range (usage error via parse failure).
+        for lambda in ["1.5", "-0.1", "2", "NaN", "inf"] {
+            let mut argv: Vec<String> = strings(&base);
+            argv.push("--mmr-lambda".to_string());
+            argv.push(lambda.to_string());
+            assert!(
+                SearchArgs::parse(&argv).is_err(),
+                "lambda {lambda} must be rejected"
+            );
+        }
+        // Non-numeric lambda.
+        let mut argv: Vec<String> = strings(&base);
+        argv.push("--mmr-lambda".to_string());
+        argv.push("x".to_string());
+        assert!(SearchArgs::parse(&argv).is_err());
+        // Pool 0 rejected; non-numeric pool rejected.
+        for pool in ["0", "x"] {
+            let mut argv: Vec<String> = strings(&base);
+            argv.push("--rerank-pool".to_string());
+            argv.push(pool.to_string());
+            assert!(
+                SearchArgs::parse(&argv).is_err(),
+                "pool {pool} must be rejected"
+            );
+        }
     }
 
     #[test]
@@ -1127,6 +1481,7 @@ mod tests {
             fts_rank,
             vector_rank,
             vector_score,
+            rerank_score: None,
         }
     }
 
@@ -1188,5 +1543,123 @@ mod tests {
         // Snippet is the first 200 chars: 4 leading chars (a, \n, b, \r)
         // plus 196 of the q-run.
         assert_eq!(line.matches('q').count(), 196, "{line}");
+    }
+
+    #[test]
+    fn format_hit_appends_rerank_score_after_ranks() {
+        // Without a rerank score the line is unchanged (no "rerank" text).
+        let line = format_hit(1, &hit(Some(2), Some(1), Some(0.9)), "T", "H", "text");
+        assert!(!line.contains("rerank"), "{line}");
+
+        // With a rerank score: `rerank <score:.3>` after the ranks suffix,
+        // before the snippet.
+        let mut reranked = hit(Some(2), Some(1), Some(0.9));
+        reranked.rerank_score = Some(0.875);
+        let line = format_hit(1, &reranked, "T", "H", "text");
+        assert!(
+            line.contains("(fts #2, vec #1, cos 0.9000) rerank 0.875 text"),
+            "{line}"
+        );
+
+        // Rerank suffix also appears when no ranks are present.
+        let mut only_rerank = hit(None, None, None);
+        only_rerank.rerank_score = Some(0.5);
+        let line = format_hit(3, &only_rerank, "T", "H", "text");
+        assert!(line.contains("rerank 0.500 text"), "{line}");
+        assert!(!line.contains('('), "{line}");
+    }
+
+    fn rerank_hit(id: i64, score: f32) -> HybridHit {
+        HybridHit {
+            chunk_id: id,
+            rrf_score: 0.0,
+            fts_rank: None,
+            vector_rank: None,
+            vector_score: None,
+            rerank_score: Some(score),
+        }
+    }
+
+    /// Hits 1/2/3 with rerank scores 1.0/0.95/0.9; embeddings [1,0], [1,0],
+    /// [0,1] give MMR order [1, 3, 2] at lambda 0.7 (see retrieve tests),
+    /// while pure rerank order is [1, 2, 3].
+    fn mmr_fixture_hits() -> Vec<HybridHit> {
+        vec![rerank_hit(1, 1.0), rerank_hit(2, 0.95), rerank_hit(3, 0.9)]
+    }
+
+    #[test]
+    fn mmr_or_rerank_applies_mmr_when_all_embeddings_match() {
+        // (i) All present with matching dims -> MMR order, no fallback.
+        let hits = mmr_fixture_hits();
+        let embeddings: HashMap<i64, Option<Vec<f32>>> = [
+            (1, Some(vec![1.0, 0.0])),
+            (2, Some(vec![1.0, 0.0])),
+            (3, Some(vec![0.0, 1.0])),
+        ]
+        .into_iter()
+        .collect();
+        let (order, fallback) = mmr_or_rerank_order(&hits, &embeddings, Some(2), 0.7, 3);
+        assert_eq!(order, vec![1, 3, 2]);
+        assert_eq!(fallback, None);
+        // Expected dims derived from the first pooled embedding when the
+        // manifest entry is absent: same result.
+        let (order, fallback) = mmr_or_rerank_order(&hits, &embeddings, None, 0.7, 3);
+        assert_eq!(order, vec![1, 3, 2]);
+        assert_eq!(fallback, None);
+    }
+
+    #[test]
+    fn mmr_or_rerank_falls_back_when_embedding_missing() {
+        // (ii) One pooled chunk has no embedding (None) -> pure rerank order.
+        let hits = mmr_fixture_hits();
+        let embeddings: HashMap<i64, Option<Vec<f32>>> = [
+            (1, Some(vec![1.0, 0.0])),
+            (2, None),
+            (3, Some(vec![0.0, 1.0])),
+        ]
+        .into_iter()
+        .collect();
+        let (order, fallback) = mmr_or_rerank_order(&hits, &embeddings, Some(2), 0.7, 3);
+        assert_eq!(order, vec![1, 2, 3]);
+        assert_eq!(fallback, Some(RerankFallback::MissingEmbedding));
+    }
+
+    #[test]
+    fn mmr_or_rerank_falls_back_on_dims_mismatch() {
+        // (iii) One pooled embedding has the wrong dims -> pure rerank
+        // order, whether expected dims come from the manifest (Some(2))
+        // or are derived from the first pooled embedding (None -> 2).
+        let hits = mmr_fixture_hits();
+        let embeddings: HashMap<i64, Option<Vec<f32>>> = [
+            (1, Some(vec![1.0, 0.0])),
+            (2, Some(vec![1.0, 0.0])),
+            (3, Some(vec![0.0, 1.0, 0.0])),
+        ]
+        .into_iter()
+        .collect();
+        for expected_dims in [Some(2), None] {
+            let (order, fallback) = mmr_or_rerank_order(&hits, &embeddings, expected_dims, 0.7, 3);
+            assert_eq!(order, vec![1, 2, 3], "expected_dims={expected_dims:?}");
+            assert_eq!(
+                fallback,
+                Some(RerankFallback::DimsMismatch(2)),
+                "expected_dims={expected_dims:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mmr_or_rerank_falls_back_when_embedding_absent_from_map() {
+        // (iv) Model-mismatch embeddings are filtered to None by the store
+        // wrapper before this helper; an absent map entry (chunk 2 not in
+        // the map at all) must fall back the same way.
+        let hits = mmr_fixture_hits();
+        let embeddings: HashMap<i64, Option<Vec<f32>>> =
+            [(1, Some(vec![1.0, 0.0])), (3, Some(vec![0.0, 1.0]))]
+                .into_iter()
+                .collect();
+        let (order, fallback) = mmr_or_rerank_order(&hits, &embeddings, Some(2), 0.7, 3);
+        assert_eq!(order, vec![1, 2, 3]);
+        assert_eq!(fallback, Some(RerankFallback::MissingEmbedding));
     }
 }

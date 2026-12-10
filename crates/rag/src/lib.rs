@@ -21,8 +21,12 @@
 //!   this increment. At demo scale (far below 100k chunks) an exact scan is
 //!   simple and sufficient; swap only if scale or latency demands it.
 //!
+//! Reranking itself lives with the caller (the CLI drives the engine's
+//! cross-encoder); this crate provides [`mmr_select`] diversification over
+//! caller-supplied scores/embeddings.
+//!
 //! Deferred (later increments): PDF/DOCX ingestion, LLM contextual prefixes,
-//! reranking / MMR, citations, eval.
+//! citations, eval.
 
 pub mod chunk;
 pub mod ingest;
@@ -31,7 +35,7 @@ pub mod store;
 
 pub use chunk::{chunk_doc, ChunkDraft, ChunkerConfig};
 pub use ingest::{ingest_path, ingest_str, Block, IngestError, IngestedDoc, SourceFormat};
-pub use retrieve::{hybrid_search, rrf_fuse, HybridHit};
+pub use retrieve::{hybrid_search, mmr_select, rrf_fuse, HybridHit};
 pub use store::{RagStore, StoreError, StoredChunk};
 
 /// Crate version, derived from `Cargo.toml`.

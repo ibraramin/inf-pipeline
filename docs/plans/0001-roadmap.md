@@ -346,7 +346,9 @@ DOCX (zip+XML) and PDF (best-effort pure-Rust extractor; no
 MuPDF/AGPL per NORTH-STAR constraints); structure-aware
 chunking with heading-path contextual prefixes; SQLite
 FTS5 + vector store on the pinned embedding model; hybrid
-BM25+dense RRF retrieval. P6b — rerank + MMR; structured
+BM25+dense RRF retrieval, rerank + MMR (landed as P6a
+increment 3 completing retrieval, Session 21 — label
+reconciled here). P6b — structured
 citations (generator selects chunk ids, quotes assembled
 mechanically and verbatim-validated); golden set (25 docs,
 30–60 questions + unanswerable set); `inf eval` judge-free

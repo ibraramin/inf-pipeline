@@ -705,3 +705,24 @@ unpiped task gate OK 3/3 (169 workspace tests in-log, fmt,
 clippy) and
 `scripts/modes-check.sh --skip-build` PASS on the Qwen3
 baseline (`/var/tmp/opencode/p6/`).
+
+## P6a — retrieval increments 1–3 (Session 21)
+
+`scripts/rag-smoke.sh` (real pinned embedding + reranker
+GGUFs, CPU, 3 authored fixture docs / 7 chunks) PASS across
+three orchestrator runs: natural-language query top hit =
+sourdough starter chunk (`vec #1, cos 0.7716`); keyword query
+"Dutch oven bake" top hit = baking chunk with
+`(fts #1, vec #1, cos 0.4978)` — both rankings contribute
+(1/61 + 1/61 = 0.032787). Rerank (opt-in
+`--rerank-model`, pool 30 default in CLI, pool 10 in smoke)
+scored that chunk `rerank 0.579` and kept it rank 1 after
+MMR (λ=0.7). **Rerank latency, single runs:** 12.204 s / 7
+chunks and 5.516 s / 3 chunks (orchestrator), 12.625 s / 7
+and 5.534 s / 3 (fixer) = **~1.7–1.9 s per chunk on CPU** —
+at the default pool of 30 that is roughly a minute per
+query, so reranking stays opt-in per ADR 0004's CPU caution.
+No recall@5/MRR claim is made here; those are P6b `inf eval`
+gate numbers on the golden set. Evidence:
+`/var/tmp/opencode/p6a1/`, `p6a2/`, `p6a3/` (tests, smoke
+logs, exit codes, workspace gates 210 → 229 → 246).
