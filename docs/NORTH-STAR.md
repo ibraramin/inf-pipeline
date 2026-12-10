@@ -47,7 +47,7 @@ seed).
 |---|---|---|---|
 | Correctness | Logit parity vs pinned llama.cpp (Qwen3.5-0.8B, CPU and GPU, BF16 and Q4_K_M) | mean cosine ≥ 0.999; top-1 ≥ 4/5 prompts | `scripts/parity.sh` |
 | Correctness | Tokenizer differential vs llama.cpp | 100% exact on the fuzz corpus (200+ strings) | `scripts/parity.sh` |
-| Performance | Decode throughput, RTX 3050 Mobile 4 GB, Q4_K_M, 2k ctx | ≥ 100 tok/s | `scripts/bench.sh` |
+| Performance | Decode throughput, RTX 3050 Mobile 4 GB, Q4_K_M, 2k ctx | stretch: ≥100 tok/s (not a v1.0 gate; ADR 0017) | `scripts/bench.sh` |
 | Performance | Decode throughput, CPU 16 threads AVX2, Q4_K_M | ≥ 30 tok/s | `scripts/bench.sh` |
 | Performance | TTFT at 2k context, GPU | < 1 s | `scripts/bench.sh` |
 | Memory | VRAM at 8k context | < 2 GB | `scripts/bench.sh` |

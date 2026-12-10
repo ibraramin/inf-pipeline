@@ -24,7 +24,7 @@ Estimated total: **≈18 sessions (S0–S17), 1–2 months**.
 | **P1** | S1–S2 | Engine foundations; Qwen3 dense end-to-end; tokenizer parity; embedding mode | `parity.sh` (CPU, Qwen3-0.6B Q8_0): cosine ≥ 0.999, top-1 ≥ 4/5; tokenizer fuzz 100% |
 | **P2** | S3–S4 | Fused Q4_K/Q6_K/Q8_0/Q5_K/Q4_0 kernels, Q8 activations, blocked prefill, AVX2 + threading (AVX-512/NEON deferred until validating hardware) | `scripts/bench.sh`: ≥ 3× decode vs dequant-f32 (Q4_0 2.5×); Q4_K logits cosine ≥ 0.9995 vs f32 ref |
 | **P3** | S5–S6 | Qwen3.5 hybrid: GDN, partial RoPE, zero-centered norms, thinking, MTP | `parity.sh` (Qwen3.5-0.8B, CPU): top-1 ≥ 4/5, cosine ≥ 0.999; GDN recurrent vs chunked ≤ 1e-4 |
-| **P4** | S7–S8 | wgpu backend: quant GEMM/GEMV, attention, GDN, KV, parity + perf | `parity.sh --backend wgpu`; `bench.sh`: ≥ 100 tok/s on 3050M, VRAM < 2 GB at 8k |
+| **P4** | S7–S8 | wgpu backend: quant GEMM/GEMV, attention, GDN, KV, parity + perf | `parity.sh --backend wgpu`; `bench.sh`: ≥ 100 tok/s on 3050M (renegotiated to stretch by ADR 0017, Session 18), VRAM < 2 GB at 8k |
 | **P5** | S9 | OpenAI-compatible server, embeddings, cancellation, Tauri bridge spike | `api-smoke.sh`: streaming chat + embeddings via an OpenAI client; `cargo test -p inf-server` |
 | **P6** | S10–S11 | RAG: ingest, contextual chunks, hybrid + RRF, rerank, citations, eval harness | `inf eval`: recall@5 ≥ 0.85, citation validity ≥ 0.95, faithfulness ≥ 0.85, abstention ≥ 0.80 |
 | **P7** | S12–S13 | Tauri app: chat, thinking, citations, documents, inspector, settings, first run | `npm run build`; screenshot gate; manual UX checklist; interaction budgets |
@@ -141,7 +141,10 @@ GGUF). The 30 tok/s @16T gate is measured idle, median of ≥3 repeats
 - Bench matrix: CPU vs wgpu vs llama.cpp on identical files and contexts.
 
 **Gate:** GPU logits cosine ≥ 0.999 vs CPU on 5 prompts; ≥ 100 tok/s decode
-Q4_K_M @ 2k on the 3050M; VRAM < 2 GB @ 8k; GDN chunked prefill equals
+Q4_K_M @ 2k on the 3050M (renegotiated to stretch — `stretch: ≥100 tok/s
+(not a v1.0 gate; ADR 0017)`, Session 18; failure #1 retained, see the P4
+closeout note at the end of this section); VRAM < 2 GB @ 8k; GDN chunked
+prefill equals
 recurrent decode within tolerance. If the perf gate fails twice, execute the
 fallback contract — CUDA via `cudarc` to keep the flagship GPU-accelerated; if
 no GPU backend can run the hybrid model within budget, stop and renegotiate
@@ -236,6 +239,27 @@ Attention alone (27.0 ms) exceeds the whole 10 ms/token
 budget regardless. Next founder pick: (c) renegotiate
 vs (b3-2) attention spike (necessary, not sufficient)
 vs (d) subgroup-capable native-Vulkan stack spike.
+**P4 closeout via (c) (Session 18, ADR 0017):** founder
+delegated the ADR 0016 pick to the orchestrator, whose pick
+is (c) renegotiate (recorded in `state/session-state.json`,
+commit `a8aa62b`); founder-authorized, orchestrator-applied
+(one-time authorization 2026-12-10) `docs/NORTH-STAR.md:50`
+edit (target cell → `stretch: ≥100 tok/s (not a v1.0 gate;
+ADR 0017)`). Failure #1 is retained verbatim in substance —
+GPU decode median 4.80 tok/s vs ≥100 tok/s @2k, first gated
+attempt (`docs/parity/p4b-b-gate.md`) — not erased and not
+retroactively passed. P4 closes on parity + VRAM (BF16 GPU
+0.999994, Q4_K_M GPU 0.998785, VRAM PASS 1541 MiB < 2 GB; see
+ADR 0017), with the ≥100 tok/s item renegotiated from a v1.0
+gate to stretch. (d) subgroup-capable native-Vulkan is a
+deferred stretch (needs a founder-owned north-star
+wgpu-contract clarification; revisit only if schedule recovers
+after P5–P9); (b3-2) attention rewrite is rejected as
+insufficient alone (attention 27.0 ms exceeds the whole
+10 ms/token budget). P5 may proceed on CPU evidence and must
+not claim the ≥100 tok/s GPU gate; production routing/code is
+unchanged by this closeout; this engine's TTFT@2k is still
+unmeasured. All Session 9–17 notes above stand unchanged.
 
 ### P5 — Server and integration (S9)
 

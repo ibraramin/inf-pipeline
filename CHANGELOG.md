@@ -6,6 +6,26 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Changed (Session 18, P4 closeout via (c), ADR 0017)
+
+- Docs/state only, no code change: P4 closes on parity + VRAM
+  under ADR 0017 (founder-delegated orchestrator pick (c)
+  renegotiate, recorded in `state/session-state.json`,
+  commit `a8aa62b`). Failure #1 retained, not erased:
+  GPU decode median 4.80 tok/s vs ≥100 tok/s @2k, first gated
+  attempt (`docs/parity/p4b-b-gate.md`); parity PASS (BF16 GPU
+  0.999994, Q4_K_M GPU 0.998785), VRAM PASS 1541 MiB < 2 GB.
+  The ≥100 tok/s item is renegotiated from a v1.0 gate to
+  stretch; the `docs/NORTH-STAR.md:50` edit making the target
+  `stretch: ≥100 tok/s (not a v1.0 gate; ADR 0017)` is
+  founder-authorized, orchestrator-applied (founder-owned file;
+  one-time authorization 2026-12-10). (d) subgroup-capable
+  native-Vulkan recorded as deferred stretch; (b3-2) attention
+  rewrite rejected as insufficient alone. P5 may proceed on
+  CPU evidence and must not claim the GPU gate; production
+  routing/code unchanged; this engine's TTFT@2k still
+  unmeasured.
+
 ### Added (Session 17, P4 (b3) Stage-1 gemv1 spike, ADR 0016)
 
 - `crates/engine/src/backend/shaders/gemv1_{q4_k,q5_k,q6_k}.wgsl`

@@ -44,7 +44,7 @@ benchmark may use an unpinned file.
 | Tokenizer exactness | id-sequence equality on the fuzz corpus | 100% (200+ strings) |
 | TTFT | request → first token | < 1 s GPU @ 2k |
 | Prefill throughput | prompt tokens / prefill seconds | reported |
-| Decode throughput | tokens / decode seconds, sustained 128 tokens | ≥ 100 tok/s GPU, ≥ 30 tok/s CPU |
+| Decode throughput | tokens / decode seconds, sustained 128 tokens | ≥ 100 tok/s GPU (stretch since ADR 0017), ≥ 30 tok/s CPU |
 | Memory | RSS (CPU) / VRAM (GPU) at 2k, 8k, 32k | VRAM < 2 GB @ 8k |
 
 Thresholds will live in code (`tools/parity.py`, Phase 1), not in the report; a
@@ -502,3 +502,29 @@ routing unchanged. Next founder pick (ADR 0016):
 not sufficient) vs (d) subgroup-capable native-Vulkan
 stack spike. Evidence: `/var/tmp/opencode/p4-b3-spike/`
 (MANIFEST.txt maps every artifact).
+
+## P4 closeout via (c) (Session 18, ADR 0017)
+
+No new measurements in this section — it records the ADR 0017
+disposition only. Retained numbers, cited to
+`docs/parity/p4b-b-gate.md` and ADR 0010–0016: **failure #1
+stands** — GPU decode median **4.80 tok/s** (4.86 / 3.73 /
+4.80) vs ≥100 tok/s @2k, first gated attempt, not erased and
+not retroactively passed. Parity PASS: Qwen3.5 BF16 GPU
+0.999994, Q4_K_M GPU 0.998785 (top-1 5/5, fallback stamped 0),
+per-layer dumps ≥0.999076 with `first_divergence: none`.
+VRAM PASS: **1541 MiB** per-process (1556 MiB whole-GPU) < 2 GB
+with GPU KV at the 8192-position cap. Evidence chain:
+ADR 0010 sync-removal bound 14.9 tok/s; ADR 0011/0012 gemv2
+batch 61.9 GB/s but single-token fails (≤7.5 ms/token line
+fired); ADR 0013 cudarc 61.7 GB/s plateau; ADR 0014 llama.cpp
+Vulkan 134.00 tok/s @d2048 (hardware capable, our stack
+bound); ADR 0015 device spike projected 55.27–62.00 ms/token;
+ADR 0016 gemv1 13.392–18.496 ms/token (≥1.79× the kill line),
+Naga 31 blocks `enable subgroups;`, attention 27.0 ms exceeds
+the 10 ms/token budget. The ≥100 tok/s item is renegotiated
+by ADR 0017 from a v1.0 gate to stretch
+(`stretch: ≥100 tok/s (not a v1.0 gate; ADR 0017)`); (d)
+native-Vulkan is a deferred stretch, (b3-2) attention alone
+is insufficient. P5 must not claim the GPU gate; this
+engine's TTFT@2k is still unmeasured.
