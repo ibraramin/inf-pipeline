@@ -174,10 +174,10 @@ jobs:
 
   publish:
     needs: build
-    # Draft-release publishing is tag-only (a branch-name release would be
-    # nonsense); workflow_dispatch is dry-run artifact building unless the
-    # ref dispatched is itself a v* tag.
-    if: startsWith(github.ref, 'refs/tags/')
+    # Draft-release publishing requires a v* tag AND an intent signal:
+    # a tag push, or an explicit workflow_dispatch with publish=true on
+    # that tag. A dispatch with publish=false never publishes (panel R2).
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish)
     permissions:
       contents: write
     runs-on: ubuntu-22.04
@@ -192,7 +192,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p publish
-          find all-assets -type f ! -name SHA256SUMS.txt -exec cp {} publish/ \;
+          find all-assets -type f ! -name SHA256SUMS.txt ! -name APPIMAGE-NOT-BUILT.txt -exec cp {} publish/ \;
           (cd publish && sha256sum * | grep -v '^.*  SHA256SUMS.txt$' > SHA256SUMS.txt || true)
           # Recompute cleanly excluding the sums file itself.
           (cd publish && rm -f SHA256SUMS.txt && sha256sum * > SHA256SUMS.txt)
