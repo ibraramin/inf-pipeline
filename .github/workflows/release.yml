@@ -171,6 +171,9 @@ jobs:
           name: release-${{ matrix.os }}-${{ matrix.bundles }}
           path: release-assets/
           if-no-files-found: error
+          # Artifacts are same-run transfer to the publish job; the draft
+          # release is the canonical store. 7 days avoids multi-GB waste.
+          retention-days: 7
 
   publish:
     needs: build
