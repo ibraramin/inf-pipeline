@@ -440,14 +440,14 @@ export function SettingsView({
 
         <div className="min-w-0 flex-1">
           {!cfg ? (
-            <p className="flex items-center gap-2 text-sm text-zinc-500">
+            <p className="flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
               <Loader2 size={15} className="animate-spin" /> Loading settings…
             </p>
           ) : searching ? (
             <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
               <h3 className="text-sm font-semibold">Search results</h3>
               <div className="mt-3 space-y-3">
-                {searchBindings.length === 0 && <p className="text-sm text-zinc-500">No settings match “{search}”.</p>}
+                {searchBindings.length === 0 && <p className="text-sm text-zinc-500 dark:text-zinc-400">No settings match “{search}”.</p>}
                 {searchBindings.map(renderBinding)}
               </div>
             </section>
@@ -474,7 +474,7 @@ export function SettingsView({
                   </p>
                 )}
                 {models === null ? (
-                  <p className="mt-3 flex items-center gap-2 text-sm text-zinc-500"><Loader2 size={15} className="animate-spin" /> Checking models…</p>
+                  <p className="mt-3 flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400"><Loader2 size={15} className="animate-spin" /> Checking models…</p>
                 ) : (
                   <table className="mt-3 w-full text-left text-sm">
                     <tbody>
@@ -495,12 +495,12 @@ export function SettingsView({
                             ) : m.verified === false ? (
                               <span className="inline-flex items-center gap-1 text-red-700 dark:text-red-300"><BadgeX size={15} /> mismatch</span>
                             ) : (
-                              <span className="text-zinc-500">present · not checked</span>
+                              <span className="text-zinc-500 dark:text-zinc-400">present · not checked</span>
                             )}
                             {cfg.models.default !== m.id && (
                               <button onClick={() => void onSet("models.default", m.id)} className="ml-2 rounded border border-zinc-300 px-2 py-0.5 text-xs dark:border-zinc-700">Use</button>
                             )}
-                            {cfg.models.default === m.id && <span className="ml-2 text-xs text-zinc-500">current</span>}
+                            {cfg.models.default === m.id && <span className="ml-2 text-xs text-zinc-500 dark:text-zinc-400">current</span>}
                           </td>
                         </tr>
                       ))}
@@ -542,14 +542,14 @@ export function SettingsView({
                         className={`w-full rounded-lg px-3 py-1.5 text-left text-sm ${personaSel === p.id ? "bg-sky-50 dark:bg-sky-950" : "hover:bg-zinc-50 dark:hover:bg-zinc-800"}`}
                       >
                         <span className="font-medium">{p.name}</span>{" "}
-                        <span className="font-mono text-xs text-zinc-500">({p.id})</span>
-                        {cfg.personas.default === p.id && <span className="ml-2 text-xs text-zinc-500">default</span>}
+                        <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">({p.id})</span>
+                        {cfg.personas.default === p.id && <span className="ml-2 text-xs text-zinc-500 dark:text-zinc-400">default</span>}
                       </button>
                     </li>
                   ))}
                 </ul>
                 <div className="mt-4 space-y-3">
-                  <label className="block text-xs font-medium text-zinc-500 uppercase">
+                  <label className="block text-xs font-medium text-zinc-500 uppercase dark:text-zinc-400">
                     Name
                     <input
                       value={personaForm.name}
@@ -560,7 +560,7 @@ export function SettingsView({
                       className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm normal-case dark:border-zinc-700 dark:bg-zinc-900"
                     />
                   </label>
-                  <label className="block text-xs font-medium text-zinc-500 uppercase">
+                  <label className="block text-xs font-medium text-zinc-500 uppercase dark:text-zinc-400">
                     Persona id
                     <input
                       value={personaForm.id}
@@ -607,13 +607,13 @@ export function SettingsView({
                 {packWarnings.map((w) => (
                   <p key={w} className="mt-2 text-xs text-amber-700 dark:text-amber-400">{w}</p>
                 ))}
-                {packs.length === 0 && <p className="mt-2 text-sm text-zinc-500">No theme packs found.</p>}
+                {packs.length === 0 && <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">No theme packs found.</p>}
                 <ul className="mt-3 space-y-2">
                   {packs.map((p) => (
                     <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
                       <span className="text-sm font-medium">{p.name}</span>
-                      <span className="font-mono text-xs text-zinc-500">{p.id}</span>
-                      {cfg.ui.theme === p.id && <span className="text-xs text-zinc-500">in use</span>}
+                      <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">{p.id}</span>
+                      {cfg.ui.theme === p.id && <span className="text-xs text-zinc-500 dark:text-zinc-400">in use</span>}
                       <button onClick={() => setPendingPackId(p.id)} className="ml-auto rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700">Preview</button>
                     </li>
                   ))}
@@ -623,20 +623,20 @@ export function SettingsView({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-semibold">Preview: {pendingPack.name}</span>
                       {pendingPack.id === cfg.ui.theme ? (
-                        <span className="text-xs text-zinc-500">in use</span>
+                        <span className="text-xs text-zinc-500 dark:text-zinc-400">in use</span>
                       ) : (
                         <button onClick={() => void onSet("ui.theme", pendingPack.id)} className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white">Use this pack</button>
                       )}
                       <button onClick={() => setPendingPackId(null)} className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700">Cancel preview</button>
                     </div>
-                    <p className="mt-1 text-xs text-zinc-500">Preview only — “Use this pack” applies it by setting ui.theme.</p>
+                    <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Preview only — “Use this pack” applies it by setting ui.theme.</p>
                     <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
                       {Object.entries(pendingPack.tokens).map(([name, value]) => (
                         <div key={name} className="flex items-center gap-2 rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
                           <span className="h-6 w-6 shrink-0 rounded border border-zinc-300" style={{ background: value }} />
                           <span className="min-w-0">
                             <span className="block truncate font-mono text-[11px]">{name}</span>
-                            <span className="block truncate font-mono text-[11px] text-zinc-500">{value}</span>
+                            <span className="block truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">{value}</span>
                           </span>
                         </div>
                       ))}
@@ -686,7 +686,7 @@ export function SettingsView({
                   Includes: effective config (token redacted), model list, theme/persona selection.
                   Does not include: server.auth_token value, documents, chat text.
                 </p>
-                <p className="mt-1 text-xs text-zinc-500">
+                <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
                   The server.auth_token value is always redacted and the bundle is never sent anywhere —
                   it is copied only when you press the button.
                 </p>
@@ -709,7 +709,7 @@ export function SettingsView({
                     ? <>Portable mode: On — using the settings file next to the app: <span className="font-mono text-xs">{config!.path}</span></>
                     : <>Portable mode: Off — using your usual settings folder: <span className="font-mono text-xs">{config!.path}</span></>}
                 </p>
-                <p className="mt-1 text-xs text-zinc-500">
+                <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
                   Put <span className="font-mono">config.toml</span> in the same folder as the app. The
                   app reads that file instead of your usual settings folder, and looks for models
                   beside it. Settings file loaded from: <span className="font-mono">{config!.path}</span>{" "}
@@ -796,14 +796,14 @@ export function SettingsView({
                       </li>
                     );
                   })}
-                  {recipes && recipes.recipes.length === 0 && <li className="text-sm text-zinc-500">No recipes found.</li>}
+                  {recipes && recipes.recipes.length === 0 && <li className="text-sm text-zinc-500 dark:text-zinc-400">No recipes found.</li>}
                 </ul>
                 <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
                   <label className="text-sm">
                     Recipe name{" "}
                     <input value={recipeName} onChange={(e) => setRecipeName(e.target.value)} className="rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900" />
                   </label>
-                  <span className="font-mono text-xs text-zinc-500">Suggested filename: {slugify(recipeName)}.json</span>
+                  <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">Suggested filename: {slugify(recipeName)}.json</span>
                   <button
                     onClick={() => {
                       void backend
@@ -874,7 +874,7 @@ function BindingHead({ b, cfg }: { b: Binding; cfg: ConfigDto["config"] }) {
         {tierBadge}
         <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{RELOAD_LABEL[b.reload]}</span>
       </div>
-      <div className="font-mono text-[11px] text-zinc-500">{b.key}</div>
+      <div className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">{b.key}</div>
       <details>
         <summary className="mt-0.5 cursor-pointer text-xs text-zinc-500" title={b.help}>
           Explain this
@@ -884,7 +884,7 @@ function BindingHead({ b, cfg }: { b: Binding; cfg: ConfigDto["config"] }) {
           {b.tier !== "effective" && b.reason ? <> {b.reason}</> : null}
           {b.tier === "effective" && b.reason ? <> {b.reason}</> : null}
         </p>
-        <p className="text-xs text-zinc-500">Default: {fmtVal(getDotted(DEFAULT_CONFIG, b.key))}</p>
+        <p className="text-xs text-zinc-500 dark:text-zinc-400">Default: {fmtVal(getDotted(DEFAULT_CONFIG, b.key))}</p>
       </details>
       {b.tier !== "effective" && b.reason && (
         <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">{b.reason}</p>
@@ -984,12 +984,12 @@ function BindingRow({
       <textarea
         key={valueStr}
         defaultValue={valueStr}
-        rows={3}
+        rows={6}
         disabled={disabled}
         onBlur={(e) => {
           if (e.target.value !== valueStr) commit(e.target.value);
         }}
-        className={`${inputCls} w-full`}
+        className={`${inputCls} min-h-36 w-full resize-y`}
       />
     );
   } else {
@@ -997,6 +997,7 @@ function BindingRow({
       <input
         key={valueStr}
         type={b.kind === "password" ? "password" : "text"}
+        placeholder={b.key === "server.auth_token" ? "Not set — leave empty for no auth" : undefined}
         defaultValue={valueStr}
         disabled={disabled}
         autoComplete="off"
@@ -1030,7 +1031,7 @@ function BindingRow({
         )}
       </div>
       {(b.min !== undefined || b.max !== undefined) && (
-        <div className="w-full text-[11px] text-zinc-500">
+        <div className="w-full text-[11px] text-zinc-500 dark:text-zinc-400">
           Range: {b.min ?? "—"}…{b.max ?? "—"} · Default: {fmtVal(def)}
         </div>
       )}
@@ -1052,6 +1053,8 @@ function KeybindingRow({
   const [draft, setDraft] = useState(current);
   const [capturing, setCapturing] = useState(false);
   const [conflict, setConflict] = useState<string | null>(null);
+  const draftChord = parseChord(draft);
+  const dirty = !capturing && draftChord !== "" && draftChord !== parseChord(current);
 
   useEffect(() => {
     if (!capturing) return;
@@ -1104,9 +1107,8 @@ function KeybindingRow({
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-44 flex-1">
           <div className="text-sm font-medium">{action.label}</div>
-          <div className="font-mono text-[11px] text-zinc-500">ui.keybindings.{action.id}</div>
+          <div className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">ui.keybindings.{action.id}</div>
         </div>
-        <kbd className="rounded bg-zinc-200 px-1.5 py-0.5 font-mono text-xs dark:bg-zinc-800">{current}</kbd>
         <input
           value={capturing ? "Press a key combination…" : draft}
           readOnly={capturing}
@@ -1123,7 +1125,17 @@ function KeybindingRow({
         >
           {capturing ? "Cancel" : "Capture"}
         </button>
-        <button onClick={save} className="rounded bg-sky-600 px-2 py-1 text-xs font-medium text-white">Save</button>
+        <button
+          onClick={save}
+          disabled={!dirty}
+          className={
+            dirty
+              ? "rounded bg-sky-600 px-2 py-1 text-xs font-medium text-white"
+              : "rounded border border-zinc-300 px-2 py-1 text-xs text-zinc-500 disabled:opacity-60 dark:border-zinc-700 dark:text-zinc-400"
+          }
+        >
+          Save
+        </button>
         <button
           onClick={() => {
             setConflict(null);
@@ -1133,7 +1145,7 @@ function KeybindingRow({
         >
           Reset
         </button>
-        <span className="text-[11px] text-zinc-500">default {action.def}</span>
+        <span className="text-[11px] text-zinc-500 dark:text-zinc-400">default {action.def}</span>
       </div>
       {conflict && (
         <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-300">

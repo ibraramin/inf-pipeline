@@ -655,27 +655,31 @@ export function ChatView({
       <div ref={scrollRef} className="chat-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <div className="mx-auto max-w-3xl space-y-4">
           {messages.length === 0 && (
-            <div className="pt-10 text-center">
-              <h2 className="text-lg font-semibold">Chat locally, cite your documents</h2>
-              <p className="mx-auto mt-2 max-w-md text-sm text-zinc-600 dark:text-zinc-300">
-                Ask anything in Chat mode, or switch to “Ask my documents” for
-                answers grounded in your library — every claim keeps only
-                mechanically checked quotes, and unsupported questions abstain.
+            <div className="flex min-h-[55vh] flex-col items-center justify-center py-10 text-center">
+              <h2 className="text-xl font-semibold">Inf-Pipeline</h2>
+              <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">
+                Ask anything — answers can cite your documents.
               </p>
-              <div className="mt-4 flex justify-center gap-2">
-                <button
-                  onClick={() => setMode("ask")}
-                  className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white"
-                >
-                  Ask my documents
-                </button>
-                <button
-                  onClick={onShowInspector}
-                  className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700"
-                >
-                  Show what the model saw
-                </button>
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                {["What is Rust?", "Summarize my documents", "Write a haiku about autumn"].map((s) => (
+                  <button
+                    key={s}
+                    onClick={() => {
+                      setInput(s);
+                      composerRef.current?.focus();
+                    }}
+                    className="rounded-full border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-700 hover:border-sky-500 hover:text-sky-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:text-sky-300"
+                  >
+                    {s}
+                  </button>
+                ))}
               </div>
+              <button
+                onClick={onShowInspector}
+                className="mt-4 text-xs text-zinc-500 underline hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200"
+              >
+                Show what the model saw
+              </button>
             </div>
           )}
 

@@ -68,6 +68,16 @@ export interface ModelDto {
   imported?: boolean;
 }
 
+/** Mirrors `DownloadEventDto` (serde camelCase) in state.rs: progress
+ *  events plus exactly one terminal event (`done` or `error`). */
+export interface DownloadEventDto {
+  id: string;
+  downloaded: number;
+  total: number;
+  done: boolean;
+  error: string | null;
+}
+
 // -- P8 customization DTOs (mirror bridge.rs serde field casing exactly) --
 
 export interface ModelOverrideShape {

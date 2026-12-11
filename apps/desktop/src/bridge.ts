@@ -14,6 +14,7 @@ import type {
   ConversationOverride,
   ConversationSummary,
   DocumentDto,
+  DownloadEventDto,
   IngestOutcomeDto,
   InspectorHitDto,
   ModelDto,
@@ -58,6 +59,10 @@ export interface Backend {
   documentChunks(id: number): Promise<ChunkPreviewDto[]>;
   listModels(): Promise<ModelDto[]>;
   verifyModels(): Promise<ModelDto[]>;
+  // P9 explicit model download/repair: progress events, exactly one
+  // terminal event (done or error); cancel keeps the partial file for resume.
+  downloadModel(id: string, onEvent: (e: DownloadEventDto) => void): Promise<void>;
+  cancelDownload(id: string): Promise<void>;
   pickDocument(): Promise<string | null>;
   listConversations(): Promise<ConversationSummary[]>;
   createConversation(title: string): Promise<string>;
@@ -146,6 +151,14 @@ const tauriBackend: Backend = {
   },
   async verifyModels() {
     return invoke<ModelDto[]>("verify_models");
+  },
+  async downloadModel(id, onEvent) {
+    const channel = new Channel<DownloadEventDto>();
+    channel.onmessage = onEvent;
+    await invoke("download_model", { id, onEvent: channel });
+  },
+  async cancelDownload(id) {
+    await invoke("cancel_download", { id });
   },
   async pickDocument() {
     const { open } = await import("@tauri-apps/plugin-dialog");
@@ -490,8 +503,41 @@ const MOCK_RECIPE: Record<string, unknown> = {
 };
 
 const mockOverrides = new Map<string, ConversationOverride>();
-// Mock model list is mutable so importModel can append (in-memory only).
+// Mock model list is mutable so importModel can append and downloadModel
+// can repair entries (in-memory only).
 let mockModels: ModelDto[] | null = null;
+// Ids present on disk but failing their fingerprint check (verify -> false).
+const mockDamagedModels = new Set<string>();
+const mockDownloadCancels = new Map<string, () => void>();
+
+/** Browser-preview model state: ?mockModels=missing|damaged|ok (default ok). */
+function mockModelsMode(): "missing" | "damaged" | "ok" {
+  try {
+    const v = new URLSearchParams(window.location.search).get("mockModels");
+    return v === "missing" || v === "damaged" ? v : "ok";
+  } catch {
+    return "ok";
+  }
+}
+
+/** Lazily seed the mock model list; the seed depends on ?mockModels=. */
+function ensureMockModels(): ModelDto[] {
+  if (!mockModels) {
+    mockModels = MOCK_MODELS.map((m) => ({ ...m, imported: false }));
+    const mode = mockModelsMode();
+    if (mode === "missing") {
+      // Keep the manifest size_bytes so the download offer can show GB sizes.
+      mockModels = mockModels.map((m) =>
+        m.id === "qwen3.5-0.8b-chat" || m.id === "qwen3-embedding-0.6b"
+          ? { ...m, present: false }
+          : m,
+      );
+    } else if (mode === "damaged") {
+      mockDamagedModels.add("qwen3.5-0.8b-chat");
+    }
+  }
+  return mockModels;
+}
 
 const mockBackend: Backend = {
   kind: "mock",
@@ -651,13 +697,64 @@ const mockBackend: Backend = {
     return [{ ordinal: 0, heading_path: "Overview", text: "Sample chunk preview from the local index." }];
   },
   async listModels() {
-    if (!mockModels) mockModels = MOCK_MODELS.map((m) => ({ ...m, imported: false }));
-    return mockModels.map((m) => ({ ...m, verified: null }));
+    // Mirrors the real list_models(false): present/missing, verified null.
+    return ensureMockModels().map((m) => ({ ...m, verified: null }));
   },
   async verifyModels() {
     await delay(400);
-    if (!mockModels) mockModels = MOCK_MODELS.map((m) => ({ ...m, imported: false }));
-    return mockModels.map((m) => ({ ...m, verified: true }));
+    // Mirrors list_models(true): present files get a real check outcome
+    // (damaged seed -> false), missing files stay unverified (null).
+    return ensureMockModels().map((m) => ({
+      ...m,
+      verified: m.present ? !mockDamagedModels.has(m.id) : null,
+    }));
+  },
+  async downloadModel(id, onEvent) {
+    const entry = ensureMockModels().find((m) => m.id === id);
+    if (!entry) {
+      const message = `unknown model ${JSON.stringify(id)}`;
+      onEvent({ id, downloaded: 0, total: 0, done: false, error: message });
+      throw new Error(message);
+    }
+    const total = entry.size_bytes && entry.size_bytes > 0 ? entry.size_bytes : 600_000_000;
+    await new Promise<void>((resolve) => {
+      let downloaded = 0;
+      let cancelled = false;
+      mockDownloadCancels.set(id, () => {
+        cancelled = true;
+      });
+      const timer = setInterval(() => {
+        if (cancelled) {
+          clearInterval(timer);
+          mockDownloadCancels.delete(id);
+          onEvent({ id, downloaded, total, done: false, error: "cancelled" });
+          resolve();
+          return;
+        }
+        downloaded = Math.min(total, downloaded + Math.ceil(total / 20));
+        if (downloaded >= total) {
+          clearInterval(timer);
+          mockDownloadCancels.delete(id);
+          // Repair lands before the terminal event so a following
+          // listModels/verifyModels already reflects the fixed file.
+          mockModels = ensureMockModels().map((m) =>
+            m.id === id ? { ...m, present: true } : m,
+          );
+          mockDamagedModels.delete(id);
+        }
+        onEvent({
+          id,
+          downloaded,
+          total,
+          done: downloaded >= total,
+          error: null,
+        });
+        if (downloaded >= total) resolve();
+      }, 100);
+    });
+  },
+  async cancelDownload(id) {
+    mockDownloadCancels.get(id)?.();
   },
   async pickDocument() {
     return "field-notes.md";
@@ -837,7 +934,7 @@ const mockBackend: Backend = {
     return JSON.stringify(recipe, null, 2);
   },
   async importModel() {
-    if (!mockModels) mockModels = MOCK_MODELS.map((m) => ({ ...m, imported: false }));
+    ensureMockModels();
     const dto: ModelDto = {
       id: "imported-mock-model",
       file_name: "imported/imported-mock-model.gguf",
@@ -846,7 +943,8 @@ const mockBackend: Backend = {
       verified: false,
       imported: true,
     };
-    if (!mockModels.some((m) => m.id === dto.id)) mockModels = [...mockModels, dto];
+    const current = ensureMockModels();
+    if (!current.some((m) => m.id === dto.id)) mockModels = [...current, dto];
     return dto;
   },
   async importModelDialog() {
