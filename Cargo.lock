@@ -899,6 +899,7 @@ dependencies = [
 name = "inf-engine"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "criterion",
  "cudarc",
  "half",

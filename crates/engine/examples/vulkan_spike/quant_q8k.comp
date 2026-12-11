@@ -1,0 +1,80 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+// f32 -> Q8_K (292B/256: f32 d, i8 qs[256], i16 bsums[16]).
+// Mirrors quant::quantize_q8_k: signed max (by abs, first wins),
+// iscale = -127/max, d = 1/iscale, q = min(127, nearest_int(iscale*v)).
+layout(set = 0, binding = 0) readonly buffer InBuf { float x[]; } inp;
+layout(set = 0, binding = 1) buffer OutBuf { uint o[]; } outp;
+layout(push_constant) uniform PC { uint n_blocks; uint _p0; uint _p1; uint _p2; uint _p3; uint _p4; uint _p5; uint _p6; uint _p7; } pc;
+
+shared float s_amax[32];
+shared float s_maxv[32];
+shared float s_iscale;
+shared float s_d;
+shared int s_qs[256];
+
+int nearest_int(float v) {
+    float val = v + 12582912.0;
+    return (int(floatBitsToUint(val) & 0x007FFFFFu)) - 0x400000;
+}
+
+void main() {
+    uint block = gl_WorkGroupID.x;
+    if (block >= pc.n_blocks) return;
+    uint lane = gl_LocalInvocationID.x;
+    uint base = block * 256u + lane * 8u;
+    float vals[8];
+    float amax = 0.0;
+    float maxv = 0.0;
+    for (int i = 0; i < 8; i++) {
+        float v = inp.x[base + uint(i)];
+        vals[i] = v;
+        float ax = abs(v);
+        if (ax > amax) { amax = ax; maxv = v; }
+    }
+    s_amax[lane] = amax;
+    s_maxv[lane] = maxv;
+    barrier();
+    if (lane == 0u) {
+        float g_amax = 0.0;
+        float g_max = 0.0;
+        for (int l = 0; l < 32; l++) {
+            if (s_amax[l] > g_amax) { g_amax = s_amax[l]; g_max = s_maxv[l]; }
+        }
+        if (g_amax == 0.0) { s_iscale = 0.0; s_d = 0.0; }
+        else { s_iscale = -127.0 / g_max; s_d = 1.0 / s_iscale; }
+    }
+    barrier();
+    float iscale = s_iscale;
+    int qs[8];
+    for (int i = 0; i < 8; i++) {
+        int q = nearest_int(iscale * vals[i]);
+        q = min(q, 127);
+        qs[i] = q;
+        s_qs[lane * 8u + uint(i)] = q;
+    }
+    uint obase = block * 73u;
+    outp.o[obase] = floatBitsToUint(s_d);
+    for (int w = 0; w < 2; w++) {
+        uint word = 0u;
+        for (int b = 0; b < 4; b++) {
+            uint bytev = uint(qs[w * 4 + b]) & 0xFFu;
+            word |= bytev << (uint(b) * 8u);
+        }
+        outp.o[obase + 1u + lane * 2u + uint(w)] = word;
+    }
+    barrier();
+    if (lane < 16u) {
+        int s0 = 0;
+        int s1 = 0;
+        for (int i = 0; i < 16; i++) s0 += s_qs[lane * 16u + uint(i)];
+        if (lane < 15u) {
+            for (int i = 0; i < 16; i++) s1 += s_qs[(lane + 1u) * 16u + uint(i)];
+        }
+        if ((lane & 1u) == 0u) {
+            uint word = (uint(uint(s0) & 0xFFFFu)) | ((uint(uint(s1) & 0xFFFFu)) << 16u);
+            outp.o[obase + 65u + lane / 2u] = word;
+        }
+    }
+}

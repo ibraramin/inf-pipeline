@@ -26,9 +26,12 @@ pollster = "0.4"
 # kernel compilation; CUDA 12.9 binding surface matches the pip-wheel
 # libnvrtc used to run the spike.
 cudarc = { version = "=0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "cuda-12090", "fallback-dynamic-loading"], optional = true }
+# Native-Vulkan GEMV-chain spike only (ADR 0015 Stage-1): optional, never default.
+ash = { version = "=0.38.0", default-features = false, optional = true }
 
 [features]
 cuda-spike = ["dep:cudarc"]
+vulkan-spike = ["dep:ash"]
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
@@ -41,3 +44,7 @@ harness = false
 [[example]]
 name = "cuda_gemv_spike"
 required-features = ["cuda-spike"]
+
+[[example]]
+name = "vulkan_chain_spike"
+required-features = ["vulkan-spike"]

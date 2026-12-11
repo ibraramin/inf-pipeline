@@ -805,3 +805,19 @@ PDF/DOCX deferred post-P6 (MD/TXT/HTML ship). Evidence:
 `/var/tmp/opencode/p6-closeout/` (calib, mini1, fullrun2,
 judge logs, fetch-verify). No faithfulness claim is made for
 the 0.8B RAG path.
+
+## Post-P9 Vulkan GEMV spike (Session 24, ADR 0020)
+
+Native-Vulkan (ash) single-token GEMV-chain spike on the RTX 3050M,
+same Qwen3.5-0.8B Q4_K_M census as ADR 0015 (151 tensors,
+518,934,528 B/token, one recorded command buffer, submit+fence
+timing). Three tilings, all correct (cosine ≥0.999988 vs CPU dot_row),
+all KILL vs the pre-stated ≤7.5 ms/token (≈69 GB/s) line: warp-per-row
+lane-strided 31.581 ms (16.43 GB/s); lane-per-row shared-activation
+59.131 ms (8.78 GB/s); coalesced element-range 37.795 ms (13.73 GB/s).
+Comparators measured the same session (same GGUF, 128 tokens greedy):
+ours CPU 29.20 tok/s (TTFT 0.684 s), ours wgpu 4.92 tok/s (TTFT
+4.058 s), llama.cpp Vulkan tg128 136.74 tok/s (pp512 5605 tok/s).
+Stage 2 (attention/GDN/norms) never unlocked. Evidence:
+`/var/tmp/opencode/vulkan-spike/stage1{,b,c}.log`; record:
+`docs/adr/0020-vulkan-gemv-spike-kill.md`.

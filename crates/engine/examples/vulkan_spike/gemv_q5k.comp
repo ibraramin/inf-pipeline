@@ -1,0 +1,73 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+// Stage-1c tiling (see gemv_q4k.comp). Q5_K 176B: f16 d@0, dmin@2,
+// scales@4[12], qh@16[32], qs@48[128] (quant.rs dequant_q5_k);
+// 5th bit = qh bit 2*group (low nibble) / 2*group+1 (high nibble).
+layout(set = 0, binding = 0) readonly buffer WB { uint w[]; } wb;
+layout(set = 0, binding = 1) readonly buffer AB { uint a[]; } ab;
+layout(set = 0, binding = 2) buffer OB { float o[]; } ob;
+layout(push_constant) uniform PC { uint rows; uint cols; uint n_sb; uint stride; uint grid_x; uint _p0; uint _p1; uint _p2; } pc;
+
+float f16_to_f32(uint h) {
+    uint sign = (h >> 15u) & 1u;
+    uint exp = (h >> 10u) & 31u;
+    uint frac = h & 1023u;
+    if (h == 0u) return 0.0;
+    float v;
+    if (exp == 0u) v = float(frac) * exp2(-24.0);
+    else if (exp == 31u) v = frac == 0u ? exp2(127.0) * 2.0 : 0.0;
+    else v = (1.0 + float(frac) / 1024.0) * exp2(float(int(exp)) - 15.0);
+    return sign == 1u ? -v : v;
+}
+uint wbyte(uint idx) { return (wb.w[idx >> 2] >> ((idx & 3u) * 8u)) & 0xFFu; }
+uint abyte(uint idx) { return (ab.a[idx >> 2] >> ((idx & 3u) * 8u)) & 0xFFu; }
+int i8_of(uint b) { int v = int(b); return v >= 128 ? v - 256 : v; }
+uint whalf(uint idx) { return wbyte(idx) | (wbyte(idx + 1u) << 8); }
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint lane = tid & 31u;
+    uint warp = tid >> 5;
+    uint row = gl_WorkGroupID.x * 8u + warp;
+    bool valid = row < pc.rows;
+    float acc = 0.0;
+    if (valid) {
+        uint wrow = row * pc.stride;
+        for (uint sb = 0u; sb < pc.n_sb; sb++) {
+            uint woff = wrow + sb * 176u;
+            uint aoff = sb * 292u;
+            float da = uintBitsToFloat(ab.a[aoff >> 2]);
+            float d = f16_to_f32(whalf(woff));
+            float dmin = f16_to_f32(whalf(woff + 2u));
+            for (uint s = 0u; s < 8u; s++) {
+                uint e = lane * 8u + s;
+                uint group = e >> 6;
+                uint ein = e & 63u;
+                uint l = e & 31u;
+                uint j = 2u * group + (ein >= 32u ? 1u : 0u);
+                uint sc;
+                uint mn;
+                if (j < 4u) {
+                    sc = wbyte(woff + 4u + j) & 63u;
+                    mn = wbyte(woff + 8u + j) & 63u;
+                } else {
+                    uint q_jp4 = wbyte(woff + 4u + j + 4u);
+                    uint q_jm4 = wbyte(woff + 4u + j - 4u);
+                    uint q_j = wbyte(woff + 4u + j);
+                    sc = (q_jp4 & 0x0Fu) | ((q_jm4 >> 6) << 4);
+                    mn = (q_jp4 >> 4) | ((q_j >> 6) << 4);
+                }
+                uint b = wbyte(woff + 48u + group * 32u + l);
+                uint qv = ein < 32u ? (b & 0x0Fu) : (b >> 4);
+                uint bit = (wbyte(woff + 16u + l) >> j) & 1u;
+                qv += bit * 16u;
+                float wv = d * float(sc) * float(qv) - dmin * float(mn);
+                float av = da * float(i8_of(abyte(aoff + 4u + e)));
+                acc += wv * av;
+            }
+        }
+    }
+    float total = subgroupAdd(acc);
+    if (valid && lane == 0u) ob.o[row] = total;
+}
