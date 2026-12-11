@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FilePlus2, FileText, Loader2, Trash2 } from "lucide-react";
 import { backend } from "../bridge";
 import type { ChunkPreviewDto, DocumentDto } from "../types";
@@ -16,6 +16,7 @@ export function DocumentsView() {
   const [chunks, setChunks] = useState<ChunkPreviewDto[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const addDocumentRef = useRef<(() => Promise<void>) | null>(null);
 
   async function refresh() {
     try {
@@ -28,6 +29,13 @@ export function DocumentsView() {
 
   useEffect(() => {
     void refresh();
+  }, []);
+
+  // Keybinding `docs.add` dispatches this after navigating here.
+  useEffect(() => {
+    const onAdd = () => void addDocumentRef.current?.();
+    window.addEventListener("inf:add-documents", onAdd);
+    return () => window.removeEventListener("inf:add-documents", onAdd);
   }, []);
 
   async function addDocument() {
@@ -65,6 +73,8 @@ export function DocumentsView() {
       setPercent(null);
     }
   }
+
+  addDocumentRef.current = addDocument;
 
   async function toggle(id: number, enabled: boolean) {
     await backend.setDocumentEnabled(id, enabled);
@@ -110,7 +120,7 @@ export function DocumentsView() {
       <p className="mt-3 rounded-lg bg-zinc-100 p-3 text-xs text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
         Markdown, plain text and HTML only. PDF and DOCX ingestion is deferred
         (ADR 0019) and deliberately not offered here until parsers land.
-        Collections beyond this single library arrive with customization (P8).
+        Collections beyond this single library are deferred to a later release.
       </p>
 
       {busyPath && (

@@ -19,6 +19,82 @@ body {
   outline-offset: 2px;
 }
 
+/* P8: theme-pack tokens are applied as inline --inf-* vars by App.tsx only
+   when a pack is active; no opaque defaults here (keeps the P7 look). */
+.app-root {
+  transition: none;
+}
+
+/* P8: when a theme pack is active, its --inf-* tokens visibly recolor the
+   shell (root, sidebar <aside>, sky primary buttons/user bubble, and dark
+   zinc-900 cards/panels). Unlayered CSS here wins over Tailwind layers. */
+.theme-pack-active {
+  background-color: var(--inf-background);
+  color: var(--inf-text);
+}
+
+.theme-pack-active aside {
+  background-color: var(--inf-surface);
+}
+
+.theme-pack-active .bg-sky-600 {
+  background-color: var(--inf-accent) !important;
+  color: var(--inf-accent-text) !important;
+}
+
+.theme-pack-active .dark\:bg-zinc-900 {
+  background-color: var(--inf-surface) !important;
+}
+
+/* Residual sky accents: app-sidebar active item, logo/icon text, sliders. */
+.theme-pack-active .dark\:bg-sky-950 {
+  background-color: var(--inf-surface) !important;
+}
+
+.theme-pack-active .bg-sky-50 {
+  background-color: var(--inf-surface) !important;
+}
+
+.theme-pack-active .dark\:text-sky-300,
+.theme-pack-active .text-sky-600 {
+  color: var(--inf-accent) !important;
+}
+
+.theme-pack-active input[type="range"] {
+  accent-color: var(--inf-accent);
+}
+
+/* ui.accent (no pack active): --inf-accent is set on the app-root by
+   App.tsx; pack rules above win because accent-driven is absent then. */
+.accent-driven .bg-sky-600 {
+  background-color: var(--inf-accent) !important;
+  color: #fff !important;
+}
+
+.accent-driven .text-sky-600 {
+  color: var(--inf-accent) !important;
+}
+
+.accent-driven input[type="range"] {
+  accent-color: var(--inf-accent);
+}
+
+.density-compact .chat-scroll {
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+
+.density-compact .settings-row {
+  gap: 0.25rem;
+}
+
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.01ms !important;

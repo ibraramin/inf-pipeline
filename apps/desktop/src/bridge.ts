@@ -9,12 +9,21 @@ import type {
   BridgeEvent,
   ChatMsg,
   ChunkPreviewDto,
+  ConfigDto,
+  ConfigShape,
+  ConversationOverride,
   ConversationSummary,
   DocumentDto,
   IngestOutcomeDto,
   InspectorHitDto,
   ModelDto,
+  PersonaDto,
+  PersonaListDto,
+  RecipeListDto,
+  ThemePackDto,
+  ThemePackListDto,
 } from "./types";
+import { DEFAULT_CONFIG } from "./settingsBindings";
 
 export type BackendKind = "tauri" | "mock";
 
@@ -25,11 +34,19 @@ export interface Backend {
   chatStream(
     requestId: string,
     messages: ChatMsg[],
-    maxTokens: number | undefined,
+    maxTokens: number | null | undefined,
     onEvent: (e: BridgeEvent) => void,
+    conversationId?: string,
   ): Promise<void>;
   cancelChat(requestId: string): Promise<void>;
-  ask(query: string, limit: number, rerank: boolean): Promise<AnswerDto>;
+  // Ask always resolves limit/rerank from the effective config backend-side;
+  // callers pass null for both plus the conversation id (null = global).
+  ask(
+    query: string,
+    limit: number | null | undefined,
+    rerank: boolean | null | undefined,
+    conversationId?: string | null,
+  ): Promise<AnswerDto>;
   inspect(query: string, limit: number, rerank: boolean): Promise<InspectorHitDto[]>;
   listDocuments(): Promise<DocumentDto[]>;
   ingestDocument(
@@ -55,6 +72,25 @@ export interface Backend {
   getSettings(): Promise<Record<string, string>>;
   setSetting(key: string, value: string): Promise<void>;
   deleteAllData(): Promise<void>;
+  // P8 customization (Inc2 desktop commands)
+  getConfig(): Promise<ConfigDto>;
+  setConfigKey(key: string, value: string): Promise<ConfigDto>;
+  resetConfig(section?: string | null): Promise<ConfigDto>;
+  exportConfig(): Promise<string>;
+  importConfig(text: string, merge: boolean): Promise<ConfigDto>;
+  listPersonas(): Promise<PersonaListDto>;
+  savePersona(persona: PersonaDto): Promise<void>;
+  listThemePacks(): Promise<ThemePackListDto>;
+  listRecipes(): Promise<RecipeListDto>;
+  applyRecipe(json: string): Promise<ConfigDto>;
+  exportRecipe(name: string): Promise<string>;
+  importModel(): Promise<ModelDto | null>;
+  importModelDialog(): Promise<ModelDto | null>;
+  getConversationOverride(id: string): Promise<ConversationOverride | null>;
+  setConversationOverride(
+    id: string,
+    override: ConversationOverride | null,
+  ): Promise<ConversationOverride | null>;
 }
 
 // ---------------------------------------------------------------------------
@@ -63,21 +99,27 @@ export interface Backend {
 
 const tauriBackend: Backend = {
   kind: "tauri",
-  async chatStream(requestId, messages, maxTokens, onEvent) {
+  async chatStream(requestId, messages, maxTokens, onEvent, conversationId) {
     const channel = new Channel<BridgeEvent>();
     channel.onmessage = onEvent;
     await invoke("chat_generate", {
       requestId,
       messages,
       maxTokens: maxTokens ?? null,
+      conversationId: conversationId ?? null,
       onEvent: channel,
     });
   },
   async cancelChat(requestId) {
     await invoke("chat_cancel", { requestId });
   },
-  async ask(query, limit, rerank) {
-    return invoke<AnswerDto>("ask_question", { query, limit, rerank });
+  async ask(query, limit, rerank, conversationId) {
+    return invoke<AnswerDto>("ask_question", {
+      query,
+      limit: limit ?? null,
+      rerank: rerank ?? null,
+      conversationId: conversationId ?? null,
+    });
   },
   async inspect(query, limit, rerank) {
     return invoke<InspectorHitDto[]>("inspect_search", { query, limit, rerank });
@@ -141,6 +183,64 @@ const tauriBackend: Backend = {
   async deleteAllData() {
     await invoke("delete_all_data");
   },
+  async getConfig() {
+    return invoke<ConfigDto>("get_config");
+  },
+  async setConfigKey(key, value) {
+    return invoke<ConfigDto>("set_config_key", { key, value });
+  },
+  async resetConfig(section) {
+    return invoke<ConfigDto>("reset_config", { section: section ?? null });
+  },
+  async exportConfig() {
+    return invoke<string>("export_config");
+  },
+  async importConfig(text, merge) {
+    return invoke<ConfigDto>("import_config", { text, merge });
+  },
+  async listPersonas() {
+    return invoke<PersonaListDto>("list_personas");
+  },
+  async savePersona(persona) {
+    await invoke("save_persona", { persona });
+  },
+  async listThemePacks() {
+    return invoke<ThemePackListDto>("list_theme_packs");
+  },
+  async listRecipes() {
+    return invoke<RecipeListDto>("list_recipes");
+  },
+  async applyRecipe(json) {
+    return invoke<ConfigDto>("apply_recipe", { recipeJson: json });
+  },
+  async exportRecipe(name) {
+    return invoke<string>("export_recipe", { name });
+  },
+  async importModel() {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const picked = await open({
+      multiple: false,
+      filters: [{ name: "GGUF model", extensions: ["gguf"] }],
+    });
+    if (typeof picked !== "string") return null;
+    return invoke<ModelDto>("import_model", { sourcePath: picked });
+  },
+  async importModelDialog() {
+    return tauriBackend.importModel();
+  },
+  async getConversationOverride(id) {
+    const raw = await invoke<string | null>("get_conversation_override", {
+      conversationId: id,
+    });
+    return raw ? (JSON.parse(raw) as ConversationOverride) : null;
+  },
+  async setConversationOverride(id, override) {
+    const raw = await invoke<string | null>("set_conversation_override", {
+      conversationId: id,
+      overrideJson: override ? JSON.stringify(override) : null,
+    });
+    return raw ? (JSON.parse(raw) as ConversationOverride) : null;
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -197,6 +297,202 @@ function delay(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+// -- Mock P8 config/persona/theme/recipe fixtures (browser preview only) --
+
+const MOCK_CONFIG_KEY = "inf.mock.config.v1";
+const MOCK_PERSONAS_KEY = "inf.mock.personas.v1";
+
+function cloneJson<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v)) as T;
+}
+
+interface MockConfigStore {
+  config: ConfigShape;
+  generation: number;
+}
+
+function mockConfigLoad(): MockConfigStore {
+  try {
+    const raw = localStorage.getItem(MOCK_CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as MockConfigStore;
+      if (parsed?.config) {
+        return {
+          config: { ...cloneJson(DEFAULT_CONFIG), ...parsed.config },
+          generation: parsed.generation ?? 0,
+        };
+      }
+    }
+  } catch {
+    /* fall through to defaults */
+  }
+  return { config: cloneJson(DEFAULT_CONFIG), generation: 0 };
+}
+
+function mockConfigSave(store: MockConfigStore) {
+  try {
+    localStorage.setItem(MOCK_CONFIG_KEY, JSON.stringify(store));
+  } catch {
+    /* in-memory only */
+  }
+}
+
+let mockConfigStore: MockConfigStore | null = null;
+function mockConfig(): MockConfigStore {
+  if (!mockConfigStore) mockConfigStore = mockConfigLoad();
+  return mockConfigStore;
+}
+
+function mockConfigDto(): ConfigDto {
+  const store = mockConfig();
+  const config = cloneJson(store.config);
+  // Backend redacts a non-empty auth token to "***" in get_config.
+  if (config.server.auth_token) config.server.auth_token = "***";
+  return {
+    config,
+    path: "Browser preview (mock) — no file",
+    portable: false,
+    diagnostics: null,
+    generation: store.generation,
+  };
+}
+
+/** Minimal backend-style range validation for the mock setter (panel Fix F). */
+const MOCK_RANGES: [string, number, number][] = [
+  ["sampling.temperature", 0, 2],
+  ["sampling.top_p", 0, 1],
+  ["sampling.min_p", 0, 1],
+  ["rag.top_k", 1, 20],
+  ["server.port", 1024, 65535],
+  ["ui.font_size", 9, 24],
+];
+
+function mockValidateSetKey(key: string, rawValue: string): void {
+  if (!key.startsWith("ui.keybindings.")) {
+    const section = key.split(".")[0];
+    if (!(section in DEFAULT_CONFIG)) {
+      throw new Error(`unknown config key '${key}'`);
+    }
+  }
+  const range = MOCK_RANGES.find(([k]) => k === key);
+  if (range) {
+    const [, min, max] = range;
+    const n = Number(rawValue);
+    if (!Number.isFinite(n) || n < min || n > max) {
+      throw new Error(`${key} must be in ${min}..=${max} (got ${rawValue})`);
+    }
+  }
+}
+
+/** Dotted-set on the mock config (max 3 parts; ui.keybindings.<action> keeps dots). */
+function mockSetDotted(cfg: ConfigShape, key: string, rawValue: string): void {
+  const coerce = (current: unknown): unknown => {
+    if (typeof current === "boolean") return rawValue === "true";
+    if (typeof current === "number") {
+      const n = Number(rawValue);
+      if (!Number.isFinite(n)) throw new Error(`bad value for ${key}: ${rawValue} (expected number)`);
+      return n;
+    }
+    return rawValue;
+  };
+  const rec = cfg as unknown as Record<string, unknown>;
+  if (key.startsWith("ui.keybindings.")) {
+    const action = key.slice("ui.keybindings.".length);
+    const ui = rec.ui as Record<string, unknown>;
+    const kb = (ui.keybindings ?? {}) as Record<string, unknown>;
+    kb[action] = rawValue;
+    ui.keybindings = kb;
+    return;
+  }
+  const parts = key.split(".");
+  if (parts.length === 1) {
+    if (!(parts[0] in rec)) throw new Error(`unknown config key '${key}'`);
+    rec[parts[0]] = coerce(rec[parts[0]]);
+    return;
+  }
+  const section = rec[parts[0]] as Record<string, unknown>;
+  if (!section || typeof section !== "object") throw new Error(`unknown config key '${key}'`);
+  const leaf = parts.slice(1).join(".");
+  if (!(leaf in section)) throw new Error(`unknown config key '${key}'`);
+  section[leaf] = coerce(section[leaf]);
+}
+
+function mockPersonasLoad(): PersonaDto[] {
+  try {
+    const raw = localStorage.getItem(MOCK_PERSONAS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as PersonaDto[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    /* defaults below */
+  }
+  return [
+    {
+      id: "default",
+      name: "Default",
+      system_prompt:
+        "You are a helpful, concise assistant. Cite sources with [n] when context is provided.",
+    },
+  ];
+}
+
+let mockPersonas: PersonaDto[] | null = null;
+function mockPersonasAll(): PersonaDto[] {
+  if (!mockPersonas) mockPersonas = mockPersonasLoad();
+  return mockPersonas;
+}
+
+const MOCK_THEME_PACK: ThemePackDto = {
+  id: "midnight-amber",
+  name: "Midnight Amber",
+  tokens: {
+    background: "#14100c",
+    surface: "#201913",
+    text: "#f3e9dc",
+    "text-muted": "#b8a894",
+    accent: "#e8a33d",
+    "accent-text": "#14100c",
+    border: "#3a2d1e",
+    danger: "#e5484d",
+    success: "#46a758",
+  },
+  css: ".app-shell { letter-spacing: 0.01em; }",
+};
+
+const MOCK_RECIPE: Record<string, unknown> = {
+  schema_version: 1,
+  name: "Citation research",
+  persona_id: "default",
+  theme: "midnight-amber",
+  model_id: null,
+  sampling: {
+    temperature: 0.3,
+    top_p: 0.9,
+    top_k: 40,
+    min_p: 0.05,
+    repetition_penalty: 1.05,
+    max_tokens: 1024,
+  },
+  rag: {
+    enabled: true,
+    chunk_tokens: 384,
+    chunk_overlap: 48,
+    contextual_prefixes: true,
+    query_rewrites: 2,
+    top_k: 8,
+    candidates: 40,
+    rrf_k: 60,
+    mmr_lambda: 0.7,
+    rerank: "on",
+    agentic_retry: false,
+  },
+};
+
+const mockOverrides = new Map<string, ConversationOverride>();
+// Mock model list is mutable so importModel can append (in-memory only).
+let mockModels: ModelDto[] | null = null;
+
 const mockBackend: Backend = {
   kind: "mock",
   async chatStream(requestId, messages, _maxTokens, onEvent) {
@@ -237,7 +533,7 @@ const mockBackend: Backend = {
   async cancelChat(requestId) {
     mockCancels.get(requestId)?.();
   },
-  async ask(query, _limit, _rerank) {
+  async ask(query, _limit, _rerank, _conversationId) {
     await delay(250);
     if (query.toLowerCase().includes("moon")) {
       return {
@@ -355,11 +651,13 @@ const mockBackend: Backend = {
     return [{ ordinal: 0, heading_path: "Overview", text: "Sample chunk preview from the local index." }];
   },
   async listModels() {
-    return MOCK_MODELS.map((m) => ({ ...m, verified: null }));
+    if (!mockModels) mockModels = MOCK_MODELS.map((m) => ({ ...m, imported: false }));
+    return mockModels.map((m) => ({ ...m, verified: null }));
   },
   async verifyModels() {
     await delay(400);
-    return MOCK_MODELS.map((m) => ({ ...m, verified: true }));
+    if (!mockModels) mockModels = MOCK_MODELS.map((m) => ({ ...m, imported: false }));
+    return mockModels.map((m) => ({ ...m, verified: true }));
   },
   async pickDocument() {
     return "field-notes.md";
@@ -396,6 +694,172 @@ const mockBackend: Backend = {
   async deleteAllData() {
     localStorage.removeItem("inf.mock.settings");
     mockDocs = [...MOCK_DOCS];
+  },
+  async getConfig() {
+    return mockConfigDto();
+  },
+  async setConfigKey(key, value) {
+    if (key === "privacy.telemetry" && value === "true") {
+      throw new Error("telemetry is not implemented and must remain false");
+    }
+    mockValidateSetKey(key, value);
+    const store = mockConfig();
+    mockSetDotted(store.config, key, value);
+    store.generation += 1;
+    mockConfigSave(store);
+    return mockConfigDto();
+  },
+  async resetConfig(section) {
+    const store = mockConfig();
+    const defaults = cloneJson(DEFAULT_CONFIG);
+    if (!section) {
+      store.config = defaults;
+    } else if (section === "ui.keybindings") {
+      store.config.ui.keybindings = defaults.ui.keybindings;
+    } else if (section in defaults) {
+      (store.config as unknown as Record<string, unknown>)[section] =
+        (defaults as unknown as Record<string, unknown>)[section];
+    } else {
+      throw new Error(`unknown config section '${section}'`);
+    }
+    store.generation += 1;
+    mockConfigSave(store);
+    return mockConfigDto();
+  },
+  async exportConfig() {
+    const cfg = cloneJson(mockConfig().config);
+    cfg.server.auth_token = "";
+    const lines: string[] = [`schema_version = ${cfg.schema_version}`, ""];
+    const section = (name: string, rec: Record<string, unknown>) => {
+      lines.push(`[${name}]`);
+      for (const [k, v] of Object.entries(rec)) {
+        if (k === "keybindings" || k === "overrides") continue;
+        lines.push(`${k} = ${typeof v === "string" ? JSON.stringify(v) : String(v)}`);
+      }
+      lines.push("");
+    };
+    const { schema_version: _sv, ...rest } = cfg as unknown as Record<string, unknown>;
+    for (const [name, rec] of Object.entries(rest)) {
+      section(name, rec as Record<string, unknown>);
+    }
+    lines.push("[ui.keybindings]");
+    for (const [k, v] of Object.entries(cfg.ui.keybindings)) {
+      lines.push(`${JSON.stringify(k)} = ${JSON.stringify(v)}`);
+    }
+    return lines.join("\n");
+  },
+  async importConfig(text, merge) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error(
+        "mock import expects JSON (the real desktop backend handles TOML settings files)",
+      );
+    }
+    const obj = (parsed ?? {}) as Record<string, unknown>;
+    const incoming = (obj.config ?? obj) as Record<string, unknown>;
+    if (typeof incoming !== "object" || incoming === null) {
+      throw new Error("mock import expects a JSON settings object");
+    }
+    const store = mockConfig();
+    if (merge) {
+      for (const [k, v] of Object.entries(incoming)) {
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          const cur = (store.config as unknown as Record<string, unknown>)[k];
+          (store.config as unknown as Record<string, unknown>)[k] = {
+            ...(cur as object),
+            ...(v as object),
+          };
+        } else {
+          (store.config as unknown as Record<string, unknown>)[k] = v;
+        }
+      }
+    } else {
+      store.config = { ...cloneJson(DEFAULT_CONFIG), ...(incoming as Partial<ConfigShape>) };
+    }
+    store.generation += 1;
+    mockConfigSave(store);
+    return mockConfigDto();
+  },
+  async listPersonas() {
+    return { personas: cloneJson(mockPersonasAll()), warnings: [] };
+  },
+  async savePersona(persona) {
+    const all = mockPersonasAll();
+    const idx = all.findIndex((p) => p.id === persona.id);
+    mockPersonas = idx >= 0 ? all.map((p) => (p.id === persona.id ? { ...persona } : p)) : [...all, { ...persona }];
+    try {
+      localStorage.setItem(MOCK_PERSONAS_KEY, JSON.stringify(mockPersonas));
+    } catch {
+      /* in-memory only */
+    }
+  },
+  async listThemePacks() {
+    return { packs: [cloneJson(MOCK_THEME_PACK)], warnings: [] };
+  },
+  async listRecipes() {
+    return { recipes: [cloneJson(MOCK_RECIPE)], warnings: [] };
+  },
+  async applyRecipe(json) {
+    let recipe: Record<string, unknown>;
+    try {
+      recipe = JSON.parse(json) as Record<string, unknown>;
+    } catch {
+      throw new Error("invalid recipe JSON");
+    }
+    const store = mockConfig();
+    const cfg = store.config;
+    if (typeof recipe.persona_id === "string") cfg.personas.default = recipe.persona_id;
+    if (typeof recipe.theme === "string") cfg.ui.theme = recipe.theme;
+    if (typeof recipe.model_id === "string" && recipe.model_id) cfg.models.default = recipe.model_id;
+    if (recipe.sampling && typeof recipe.sampling === "object") {
+      Object.assign(cfg.sampling, recipe.sampling);
+    }
+    if (recipe.rag && typeof recipe.rag === "object") {
+      Object.assign(cfg.rag, recipe.rag);
+    }
+    store.generation += 1;
+    mockConfigSave(store);
+    return mockConfigDto();
+  },
+  async exportRecipe(name) {
+    const cfg = mockConfig().config;
+    const recipe = {
+      schema_version: 1,
+      name: name || "exported-recipe",
+      persona_id: cfg.personas.default,
+      theme: cfg.ui.theme,
+      model_id: cfg.models.default,
+      sampling: { ...cfg.sampling },
+      rag: { ...cfg.rag },
+    };
+    return JSON.stringify(recipe, null, 2);
+  },
+  async importModel() {
+    if (!mockModels) mockModels = MOCK_MODELS.map((m) => ({ ...m, imported: false }));
+    const dto: ModelDto = {
+      id: "imported-mock-model",
+      file_name: "imported/imported-mock-model.gguf",
+      present: true,
+      size_bytes: 0,
+      verified: false,
+      imported: true,
+    };
+    if (!mockModels.some((m) => m.id === dto.id)) mockModels = [...mockModels, dto];
+    return dto;
+  },
+  async importModelDialog() {
+    return mockBackend.importModel();
+  },
+  async getConversationOverride(id) {
+    const ov = mockOverrides.get(id);
+    return ov ? cloneJson(ov) : null;
+  },
+  async setConversationOverride(id, override) {
+    if (override) mockOverrides.set(id, cloneJson(override));
+    else mockOverrides.delete(id);
+    return override ? cloneJson(override) : null;
   },
 };
 

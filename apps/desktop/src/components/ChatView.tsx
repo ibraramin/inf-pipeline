@@ -18,6 +18,9 @@ import {
   type BridgeEvent,
   type ChatMsg,
   type CitationDto,
+  type ConfigShape,
+  type ConversationOverride,
+  type PersonaDto,
   type UiMessage,
 } from "../types";
 
@@ -44,6 +47,10 @@ interface Props {
   onSeedConsumed: () => void;
   onShowSource: (c: CitationDto) => void;
   onShowInspector: () => void;
+  personas?: PersonaDto[];
+  personaId?: string;
+  onPersonaChange?: (id: string) => void;
+  config?: ConfigShape | null;
 }
 
 export function ChatView({
@@ -51,11 +58,14 @@ export function ChatView({
   onSeedConsumed,
   onShowSource,
   onShowInspector,
+  personas: personasProp,
+  personaId,
+  onPersonaChange,
+  config,
 }: Props) {
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<"chat" | "ask">("chat");
-  const [rerank, setRerank] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [persistError, setPersistError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -65,7 +75,116 @@ export function ChatView({
   // mid-stream must not swap Stop<->Working (fresh-lane nitpick).
   const activeModeRef = useRef<"chat" | "ask">("chat");
   const conversationRef = useRef<string | null>(null);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [personas, setPersonas] = useState<PersonaDto[]>(personasProp ?? []);
+  const [showOverrides, setShowOverrides] = useState(false);
+  const [overrideForm, setOverrideForm] = useState({
+    temperature: "",
+    top_k: "",
+    max_tokens: "",
+    rag_enabled: "", // "" = global, "on", "off"
+    rerank: "",
+    persona_id: "",
+  });
+  const [overrideCount, setOverrideCount] = useState(0);
+  const [overrideError, setOverrideError] = useState<string | null>(null);
   const nextId = useRef(1);
+
+  const setActive = useCallback((id: string | null) => {
+    conversationRef.current = id;
+    setActiveConversationId(id);
+  }, []);
+
+  // Personas: use the prop when App supplies it, else fetch once.
+  useEffect(() => {
+    if (personasProp && personasProp.length > 0) setPersonas(personasProp);
+  }, [personasProp]);
+  useEffect(() => {
+    if (personasProp && personasProp.length > 0) return;
+    let alive = true;
+    backend
+      .listPersonas()
+      .then((dto) => {
+        if (alive) setPersonas(dto.personas);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [personasProp]);
+
+  function applyOverrideToForm(ov: ConversationOverride | null) {
+    setOverrideCount(ov ? Object.values(ov).filter((v) => v !== undefined).length : 0);
+    setOverrideForm({
+      temperature: ov?.temperature?.toString() ?? "",
+      top_k: ov?.top_k?.toString() ?? "",
+      max_tokens: ov?.max_tokens?.toString() ?? "",
+      rag_enabled: ov?.rag_enabled === undefined ? "" : ov.rag_enabled ? "on" : "off",
+      rerank: ov?.rerank === undefined ? "" : ov.rerank ? "on" : "off",
+      persona_id: ov?.persona_id ?? "",
+    });
+  }
+
+  // Load this conversation's overrides whenever the active conversation changes.
+  useEffect(() => {
+    let alive = true;
+    if (!activeConversationId) {
+      applyOverrideToForm(null);
+      return;
+    }
+    backend
+      .getConversationOverride(activeConversationId)
+      .then((ov) => {
+        if (alive) applyOverrideToForm(ov);
+      })
+      .catch(() => {
+        if (alive) applyOverrideToForm(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activeConversationId]);
+
+  async function saveOverrides() {
+    if (!activeConversationId) return;
+    setOverrideError(null);
+    const ov: ConversationOverride = {};
+    const num = (label: string, raw: string): number | undefined => {
+      if (raw.trim() === "") return undefined;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) throw new Error(`${label} must be a number`);
+      return n;
+    };
+    try {
+      const temperature = num("Temperature", overrideForm.temperature);
+      if (temperature !== undefined) ov.temperature = temperature;
+      const topK = num("Top K", overrideForm.top_k);
+      if (topK !== undefined) ov.top_k = topK;
+      const maxTokens = num("Max tokens", overrideForm.max_tokens);
+      if (maxTokens !== undefined) ov.max_tokens = Math.trunc(maxTokens);
+      if (overrideForm.rag_enabled) ov.rag_enabled = overrideForm.rag_enabled === "on";
+      if (overrideForm.rerank) ov.rerank = overrideForm.rerank === "on";
+      if (overrideForm.persona_id) ov.persona_id = overrideForm.persona_id;
+      const saved = await backend.setConversationOverride(
+        activeConversationId,
+        Object.keys(ov).length > 0 ? ov : null,
+      );
+      applyOverrideToForm(saved);
+    } catch (e) {
+      setOverrideError(String(e instanceof Error ? e.message : e));
+    }
+  }
+
+  async function clearOverrides() {
+    if (!activeConversationId) return;
+    setOverrideError(null);
+    try {
+      await backend.setConversationOverride(activeConversationId, null);
+      applyOverrideToForm(null);
+    } catch (e) {
+      setOverrideError(String(e instanceof Error ? e.message : e));
+    }
+  }
 
   const scrollDown = useCallback(() => {
     const el = scrollRef.current;
@@ -83,7 +202,7 @@ export function ChatView({
         if (!alive) return;
         if (convs.length === 0) return;
         const id = convs[0].id;
-        conversationRef.current = id;
+        setActive(id);
         const rows = (await backend.loadConversation(id)) as MessageRow[];
         if (!alive || rows.length === 0) return;
         // Mock loadConversation returns a one-row thread; that is enough to
@@ -112,6 +231,40 @@ export function ChatView({
     return () => window.removeEventListener("inf:focus-composer", focus);
   }, []);
 
+  // Keybinding actions dispatched from App (config-driven chords).
+  useEffect(() => {
+    const onNew = () => {
+      setMessages([]);
+      setActive(null);
+      setInput("");
+    };
+    const onStop = () => {
+      void (async () => {
+        try {
+          await backend.cancelChat(requestRef.current);
+        } catch {
+          /* already finished */
+        }
+      })();
+    };
+    const onRegenerate = () => {
+      const idx = [...messages].map((m) => m.role).lastIndexOf("user");
+      if (idx < 0 || streaming) return;
+      void send(messages.slice(0, idx + 1), true);
+    };
+    window.addEventListener("inf:new-chat", onNew);
+    window.addEventListener("inf:stop-generation", onStop);
+    window.addEventListener("inf:regenerate", onRegenerate);
+    return () => {
+      window.removeEventListener("inf:new-chat", onNew);
+      window.removeEventListener("inf:stop-generation", onStop);
+      window.removeEventListener("inf:regenerate", onRegenerate);
+    };
+    // Re-subscribe when the thread/streaming state changes so the
+    // regenerate handler never acts on a stale closure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setActive, messages, streaming]);
+
   useEffect(() => {
     if (seedPrompt !== null) {
       setInput(seedPrompt);
@@ -125,6 +278,7 @@ export function ChatView({
     try {
       if (!conversationRef.current) {
         conversationRef.current = await backend.createConversation(title);
+        setActiveConversationId(conversationRef.current);
       }
       return conversationRef.current;
     } catch (e) {
@@ -152,7 +306,10 @@ export function ChatView({
   }
 
   async function runAsk(query: string) {
-    const answer = await backend.ask(query, 8, rerank);
+    // Ask consumes the conversation-effective config backend-side; no
+    // caller limit/rerank is sent from here (the inspector sends explicit
+    // values to inspect_search instead).
+    const answer = await backend.ask(query, null, null, conversationRef.current ?? null);
     const assistant: UiMessage =
       answer.outcome === "answered"
         ? {
@@ -259,7 +416,9 @@ export function ChatView({
       }
     };
     try {
-      await backend.chatStream(requestId, chatHistory, 512, onEvent);
+      // null maxTokens: follow effective config (sampling.max_tokens incl.
+      // per-conversation override) backend-side; ask keeps its fixed 512.
+      await backend.chatStream(requestId, chatHistory, null, onEvent, conversationRef.current ?? undefined);
     } catch (e) {
       errorText = `Could not start generation: ${String(e)}. Is the bundled model present and verified? See Settings.`;
       setMessages((m) =>
@@ -319,7 +478,7 @@ export function ChatView({
   async function branch() {
     try {
       const id = await backend.createConversation("Branch");
-      conversationRef.current = id;
+      setActive(id);
       for (const m of messages) {
         await backend.appendMessage(id, m.role, m.content, JSON.stringify(m.citations ?? []), m.abstained ?? false);
       }
@@ -343,7 +502,7 @@ export function ChatView({
 
   function newChat() {
     setMessages([]);
-    conversationRef.current = null;
+    setActive(null);
     setInput("");
   }
 
@@ -355,6 +514,37 @@ export function ChatView({
           className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-2.5 py-1.5 text-xs font-medium dark:border-zinc-700"
         >
           <Plus size={14} /> New chat
+        </button>
+        <label className="flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300">
+          Persona
+          <select
+            value={personaId ?? config?.personas.default ?? "default"}
+            onChange={(e) => {
+              const id = e.target.value;
+              if (onPersonaChange) onPersonaChange(id);
+              else void backend.setConfigKey("personas.default", id).catch(() => {});
+            }}
+            className="rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+            aria-label="Persona"
+          >
+            {personas.map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+            {(personaId ?? config?.personas.default) &&
+              !personas.some((p) => p.id === (personaId ?? config?.personas.default)) && (
+                <option value={personaId ?? config?.personas.default}>{personaId ?? config?.personas.default}</option>
+              )}
+          </select>
+        </label>
+        <button
+          onClick={() => setShowOverrides((s) => !s)}
+          className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-2.5 py-1.5 text-xs font-medium dark:border-zinc-700"
+          title="Per-conversation overrides — changes apply only to this conversation"
+        >
+          This conversation
+          {overrideCount > 0 && (
+            <span className="rounded-full bg-sky-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">{overrideCount}</span>
+          )}
         </button>
         <div className="flex rounded-lg border border-zinc-300 p-0.5 dark:border-zinc-700" role="radiogroup" aria-label="Answer mode">
           <button
@@ -375,10 +565,12 @@ export function ChatView({
           </button>
         </div>
         {mode === "ask" && (
-          <label className="flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300" title="Reranking is a second pass that re-orders the best matches">
-            <input type="checkbox" checked={rerank} onChange={(e) => setRerank(e.target.checked)} />
-            Rerank
-          </label>
+          <span
+            className="text-xs text-zinc-500 dark:text-zinc-400"
+            title="Reranking is a second pass that re-orders the best matches"
+          >
+            Rerank follows Settings — or “This conversation” overrides
+          </span>
         )}
         <span className="ml-auto flex gap-1">
           <button onClick={exportChat} title="Export chat as Markdown" className="rounded-md p-1.5 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
@@ -389,6 +581,64 @@ export function ChatView({
           </button>
         </span>
       </div>
+
+      {showOverrides && (
+        <div className="border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+          <div className="mx-auto max-w-3xl">
+            <div className="text-sm font-semibold">This conversation</div>
+            <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
+              Changes here apply only to this conversation. Blank / “Global” means use the Settings value.
+            </p>
+            {!activeConversationId && (
+              <p className="mt-1 text-xs text-zinc-500">Start a conversation first</p>
+            )}
+            {overrideError && <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-300">{overrideError}</p>}
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="text-xs font-medium text-zinc-500 uppercase">
+                Temperature <span className="normal-case text-zinc-400">(global: {config?.sampling.temperature ?? "—"})</span>
+                <input type="number" step="0.1" min="0" max="2" disabled={!activeConversationId} value={overrideForm.temperature} onChange={(e) => setOverrideForm((f) => ({ ...f, temperature: e.target.value }))} placeholder="Global" className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm normal-case dark:border-zinc-700 dark:bg-zinc-900" />
+              </label>
+              <label className="text-xs font-medium text-zinc-500 uppercase">
+                Top K <span className="normal-case text-zinc-400">(global: {config?.sampling.top_k ?? "—"})</span>
+                <input type="number" step="1" min="0" disabled={!activeConversationId} value={overrideForm.top_k} onChange={(e) => setOverrideForm((f) => ({ ...f, top_k: e.target.value }))} placeholder="Global" className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm normal-case dark:border-zinc-700 dark:bg-zinc-900" />
+              </label>
+              <label className="text-xs font-medium text-zinc-500 uppercase">
+                Max tokens <span className="normal-case text-zinc-400">(global: {config?.sampling.max_tokens ?? "—"})</span>
+                <input type="number" step="1" min="1" disabled={!activeConversationId} value={overrideForm.max_tokens} onChange={(e) => setOverrideForm((f) => ({ ...f, max_tokens: e.target.value }))} placeholder="Global" className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm normal-case dark:border-zinc-700 dark:bg-zinc-900" />
+              </label>
+              <label className="text-xs font-medium text-zinc-500 uppercase">
+                Persona <span className="normal-case text-zinc-400">(global: {config?.personas.default ?? "—"})</span>
+                <select disabled={!activeConversationId} value={overrideForm.persona_id} onChange={(e) => setOverrideForm((f) => ({ ...f, persona_id: e.target.value }))} className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm normal-case dark:border-zinc-700 dark:bg-zinc-900">
+                  <option value="">Global default</option>
+                  {personas.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-xs font-medium text-zinc-500 uppercase">
+                Use documents (RAG) <span className="normal-case text-zinc-400">(global: {config ? String(config.rag.enabled) : "—"})</span>
+                <select disabled={!activeConversationId} value={overrideForm.rag_enabled} onChange={(e) => setOverrideForm((f) => ({ ...f, rag_enabled: e.target.value }))} className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm normal-case dark:border-zinc-700 dark:bg-zinc-900">
+                  <option value="">Global</option>
+                  <option value="on">On</option>
+                  <option value="off">Off</option>
+                </select>
+              </label>
+              <label className="text-xs font-medium text-zinc-500 uppercase">
+                Rerank <span className="normal-case text-zinc-400">(global: {config?.rag.rerank ?? "—"})</span>
+                <select disabled={!activeConversationId} value={overrideForm.rerank} onChange={(e) => setOverrideForm((f) => ({ ...f, rerank: e.target.value }))} className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm normal-case dark:border-zinc-700 dark:bg-zinc-900">
+                  <option value="">Global</option>
+                  <option value="on">On</option>
+                  <option value="off">Off</option>
+                </select>
+              </label>
+            </div>
+            <div className="mt-3 flex gap-2">
+              <button onClick={() => void saveOverrides()} disabled={!activeConversationId} className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">Save for this conversation</button>
+              <button onClick={() => void clearOverrides()} disabled={!activeConversationId} className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700 disabled:opacity-50">Use global values (clear all)</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {persistError && (
         <div
@@ -402,7 +652,7 @@ export function ChatView({
         </div>
       )}
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+      <div ref={scrollRef} className="chat-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <div className="mx-auto max-w-3xl space-y-4">
           {messages.length === 0 && (
             <div className="pt-10 text-center">

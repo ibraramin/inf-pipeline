@@ -420,6 +420,23 @@ recipe round-trip; custom GGUF import and chat; portable mode verified from a
 different working directory; `docs/config.schema.json` published; at least one
 theme pack and one recipe shipped.
 
+**Progress (Session 23):** P8 implemented — `inf-config` crate (typed
+schema, validation, precedence, hot-reload classes, export/import/reset),
+`inf config` CLI, published `docs/config.schema.json`; desktop bound to
+config.toml (SQLite settings migrated, mtime reload, effective sampling
+incl. top_k/min_p, persona precedence, retrieval knobs incl. RRF k,
+per-conversation overrides); custom GGUF import + registry + model
+switching; personas, theme pack `midnight-amber` and recipe
+`citation-research` shipped; keybindings, dev mode/redacted debug bundle,
+portable mode. Tiering recorded honestly: 27/52 keys effective, 14 stored,
+10 not-yet-effective (badged in UI with reasons), 1 headless — coverage
+script `scripts/config-coverage.py` EXIT 0 (52/52). Evidence: workspace
+gate 321 tests OK (`/var/tmp/opencode/p8/task-gate-final.txt`), desktop
+21 tests + clippy EXIT 0, npm build EXIT 0, portable smoke PASS
+(`scripts/portable-smoke.sh` from a different CWD), GGUF import chat
+EXIT 0 (2 tokens from an imported copy), 14 screenshots
+`/var/tmp/opencode/shots/p8-*.png` (mock bridge; vision FIXED on recheck).
+
 ### P9 — Packaging and release CI (S15–S16)
 
 - NSIS offline + web installers; deb + AppImage; model data package; first-run

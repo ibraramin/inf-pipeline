@@ -1,50 +1,41 @@
 # Active context
 
-Updated: 2026-12-11 (Session 22: P7 Frontend implemented, uncommitted)
+Updated: 2026-12-11 (Session 23: P8 Customization implemented + panel CLOSED)
 
 ## Current task
 
-**P7 implemented in Session 22.** Tauri 2 shell at `apps/desktop/`
-(separate workspace; engine in-process per ADR 0005): streaming
-chat, cited Q&A + source drawer, documents manager (MD/TXT/HTML
-only, ADR 0019), retrieval inspector, model manager + SHA-256
-verify, first-run wizard, core-SQLite persistence. Research-first
-note at `docs/research/p7-frontend.md`. Gates: npm build EXIT 0,
-workspace 291 tests OK, desktop crate 6 tests + clippy clean,
-16 screenshots vision-checked (`/var/tmp/opencode/shots/p7-*.png`,
-mock bridge labelled in-UI).
+**P8 implemented in Session 23.** `inf-config` crate + `inf config` CLI +
+published `docs/config.schema.json`; desktop bound to config.toml as single
+source of truth (hot reload, effective sampling/retrieval/persona/model
+selection, per-conversation overrides); custom GGUF import + registry;
+personas, theme pack `midnight-amber`, recipe `citation-research`,
+keybindings, dev mode, portable mode shipped. Tiered honestly: 27/52 keys
+effective, 14 stored, 10 not-yet-effective (badged), 1 headless. Research
+note `docs/research/p8-customization.md`. P7 committed first (`9f43d96`).
 
 ## Recent decisions
 
-- Bridge extended additively in `inf-server`; real handler in
-  `src-tauri` over the existing Engine trait + inf-rag.
-- Panel round 1 fixes landed: ingest canonical-path containment
-  under documents root, inert Markdown links + navigation guard,
-  CSP tightening, cancel-before-load, honest Ask-mode Working…
-  state, persist-out-of-updater + visible persist errors.
-- Thinking blocks DEFERRED explicitly (no engine reasoning channel
-  in P7; dead toggle removed, claim corrected in CHANGELOG).
-- ADR 0005 deviations recorded: no KaTeX / syntax highlighting /
-  virtualized list / shadcn init in P7.
+- CONFIG.md v0 defaults canonical; coverage test tiers keys instead of
+  fake-binding ineffective ones (ADR 0007 §2 documented-reason path).
+- Panel round-1 blockers fixed: snippet-free redacted TOML diagnostics,
+  export→import token preservation, ask consumes effective config,
+  atomic config writes, import locking/re-hash.
 
 ## In progress
 
-- Nothing. Panel CLOSED (R1/R2 APPROVE_WITH_NOTES, Q1/Q2 APPROVED,
-  fresh APPROVE_WITH_NOTES; zero blockers).
-- Tree uncommitted pending founder commit instruction.
+- Nothing. Panel CLOSED (R1/R2 APPROVE_WITH_NOTES reruns, Q1/Q2 APPROVED
+  reruns, fresh APPROVE_WITH_NOTES; zero blockers). Committing P8.
 
 ## Next
 
-1. Commit P7 on founder instruction (panel already closed).
-2. P8 Customization (fresh session + approval gate): config.toml
-   schema/hot reload binding P7 settings, personas/recipes/themes,
-   custom GGUF import, portable mode.
-3. P9: native-window screenshots, packaged data-dir, install CI.
+1. P9 Packaging (approval gate): installers, packaged data-dir, native
+   screenshots, clean-VM smoke.
+2. Tiered-key debt only via own gates (repetition penalty, token chunk
+   knobs, desktop MMR, thinking channel).
 
 ## Blockers
 
-- None blocking. Carried: faithfulness stretch (ADR 0019),
-  PDF/DOCX absent, thinking blocks deferred, ask-mode uncancellable,
-  dev-checkout path resolution (P9).
-- Evidence: `/var/tmp/opencode/p7/` (logs EXIT 0), shots/p7-*.png,
-  p7-shots.py.
+- None blocking.
+- Evidence: `/var/tmp/opencode/p8/` (321 root tests, desktop 21, coverage
+  52/52, portable PASS, token-preservation + GGUF smokes), shots/p8-*.png (14),
+  p8-shots.py.

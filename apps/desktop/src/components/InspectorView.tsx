@@ -11,8 +11,12 @@ function fmt(v: number | null, digits = 3): string {
  *  per-source ranks and scores behind the fused order. */
 export function InspectorView({
   onAskInChat,
+  devMode,
+  effective,
 }: {
   onAskInChat: (query: string) => void;
+  devMode?: boolean;
+  effective?: { top_k: number; candidates: number; rrf_k: number; rerank: string };
 }) {
   const [query, setQuery] = useState("What is Rust?");
   const [rerank, setRerank] = useState(false);
@@ -49,6 +53,21 @@ export function InspectorView({
         vector similarity (cosine), <strong>RRF</strong> fuses both rankings, and{" "}
         <strong>reranking</strong> is a second pass that re-orders the best matches.
       </p>
+
+      {devMode && effective && (
+        <section className="mt-4 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+          <h3 className="text-sm font-semibold">Dev mode — effective retrieval</h3>
+          <dl className="mt-2 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+            <div><dt className="font-mono text-xs text-zinc-500">rag.top_k</dt><dd>{effective.top_k}</dd></div>
+            <div><dt className="font-mono text-xs text-zinc-500">rag.candidates</dt><dd>{effective.candidates}</dd></div>
+            <div><dt className="font-mono text-xs text-zinc-500">rag.rrf_k</dt><dd>{effective.rrf_k}</dd></div>
+            <div><dt className="font-mono text-xs text-zinc-500">rerank</dt><dd>{effective.rerank}</dd></div>
+          </dl>
+          <p className="mt-2 text-xs text-zinc-500">
+            Token ids are not exposed by the engine, so nothing here claims them.
+          </p>
+        </section>
+      )}
 
       <form
         className="mt-4 flex flex-wrap items-end gap-3"

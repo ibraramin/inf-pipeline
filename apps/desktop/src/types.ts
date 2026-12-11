@@ -65,6 +65,163 @@ export interface ModelDto {
   present: boolean;
   size_bytes: number | null;
   verified: boolean | null;
+  imported?: boolean;
+}
+
+// -- P8 customization DTOs (mirror bridge.rs serde field casing exactly) --
+
+export interface ModelOverrideShape {
+  context_size?: number;
+  backend?: string;
+  threads?: number;
+}
+
+export interface EngineConfigShape {
+  backend: string;
+  threads: number;
+  context_size: number;
+  kv_cache: string;
+  mtp: boolean;
+  seed: number;
+}
+
+export interface ModelsConfigShape {
+  default: string;
+  models_dir: string;
+  overrides: Record<string, ModelOverrideShape>;
+}
+
+export interface SamplingConfigShape {
+  temperature: number;
+  top_p: number;
+  top_k: number;
+  min_p: number;
+  repetition_penalty: number;
+  max_tokens: number;
+}
+
+export interface ChatConfigShape {
+  system_prompt: string;
+  thinking: boolean;
+  citations: boolean;
+  stream: boolean;
+}
+
+export interface PersonasConfigShape {
+  dir: string;
+  default: string;
+}
+
+export interface RagConfigShape {
+  enabled: boolean;
+  chunk_tokens: number;
+  chunk_overlap: number;
+  contextual_prefixes: boolean;
+  query_rewrites: number;
+  top_k: number;
+  candidates: number;
+  rrf_k: number;
+  mmr_lambda: number;
+  rerank: string;
+  agentic_retry: boolean;
+}
+
+export interface RerankConfigShape {
+  model: string;
+  top_n: number;
+}
+
+export interface UiConfigShape {
+  theme: string;
+  accent: string;
+  density: string;
+  font_size: number;
+  code_theme: string;
+  reduce_motion: boolean;
+  sidebar: string;
+  dev_mode: boolean;
+  keybindings: Record<string, string>;
+}
+
+export interface ServerConfigShape {
+  enabled: boolean;
+  bind: string;
+  port: number;
+  auth_token: string;
+}
+
+export interface UpdatesConfigShape {
+  channel: string;
+  auto_check: boolean;
+}
+
+export interface PrivacyConfigShape {
+  telemetry: boolean;
+  log_level: string;
+}
+
+export interface ConfigShape {
+  schema_version: number;
+  engine: EngineConfigShape;
+  models: ModelsConfigShape;
+  sampling: SamplingConfigShape;
+  chat: ChatConfigShape;
+  personas: PersonasConfigShape;
+  rag: RagConfigShape;
+  rerank: RerankConfigShape;
+  ui: UiConfigShape;
+  server: ServerConfigShape;
+  updates: UpdatesConfigShape;
+  privacy: PrivacyConfigShape;
+}
+
+export interface ConfigDto {
+  config: ConfigShape;
+  path: string;
+  portable: boolean;
+  diagnostics: string | null;
+  generation: number;
+}
+
+export interface PersonaDto {
+  id: string;
+  name: string;
+  system_prompt: string;
+}
+
+export interface ThemePackDto {
+  id: string;
+  name: string;
+  tokens: Record<string, string>;
+  css: string | null;
+}
+
+export interface PersonaListDto {
+  personas: PersonaDto[];
+  warnings: string[];
+}
+
+export interface ThemePackListDto {
+  packs: ThemePackDto[];
+  warnings: string[];
+}
+
+export interface RecipeListDto {
+  recipes: Record<string, unknown>[];
+  warnings: string[];
+}
+
+/** Mirrors `ConversationOverride` serde fields in src-tauri state.rs. */
+export interface ConversationOverride {
+  temperature?: number;
+  top_p?: number;
+  top_k?: number;
+  min_p?: number;
+  max_tokens?: number;
+  persona_id?: string;
+  rag_enabled?: boolean;
+  rag_top_k?: number;
+  rerank?: boolean;
 }
 
 export interface IngestOutcomeDto {

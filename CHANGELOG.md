@@ -6,6 +6,38 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 23, P8 Customization: config-first)
+
+- Typed `config.toml` core (`crates/config`, `inf-config`): schema from
+  `docs/CONFIG.md` v0 as canonical defaults, deny-unknown-keys with
+  closest-key suggestions, range/enum/cross-field validation (telemetry
+  must stay false, keybinding conflicts, loopback auth rule), precedence
+  defaults < file < `INF_*` env < CLI < UI, live/reload/restart classes,
+  export (token redacted) / import (+merge, `.bak` backup) / reset.
+  `docs/config.schema.json` published and test-matched to the Rust types.
+- `inf config validate|export|import|reset|get|set` CLI; `inf run`
+  defaults aligned to CONFIG.md (max-tokens 1024, top-k 40, min-p 0.05).
+- Desktop bound to config as single source of truth: first-run file
+  creation + legacy `theme` migration, mtime hot-reload (invalid files
+  keep last-good config + surface diagnostics), effective sampling
+  (incl. top_k/min_p through the server sampler), persona system prompt
+  precedence, RAG knobs wired to retrieval (top_k, candidates, RRF k via
+  new `hybrid_search_with_k`, rerank pool/model gating), per-conversation
+  overrides persisted in SQLite.
+- Custom GGUF import (arch/quant/SHA-256 validation via the engine GGUF
+  reader, copy into `models/imported/`, user registry, tokenizer
+  resolution, engine cache eviction by model id) and model switching
+  without restart; personas, theme packs (JSON tokens + subset-validated
+  CSS; `midnight-amber` shipped and visibly applied), recipes
+  (export/apply; `citation-research` shipped), configurable keybindings
+  with conflict detection, dev mode with redacted debug bundle, portable
+  mode (exe-adjacent `config.toml` wins; models resolve relative to it).
+- Schema↔UI coverage gate (`scripts/config-coverage.py`): all 52 schema
+  leaves bound in the UI registry — 27 effective, 14 stored, 10
+  not-yet-effective (badged with reasons, e.g. repetition_penalty,
+  token chunk knobs, thinking), 1 headless. Portable smoke verified from
+  a different working directory.
+
 ### Added (Session 22, P7 Frontend: Tauri 2 desktop shell)
 
 - Tauri 2 shell per ADR 0005 (`apps/desktop/`): engine in-process in the
