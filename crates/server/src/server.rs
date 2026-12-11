@@ -364,6 +364,10 @@ async fn chat_completions(
         max_tokens: req.effective_max_tokens(),
         temperature: req.temperature,
         top_p: req.top_p,
+        // HTTP ChatRequest has no top_k/min_p this increment: None keeps
+        // the sampler defaults unchanged on the HTTP path.
+        top_k: None,
+        min_p: None,
         seed: req.seed,
     };
     let cancel = Arc::new(AtomicBool::new(false));

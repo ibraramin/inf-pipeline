@@ -8,7 +8,10 @@ mod state;
 
 use std::sync::Arc;
 
-use inf_server::bridge::{AnswerDto, BridgeEvent, DocumentDto, InspectorHitDto, ModelDto};
+use inf_server::bridge::{
+    AnswerDto, BridgeEvent, ConfigDto, DocumentDto, InspectorHitDto, ModelDto, PersonaDto,
+    PersonaListDto, RecipeListDto, ThemePackListDto,
+};
 use inf_server::engine::{ChatMsg, Engine, GenEvent, GenRequest};
 use serde::Deserialize;
 use tauri::ipc::Channel;
@@ -23,18 +26,34 @@ pub struct ChatMessageDto {
     pub content: String,
 }
 
+/// Chat generation with effective-config wiring (P8): sampling defaults,
+/// seed and max-tokens come from the effective config when the request does
+/// not override them; `chat.stream=false` buffers deltas into one token
+/// event before Done. The request shape (`messages`/`max_tokens`) is
+/// unchanged — `conversation_id`/`model_id` are additive optional args the
+/// current frontend does not send yet.
+#[allow(clippy::too_many_arguments)]
 fn run_chat(
     state: AppState,
     request_id: String,
     messages: Vec<ChatMessageDto>,
     max_tokens: Option<usize>,
+    conversation_id: Option<String>,
+    model_id: Option<String>,
     on_event: Channel<BridgeEvent>,
 ) -> Result<(), String> {
     // Register BEFORE loading the model (panel R1 #1): Stop pressed during
     // the (seconds-long) first load must flip a flag the engine then sees
     // before its first decode step.
     let flag = state.register_cancel(&request_id);
-    let engine = match state.ensure_chat() {
+    let eff = match state.effective_config(conversation_id.as_deref()) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            state.unregister_cancel(&request_id);
+            return Err(e);
+        }
+    };
+    let engine = match state.ensure_chat_for(model_id.as_deref()) {
         Ok(engine) => engine,
         Err(e) => {
             state.unregister_cancel(&request_id);
@@ -42,32 +61,70 @@ fn run_chat(
         }
     };
     let (tx, mut rx) = tokio::sync::mpsc::channel::<GenEvent>(64);
+    // Persona beats chat.system_prompt: replace a leading system message
+    // when present, otherwise insert one (the current frontend sends none).
+    // Temperature/top_p/top_k/min_p/seed/max_tokens defaults come from the
+    // effective config (incl. per-conversation overrides); config always
+    // wins desktop-side (no request-level sampling overrides yet).
+    // repetition_penalty stays tiered: SamplerParams has no such field.
+    let system_prompt = state.effective_system_prompt(&eff);
+    let mut chat_msgs: Vec<ChatMsg> = messages
+        .into_iter()
+        .map(|m| ChatMsg {
+            role: m.role,
+            content: m.content,
+        })
+        .collect();
+    if chat_msgs.first().is_some_and(|m| m.role == "system") {
+        chat_msgs[0].content = system_prompt;
+    } else {
+        chat_msgs.insert(
+            0,
+            ChatMsg {
+                role: "system".to_string(),
+                content: system_prompt,
+            },
+        );
+    }
+    let streaming = eff.chat.stream;
     let req = GenRequest {
-        messages: messages
-            .into_iter()
-            .map(|m| ChatMsg {
-                role: m.role,
-                content: m.content,
-            })
-            .collect(),
-        max_tokens: max_tokens.unwrap_or(512),
-        temperature: None,
-        top_p: None,
-        seed: Some(42),
+        messages: chat_msgs,
+        max_tokens: max_tokens.unwrap_or(eff.sampling.max_tokens as usize),
+        temperature: Some(eff.sampling.temperature as f32),
+        top_p: Some(eff.sampling.top_p as f32),
+        top_k: Some(i64::from(eff.sampling.top_k)),
+        min_p: Some(eff.sampling.min_p),
+        seed: Some(eff.engine.seed),
     };
     let gen_flag = Arc::clone(&flag);
     let handle = std::thread::spawn(move || engine.generate(req, gen_flag, tx));
     let mut outcome: Result<(), String> = Ok(());
+    let mut buffered = String::new();
     while let Some(event) = rx.blocking_recv() {
         let bridge_event = match event {
-            GenEvent::Token(text) => BridgeEvent::Token {
-                request_id: request_id.clone(),
-                text,
-            },
-            GenEvent::Done { finish_reason, .. } => BridgeEvent::Done {
-                request_id: request_id.clone(),
-                finish_reason: finish_reason.to_string(),
-            },
+            GenEvent::Token(text) => {
+                if streaming {
+                    BridgeEvent::Token {
+                        request_id: request_id.clone(),
+                        text,
+                    }
+                } else {
+                    buffered.push_str(&text);
+                    continue;
+                }
+            }
+            GenEvent::Done { finish_reason, .. } => {
+                if !streaming && !buffered.is_empty() {
+                    let _ = on_event.send(BridgeEvent::Token {
+                        request_id: request_id.clone(),
+                        text: std::mem::take(&mut buffered),
+                    });
+                }
+                BridgeEvent::Done {
+                    request_id: request_id.clone(),
+                    finish_reason: finish_reason.to_string(),
+                }
+            }
         };
         if let Err(e) = on_event.send(bridge_event) {
             outcome = Err(format!("stream closed: {e}"));
@@ -82,6 +139,12 @@ fn run_chat(
         // itself resolves Ok so the frontend's event handler owns the error
         // UI exactly once.
         Ok(Err(e)) => {
+            if !streaming && !buffered.is_empty() {
+                let _ = on_event.send(BridgeEvent::Token {
+                    request_id: request_id.clone(),
+                    text: buffered,
+                });
+            }
             let _ = on_event.send(BridgeEvent::Error {
                 request_id: request_id.clone(),
                 message: e.to_string(),
@@ -104,11 +167,21 @@ async fn chat_generate(
     request_id: String,
     messages: Vec<ChatMessageDto>,
     max_tokens: Option<usize>,
+    conversation_id: Option<String>,
+    model_id: Option<String>,
     on_event: Channel<BridgeEvent>,
 ) -> Result<(), String> {
     let st = (*state).clone();
     tauri::async_runtime::spawn_blocking(move || {
-        run_chat(st, request_id, messages, max_tokens, on_event)
+        run_chat(
+            st,
+            request_id,
+            messages,
+            max_tokens,
+            conversation_id,
+            model_id,
+            on_event,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -123,15 +196,18 @@ fn chat_cancel(state: State<'_, AppState>, request_id: String) -> Result<(), Str
 async fn ask_question(
     state: State<'_, AppState>,
     query: String,
+    // Kept for compat but IGNORED for ask: the inspector passes explicit
+    // limit/rerank values to inspect_search; ask always uses the
+    // conversation-effective config (Settings + per-conversation overrides).
     limit: Option<usize>,
     rerank: Option<bool>,
+    conversation_id: Option<String>,
 ) -> Result<AnswerDto, String> {
+    let _ = (limit, rerank);
     let st = (*state).clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        st.ask(&query, limit.unwrap_or(8), rerank.unwrap_or(false))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || st.ask(&query, conversation_id.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -143,8 +219,7 @@ async fn inspect_search(
 ) -> Result<Vec<InspectorHitDto>, String> {
     let st = (*state).clone();
     tauri::async_runtime::spawn_blocking(move || {
-        st.retrieve_raw(&query, limit.unwrap_or(10), rerank.unwrap_or(false))
-            .map(|(_, dtos)| dtos)
+        st.retrieve_raw(&query, limit, rerank).map(|(_, dtos)| dtos)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -279,6 +354,96 @@ fn delete_all_data(state: State<'_, AppState>) -> Result<(), String> {
     state.with_appdb(|db| db.delete_all())
 }
 
+// -- P8 customization commands ---------------------------------------------
+
+#[tauri::command]
+fn get_config(state: State<'_, AppState>) -> Result<ConfigDto, String> {
+    state.get_config()
+}
+
+#[tauri::command]
+fn set_config_key(
+    state: State<'_, AppState>,
+    key: String,
+    value: String,
+) -> Result<ConfigDto, String> {
+    state.set_config_key(&key, &value)
+}
+
+#[tauri::command]
+fn reset_config(state: State<'_, AppState>, section: Option<String>) -> Result<ConfigDto, String> {
+    state.reset_config(section)
+}
+
+#[tauri::command]
+fn export_config(state: State<'_, AppState>) -> Result<String, String> {
+    state.export_config()
+}
+
+#[tauri::command]
+fn import_config(
+    state: State<'_, AppState>,
+    text: String,
+    merge: bool,
+) -> Result<ConfigDto, String> {
+    state.import_config(&text, merge)
+}
+
+#[tauri::command]
+async fn import_model(state: State<'_, AppState>, source_path: String) -> Result<ModelDto, String> {
+    let st = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || st.import_model(&source_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn list_personas(state: State<'_, AppState>) -> Result<PersonaListDto, String> {
+    state.list_personas()
+}
+
+#[tauri::command]
+fn save_persona(state: State<'_, AppState>, persona: PersonaDto) -> Result<(), String> {
+    state.save_persona(persona)
+}
+
+#[tauri::command]
+fn list_theme_packs(state: State<'_, AppState>) -> Result<ThemePackListDto, String> {
+    state.list_theme_packs()
+}
+
+#[tauri::command]
+fn list_recipes(state: State<'_, AppState>) -> Result<RecipeListDto, String> {
+    state.list_recipes()
+}
+
+#[tauri::command]
+fn apply_recipe(state: State<'_, AppState>, recipe_json: String) -> Result<ConfigDto, String> {
+    state.apply_recipe(&recipe_json)
+}
+
+#[tauri::command]
+fn export_recipe(state: State<'_, AppState>, name: String) -> Result<String, String> {
+    state.export_recipe(&name)
+}
+
+#[tauri::command]
+fn get_conversation_override(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<Option<String>, String> {
+    state.get_conversation_override(&conversation_id)
+}
+
+#[tauri::command]
+fn set_conversation_override(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    override_json: Option<String>,
+) -> Result<Option<String>, String> {
+    state.set_conversation_override(&conversation_id, override_json)
+}
+
 pub fn run() {
     let paths = Paths::resolve();
     let state = AppState::new(paths).expect("failed to open desktop app database");
@@ -326,7 +491,21 @@ pub fn run() {
             append_message,
             get_settings,
             set_setting,
-            delete_all_data
+            delete_all_data,
+            get_config,
+            set_config_key,
+            reset_config,
+            export_config,
+            import_config,
+            import_model,
+            list_personas,
+            save_persona,
+            list_theme_packs,
+            list_recipes,
+            apply_recipe,
+            export_recipe,
+            get_conversation_override,
+            set_conversation_override
         ])
         .run(tauri::generate_context!())
         .expect("error while running Inf-Pipeline desktop shell");

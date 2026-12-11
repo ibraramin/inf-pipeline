@@ -1,0 +1,5 @@
+{
+  "id": "default",
+  "name": "Default",
+  "system_prompt": "You are a helpful, concise assistant. Cite sources with [n] when context is provided."
+}

@@ -67,6 +67,25 @@ impl AppDb {
                  key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )
         .map_err(|e| e.to_string())?;
+        // P8 migration: per-conversation config overrides (JSON, nullable).
+        // Existing databases lack the column; add it when missing.
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(conversations)")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+        let mut has_overrides = false;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let name: String = row.get(1).map_err(|e| e.to_string())?;
+            if name == "overrides" {
+                has_overrides = true;
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        if !has_overrides {
+            conn.execute_batch("ALTER TABLE conversations ADD COLUMN overrides TEXT;")
+                .map_err(|e| e.to_string())?;
+        }
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(|e| e.to_string())?;
         Ok(Self { conn })
@@ -180,6 +199,58 @@ impl AppDb {
         Ok(self.conn.last_insert_rowid())
     }
 
+    pub fn get_conversation_override(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<String>, String> {
+        if !self.conversation_exists(conversation_id)? {
+            return Err(format!("unknown conversation {conversation_id:?}"));
+        }
+        let mut out: Option<Option<String>> = None;
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT overrides FROM conversations WHERE id = ?1")
+                .map_err(|e| e.to_string())?;
+            let mut rows = stmt
+                .query(params![conversation_id])
+                .map_err(|e| e.to_string())?;
+            if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                out = Some(row.get(0).map_err(|e| e.to_string())?);
+            }
+        }
+        Ok(out.flatten())
+    }
+
+    pub fn set_conversation_override(
+        &self,
+        conversation_id: &str,
+        override_json: Option<&str>,
+    ) -> Result<(), String> {
+        if !self.conversation_exists(conversation_id)? {
+            return Err(format!("unknown conversation {conversation_id:?}"));
+        }
+        self.conn
+            .execute(
+                "UPDATE conversations SET overrides = ?1 WHERE id = ?2",
+                params![override_json, conversation_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT value FROM settings WHERE key = ?1")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt.query(params![key]).map_err(|e| e.to_string())?;
+        match rows.next().map_err(|e| e.to_string())? {
+            Some(row) => Ok(Some(row.get(0).map_err(|e| e.to_string())?)),
+            None => Ok(None),
+        }
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
         self.conn
             .execute(
@@ -242,6 +313,17 @@ mod tests {
             db.all_settings().unwrap(),
             vec![("theme".into(), "light".into())]
         );
+        // P8 conversation override roundtrip
+        assert_eq!(db.get_conversation_override(&id).unwrap(), None);
+        db.set_conversation_override(&id, Some(r#"{"temperature":0.5}"#))
+            .unwrap();
+        assert_eq!(
+            db.get_conversation_override(&id).unwrap().as_deref(),
+            Some(r#"{"temperature":0.5}"#)
+        );
+        db.set_conversation_override(&id, None).unwrap();
+        assert_eq!(db.get_conversation_override(&id).unwrap(), None);
+        assert!(db.get_conversation_override("nope").is_err());
         assert!(db.load_messages("nope").is_err());
         assert!(db.append_message("nope", "user", "x", "[]", false).is_err());
         db.delete_all().unwrap();

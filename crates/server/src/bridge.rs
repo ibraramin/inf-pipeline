@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// One chat turn on the bridge.
@@ -34,7 +36,9 @@ pub enum BridgeCommand {
         max_tokens: Option<usize>,
     },
     /// Cancel the in-flight generation for `request_id`.
-    Cancel { request_id: String },
+    Cancel {
+        request_id: String,
+    },
     /// Embed input texts for `request_id`.
     Embed {
         request_id: String,
@@ -53,9 +57,14 @@ pub enum BridgeCommand {
         limit: usize,
     },
     /// List ingested documents for the documents manager.
-    ListDocuments { request_id: String },
+    ListDocuments {
+        request_id: String,
+    },
     /// Ingest one MD/TXT/HTML file (PDF/DOCX deferred, ADR 0019).
-    Ingest { request_id: String, path: String },
+    Ingest {
+        request_id: String,
+        path: String,
+    },
     /// Delete a document and its chunks.
     DeleteDocument {
         request_id: String,
@@ -68,7 +77,45 @@ pub enum BridgeCommand {
         enabled: bool,
     },
     /// List locally available bundled models.
-    ListModels { request_id: String },
+    ListModels {
+        request_id: String,
+    },
+    // P8 customization commands (config/personas/themes/recipes/models).
+    GetConfig,
+    SetConfigKey {
+        key: String,
+        value: String,
+    },
+    ResetConfig {
+        section: Option<String>,
+    },
+    ExportConfig,
+    ImportConfig {
+        text: String,
+        merge: bool,
+    },
+    ImportModel {
+        path: String,
+    },
+    ListPersonas,
+    SavePersona {
+        persona: PersonaDto,
+    },
+    ListThemePacks,
+    ListRecipes,
+    ApplyRecipe {
+        recipe_json: String,
+    },
+    ExportRecipe {
+        name: String,
+    },
+    GetConversationOverride {
+        conversation_id: String,
+    },
+    SetConversationOverride {
+        conversation_id: String,
+        override_json: Option<String>,
+    },
 }
 
 /// One document row for the desktop documents manager (P7).
@@ -131,6 +178,61 @@ pub struct ModelDto {
     pub size_bytes: Option<u64>,
     /// `Some(true/false)` only after a SHA-256 check against the pin.
     pub verified: Option<bool>,
+    /// `true` for user-imported GGUFs (user-models registry), `false` for
+    /// bundled manifest models. Defaults `false` for older payloads.
+    #[serde(default)]
+    pub imported: bool,
+}
+
+/// Effective desktop configuration snapshot (P8): the redacted config JSON
+/// (`export_json_redacted()["config"]`), its file path/portability, any
+/// load diagnostics, and the in-memory generation counter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigDto {
+    pub config: serde_json::Value,
+    pub path: String,
+    pub portable: bool,
+    pub diagnostics: Option<String>,
+    pub generation: u64,
+}
+
+/// One persona row (mirrors `inf-config::Persona`; kept engine-free here).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonaDto {
+    pub id: String,
+    pub name: String,
+    pub system_prompt: String,
+}
+
+/// One theme-pack row (mirrors `inf-config::ThemePack`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemePackDto {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub tokens: BTreeMap<String, String>,
+    #[serde(default)]
+    pub css: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersonaListDto {
+    pub personas: Vec<PersonaDto>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemePackListDto {
+    pub packs: Vec<ThemePackDto>,
+    pub warnings: Vec<String>,
+}
+
+/// Recipes are returned as raw JSON values (validated by the desktop core
+/// against `inf-config::Recipe` before listing).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecipeListDto {
+    pub recipes: Vec<serde_json::Value>,
+    pub warnings: Vec<String>,
 }
 
 /// Events back to the shell; `Generate` yields `Token`* then exactly one
@@ -272,6 +374,24 @@ impl BridgeHandler for InMemoryBridge {
             | BridgeCommand::ListModels { request_id } => Err(format!(
                 "desktop store operations are not part of the in-memory bridge (request {request_id})"
             )),
+            // P8 customization commands are real-desktop-handler territory.
+            BridgeCommand::GetConfig
+            | BridgeCommand::SetConfigKey { .. }
+            | BridgeCommand::ResetConfig { .. }
+            | BridgeCommand::ExportConfig
+            | BridgeCommand::ImportConfig { .. }
+            | BridgeCommand::ImportModel { .. }
+            | BridgeCommand::ListPersonas
+            | BridgeCommand::SavePersona { .. }
+            | BridgeCommand::ListThemePacks
+            | BridgeCommand::ListRecipes
+            | BridgeCommand::ApplyRecipe { .. }
+            | BridgeCommand::ExportRecipe { .. }
+            | BridgeCommand::GetConversationOverride { .. }
+            | BridgeCommand::SetConversationOverride { .. } => Err(
+                "config/persona/theme/recipe operations are not part of the in-memory bridge"
+                    .to_string(),
+            ),
         }
     }
 }

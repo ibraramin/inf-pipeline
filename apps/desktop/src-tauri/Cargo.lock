@@ -2071,9 +2071,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "inf-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml 0.8.2",
+]
+
+[[package]]
 name = "inf-desktop"
 version = "0.1.0"
 dependencies = [
+ "inf-config",
  "inf-engine",
  "inf-rag",
  "inf-server",

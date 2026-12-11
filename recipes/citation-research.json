@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "name": "Citation research",
+  "persona_id": "default",
+  "theme": "midnight-amber",
+  "model_id": null,
+  "sampling": {
+    "temperature": 0.3,
+    "top_p": 0.9,
+    "top_k": 40,
+    "min_p": 0.05,
+    "repetition_penalty": 1.05,
+    "max_tokens": 1024
+  },
+  "rag": {
+    "enabled": true,
+    "chunk_tokens": 384,
+    "chunk_overlap": 48,
+    "contextual_prefixes": true,
+    "query_rewrites": 2,
+    "top_k": 8,
+    "candidates": 40,
+    "rrf_k": 60,
+    "mmr_lambda": 0.7,
+    "rerank": "on",
+    "agentic_retry": false
+  }
+}

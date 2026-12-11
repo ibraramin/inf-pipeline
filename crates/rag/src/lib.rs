@@ -51,7 +51,7 @@ pub use eval::{
     GoldChunkRef, GoldenQuestion, GoldenSet,
 };
 pub use ingest::{ingest_path, ingest_str, Block, IngestError, IngestedDoc, SourceFormat};
-pub use retrieve::{hybrid_search, mmr_select, rrf_fuse, HybridHit};
+pub use retrieve::{hybrid_search, hybrid_search_with_k, mmr_select, rrf_fuse, HybridHit};
 pub use store::{DocumentInfo, RagStore, StoreError, StoredChunk};
 
 /// Crate version, derived from `Cargo.toml`.

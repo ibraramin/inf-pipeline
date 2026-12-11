@@ -61,12 +61,39 @@ pub fn hybrid_search(
     vec_limit: usize,
     limit: usize,
 ) -> Result<Vec<HybridHit>, StoreError> {
+    hybrid_search_with_k(
+        store,
+        query_text,
+        query_embedding,
+        embedding_model,
+        fts_limit,
+        vec_limit,
+        limit,
+        60,
+    )
+}
+
+/// Hybrid search with a caller-chosen RRF constant (`rag.rrf_k` in
+/// `inf-config`); `hybrid_search` delegates here with the canonical 60.
+// Mirrors the 7-arg hybrid_search; a params struct would churn every caller.
+#[allow(clippy::too_many_arguments)]
+pub fn hybrid_search_with_k(
+    store: &RagStore,
+    query_text: &str,
+    query_embedding: &[f32],
+    embedding_model: &str,
+    fts_limit: usize,
+    vec_limit: usize,
+    limit: usize,
+    rrf_k: u64,
+) -> Result<Vec<HybridHit>, StoreError> {
     let fts = store.fts_search(query_text, fts_limit)?;
     let vectors = store.exact_vector_search(query_embedding, embedding_model, vec_limit)?;
 
     let fts_ranking: Vec<i64> = fts.iter().map(|(id, _)| *id).collect();
     let vector_ranking: Vec<i64> = vectors.iter().map(|(id, _)| *id).collect();
-    let fused = rrf_fuse(&[fts_ranking, vector_ranking], 60, limit);
+    let k = usize::try_from(rrf_k).unwrap_or(usize::MAX);
+    let fused = rrf_fuse(&[fts_ranking, vector_ranking], k, limit);
 
     let mut fts_ranks: HashMap<i64, usize> = HashMap::new();
     for (index, (id, _)) in fts.iter().enumerate() {
@@ -318,6 +345,22 @@ mod tests {
         assert_eq!(hit_c.vector_rank, None);
         assert_eq!(hit_c.vector_score, None);
         assert!(hit_c.rrf_score > 0.0);
+    }
+
+    #[test]
+    fn hybrid_search_with_k_differs_from_default_k() {
+        // Scores depend on k even when order does not: with k=60 the top hit
+        // scores 1/(60+1)+1/(60+1); with k=1 it scores 1/2+1/2.
+        let (store, a, _b, _c) = hybrid_fixture();
+        let at60 = hybrid_search(&store, "sourdough", &[1.0, 0.0], "model-m", 50, 50, 8).unwrap();
+        let at1 = hybrid_search_with_k(&store, "sourdough", &[1.0, 0.0], "model-m", 50, 50, 8, 1)
+            .unwrap();
+        let s60 = at60.iter().find(|h| h.chunk_id == a).unwrap().rrf_score;
+        let s1 = at1.iter().find(|h| h.chunk_id == a).unwrap().rrf_score;
+        assert!(s1 > s60, "k=1 score {s1} should exceed k=60 score {s60}");
+        // A is vector rank 1; its FTS rank differs (BM25 over 3 near-identical
+        // docs), so k=1 score is a sum of two 1/(1+rank) terms < 1.0.
+        assert!(s1 > 0.5 && s1 < 1.0, "k=1 fused score: {s1}");
     }
 
     fn cand(id: i64, rel: f64, v: &[f32]) -> (i64, f64, Vec<f32>) {

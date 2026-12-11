@@ -25,13 +25,49 @@ pub struct ChatMsg {
 }
 
 /// Generation request.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GenRequest {
     pub messages: Vec<ChatMsg>,
     pub max_tokens: usize,
+    #[serde(default)]
     pub temperature: Option<f32>,
+    #[serde(default)]
     pub top_p: Option<f32>,
+    #[serde(default)]
+    pub top_k: Option<i64>,
+    #[serde(default)]
+    pub min_p: Option<f64>,
+    #[serde(default)]
     pub seed: Option<u64>,
+}
+
+/// Map a [`GenRequest`] onto sampler params: CLI-pattern defaults
+/// (temperature 0.7, top_k 20, top_p 0.9) unless a field is `Some`; the
+/// seed defaults to 42 so smoke runs are deterministic. A negative
+/// `top_k` is clamped back to the default (i.e. treated like `None`).
+/// Extracted from `RealEngine::generate` so the mapping is unit-testable
+/// without loading a model.
+fn sampler_params_for(req: &GenRequest) -> SamplerParams {
+    let seed = req.seed.unwrap_or(42);
+    let mut params = SamplerParams {
+        seed,
+        ..Default::default()
+    };
+    if let Some(t) = req.temperature {
+        params.temperature = t;
+    }
+    if let Some(p) = req.top_p {
+        params.top_p = p;
+    }
+    if let Some(k) = req.top_k {
+        if k >= 0 {
+            params.top_k = k as usize;
+        }
+    }
+    if let Some(p) = req.min_p {
+        params.min_p = p as f32;
+    }
+    params
 }
 
 /// Events produced by [`Engine::generate`].
@@ -182,19 +218,8 @@ impl Engine for RealEngine {
         }
         let max_tokens = req.max_tokens.min(limit - prompt_tokens);
 
-        // CLI-pattern defaults (temperature 0.7, top_k 20, top_p 0.9); the
-        // seed defaults to 42 so smoke runs are deterministic.
-        let seed = req.seed.unwrap_or(42);
-        let mut params = SamplerParams {
-            seed,
-            ..Default::default()
-        };
-        if let Some(t) = req.temperature {
-            params.temperature = t;
-        }
-        if let Some(p) = req.top_p {
-            params.top_p = p;
-        }
+        let params = sampler_params_for(&req);
+        let seed = params.seed;
         let mut rng = Rng::new(seed);
         let stop = [
             self.tokenizer.special().im_end,
@@ -351,9 +376,90 @@ mod tests {
             max_tokens: 256,
             temperature: None,
             top_p: None,
+            top_k: None,
+            min_p: None,
             seed: None,
         };
         assert_eq!(req.seed.unwrap_or(42), 42);
         assert_eq!(req.messages[0].role, "user");
+    }
+
+    #[test]
+    fn sampler_params_apply_top_k_and_min_p() {
+        let req = GenRequest {
+            messages: vec![chat_msg("user", "hi")],
+            max_tokens: 256,
+            temperature: Some(0.9),
+            top_p: Some(0.95),
+            top_k: Some(7),
+            min_p: Some(0.05),
+            seed: Some(42),
+        };
+        let params = sampler_params_for(&req);
+        assert_eq!(params.top_k, 7);
+        assert!((params.min_p - 0.05).abs() < 1e-6);
+        assert_eq!(params.temperature, 0.9);
+        assert_eq!(params.top_p, 0.95);
+        assert_eq!(params.seed, 42);
+    }
+
+    #[test]
+    fn sampler_params_keep_defaults_when_absent() {
+        let req = GenRequest {
+            messages: vec![chat_msg("user", "hi")],
+            max_tokens: 256,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            min_p: None,
+            seed: None,
+        };
+        let params = sampler_params_for(&req);
+        let default = SamplerParams::default();
+        assert_eq!(params.top_k, default.top_k);
+        assert_eq!(params.min_p, default.min_p);
+        assert_eq!(params.temperature, default.temperature);
+        assert_eq!(params.top_p, default.top_p);
+        assert_eq!(params.seed, 42);
+    }
+
+    #[test]
+    fn sampler_params_clamp_negative_top_k_to_default() {
+        let req = GenRequest {
+            messages: vec![chat_msg("user", "hi")],
+            max_tokens: 256,
+            temperature: None,
+            top_p: None,
+            top_k: Some(-3),
+            min_p: None,
+            seed: None,
+        };
+        assert_eq!(
+            sampler_params_for(&req).top_k,
+            SamplerParams::default().top_k
+        );
+    }
+
+    #[test]
+    fn gen_request_serde_roundtrip_and_absent_defaults() {
+        let req = GenRequest {
+            messages: vec![chat_msg("user", "hi")],
+            max_tokens: 256,
+            temperature: Some(0.9),
+            top_p: Some(0.95),
+            top_k: Some(7),
+            min_p: Some(0.05),
+            seed: Some(42),
+        };
+        let json = serde_json::to_string(&req).unwrap();
+        assert_eq!(serde_json::from_str::<GenRequest>(&json).unwrap(), req);
+        // Absent optional fields (incl. the new top_k/min_p) default to None.
+        let bare = r#"{"messages":[{"role":"user","content":"hi"}],"max_tokens":16}"#;
+        let parsed: GenRequest = serde_json::from_str(bare).unwrap();
+        assert_eq!(parsed.top_k, None);
+        assert_eq!(parsed.min_p, None);
+        assert_eq!(parsed.temperature, None);
+        assert_eq!(parsed.top_p, None);
+        assert_eq!(parsed.seed, None);
     }
 }

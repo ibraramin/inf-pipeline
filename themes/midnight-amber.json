@@ -1,0 +1,16 @@
+{
+  "id": "midnight-amber",
+  "name": "Midnight Amber",
+  "tokens": {
+    "background": "#14100c",
+    "surface": "#201913",
+    "text": "#f3e9dc",
+    "text-muted": "#b8a894",
+    "accent": "#e8a33d",
+    "accent-text": "#14100c",
+    "border": "#3a2d1e",
+    "danger": "#e5484d",
+    "success": "#46a758"
+  },
+  "css": ".app-root { letter-spacing: 0.01em; }"
+}
