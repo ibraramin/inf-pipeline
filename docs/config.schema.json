@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ibraramin/inf-pipeline/docs/config.schema.json",
+  "title": "Inf-Pipeline config",
+  "description": "Inf-Pipeline configuration schema v1. additionalProperties is false at every object level. No top-level field is required: the parser (serde defaults in crates/config) accepts partial files and fills omitted sections with defaults, so the schema is never stricter than the parser. Nested: scalar fields with defaults in docs/CONFIG.md are not required, but are typed, enum- and range-checked when present; pattern tables (models.overrides, ui.keybindings) are objects whose values must match the named shapes. This mirrors inf_config::Config::validate in crates/config.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backend": { "type": "string", "enum": ["auto", "cpu", "gpu"] },
+        "threads": { "type": "integer", "minimum": 0, "maximum": 1024 },
+        "context_size": { "type": "integer", "minimum": 2048, "maximum": 32768 },
+        "kv_cache": { "type": "string", "enum": ["f16", "q8"] },
+        "mtp": { "type": "boolean" },
+        "seed": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": { "type": "string" },
+        "models_dir": { "type": "string" },
+        "overrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "context_size": { "type": "integer", "minimum": 2048, "maximum": 32768 },
+              "backend": { "type": "string", "enum": ["auto", "cpu", "gpu"] },
+              "threads": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "sampling": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+        "top_p": { "type": "number", "minimum": 0, "maximum": 1 },
+        "top_k": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "min_p": { "type": "number", "minimum": 0, "maximum": 1 },
+        "repetition_penalty": { "type": "number", "minimum": 1, "maximum": 2 },
+        "max_tokens": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "chat": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "system_prompt": { "type": "string" },
+        "thinking": { "type": "boolean" },
+        "citations": { "type": "boolean" },
+        "stream": { "type": "boolean" }
+      }
+    },
+    "personas": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dir": { "type": "string" },
+        "default": { "type": "string" }
+      }
+    },
+    "rag": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "chunk_tokens": { "type": "integer", "minimum": 128, "maximum": 1024 },
+        "chunk_overlap": { "type": "integer", "minimum": 0 },
+        "contextual_prefixes": { "type": "boolean" },
+        "query_rewrites": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "top_k": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "candidates": { "type": "integer", "minimum": 10, "maximum": 100 },
+        "rrf_k": { "type": "integer", "minimum": 1 },
+        "mmr_lambda": { "type": "number", "minimum": 0, "maximum": 1 },
+        "rerank": { "type": "string", "enum": ["auto", "on", "off"] },
+        "agentic_retry": { "type": "boolean" }
+      }
+    },
+    "rerank": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string", "enum": ["auto", "qwen3-reranker-0.6b", "none"] },
+        "top_n": { "type": "integer", "minimum": 10, "maximum": 100 }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "theme": { "type": "string" },
+        "accent": { "type": "string" },
+        "density": { "type": "string", "enum": ["comfortable", "compact"] },
+        "font_size": { "type": "integer", "minimum": 9, "maximum": 24 },
+        "code_theme": { "type": "string" },
+        "reduce_motion": { "type": "boolean" },
+        "sidebar": { "type": "string", "enum": ["expanded", "collapsed"] },
+        "dev_mode": { "type": "boolean" },
+        "keybindings": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "bind": { "type": "string" },
+        "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+        "auth_token": { "type": "string" }
+      }
+    },
+    "updates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "channel": { "type": "string", "enum": ["stable", "beta"] },
+        "auto_check": { "type": "boolean" }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "telemetry": { "type": "boolean", "const": false },
+        "log_level": { "type": "string", "enum": ["error", "warn", "info", "debug"] }
+      }
+    }
+  }
+}

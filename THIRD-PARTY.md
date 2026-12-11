@@ -81,6 +81,8 @@ fixtures are numeric test data, not llama.cpp source. Regenerate with
 | `react`, `react-dom`, `react-markdown`, `remark-gfm`, `lucide-react` | MIT (lucide: ISC) | Desktop frontend (`apps/desktop`) |
 | `vite`, `@vitejs/plugin-react`, `typescript`, `tailwindcss` v4 + `@tailwindcss/vite`, `@tauri-apps/cli` (dev-only) | MIT / Apache-2.0 | Frontend build tooling (P7) |
 | `serde`, `toml`, `schemars` | MIT / Apache-2.0 | Config schema and settings |
+| `toml` (+ transitive `toml_edit`, `toml_datetime`, `serde_spanned`, `winnow`) | MIT / Apache-2.0 | TOML parsing/serialization for `inf-config` (P8) |
+| `toml_write` 0.1.2 (transitive via `toml_edit`) | MIT / Apache-2.0 | TOML serialization support for the `toml`/`toml_edit` stack used by `inf-config` (P8) |
 
 `byte-bpe` (MIT) was used by tiny-infer v0.1 but is **not** used here: it cannot
 represent the Qwen pre-tokenizer or special tokens (see the audit, F3–F5).

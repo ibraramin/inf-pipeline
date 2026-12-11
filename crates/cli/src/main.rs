@@ -69,6 +69,7 @@ fn run() -> Result<(), CliError> {
             println!("capabilities: {}", inf_engine::CAPABILITIES.join(", "));
             Ok(())
         }
+        Some("config") => cmd_config(&argv[1..]),
         Some("run") => cmd_run(&argv[1..]).map_err(CliError::from),
         Some("embed") => cmd_embed(&argv[1..]).map_err(CliError::from),
         Some("ingest") => cmd_ingest(&argv[1..]),
@@ -98,14 +99,28 @@ fn usage() {
          \x20 inf eval --golden PATH --corpus DIR --embedding-model M --tokenizer T [--chat-model M --chat-tokenizer T] --out DIR [options]\n\
          \x20 inf eval --judge-report PATH --judge-model M --judge-tokenizer T [--out DIR]\n\
          \x20 inf version\n\
+         \x20 inf config validate [--file PATH]\n\
+         \x20 inf config export [--file PATH] [--json]\n\
+         \x20 inf config import PATH [--merge] [--file PATH]\n\
+         \x20 inf config reset [--section NAME] [--file PATH]\n\
+         \x20 inf config get KEY [--file PATH]\n\
+         \x20 inf config set KEY VALUE [--file PATH]\n\
+         \n\
+         config options:\n\
+         \x20 --file PATH          config file (default: INF_CONFIG, exe-adjacent\n\
+         \x20                      config.toml if present, else per-user config)\n\
+         \x20 --json               export as JSON with the auth token redacted\n\
+         \x20 --merge              import: deep-merge onto the target config\n\
+         \x20 --section NAME       reset: reset one section (or ui.keybindings)\n\
+         \x20 Writes back up the previous file to <PATH>.bak first.\n\
          \n\
          run options:\n\
          \x20 --system TEXT        system turn (default: Qwen assistant prompt)\n\
-         \x20 --max-tokens N       default 128\n\
+         \x20 --max-tokens N       default 1024\n\
          \x20 --temp F             temperature, 0 = greedy (default 0.7)\n\
-         \x20 --top-k N            default 20, 0 disables\n\
+         \x20 --top-k N            default 40, 0 disables\n\
          \x20 --top-p F            default 0.9, 1.0 disables\n\
-         \x20 --min-p F            default 0.0\n\
+         \x20 --min-p F            default 0.05\n\
          \x20 --seed N             sampler seed\n\
          \x20 --thinking           enable the reasoning block\n\
          \x20 --backend NAME       cpu (default) or wgpu (run only)\n\
@@ -213,6 +228,248 @@ fn parse_u64(flag: &str, raw: &str) -> Result<u64, String> {
         .map_err(|e| format!("bad value for {flag}: {raw:?} ({e})"))
 }
 
+/// Parsed `inf config` invocation (shared flag set for every subcommand).
+#[derive(Debug, Default)]
+struct ConfigCliArgs {
+    positionals: Vec<String>,
+    file: Option<PathBuf>,
+    section: Option<String>,
+    json: bool,
+    merge: bool,
+}
+
+impl ConfigCliArgs {
+    fn parse(args: &[String]) -> Result<Self, CliError> {
+        let mut parsed = Self::default();
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--file" => {
+                    parsed.file = Some(PathBuf::from(
+                        take_value(args, &mut i, "--file").map_err(CliError::Usage)?,
+                    ))
+                }
+                "--section" => {
+                    parsed.section =
+                        Some(take_value(args, &mut i, "--section").map_err(CliError::Usage)?)
+                }
+                "--json" => parsed.json = true,
+                "--merge" => parsed.merge = true,
+                other if other.starts_with("--") => {
+                    return Err(CliError::Usage(format!("unknown argument {other:?}")));
+                }
+                other => parsed.positionals.push(other.to_string()),
+            }
+            i += 1;
+        }
+        Ok(parsed)
+    }
+}
+
+fn config_target_path(explicit: &Option<PathBuf>) -> PathBuf {
+    explicit
+        .clone()
+        .unwrap_or_else(|| inf_config::resolve_config_path(None))
+}
+
+fn config_load_file_or_default(path: &Path) -> Result<inf_config::Config, CliError> {
+    if path.exists() {
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))
+            .map_err(CliError::from)?;
+        inf_config::Config::from_toml_str(&text).map_err(|e| CliError::Message(e.to_string()))
+    } else {
+        Ok(inf_config::Config::default())
+    }
+}
+
+fn config_write(path: &Path, config: &inf_config::Config) -> Result<(), CliError> {
+    inf_config::write_with_backup(path, config)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+        .map_err(CliError::from)?;
+    println!("config written to {}", path.display());
+    Ok(())
+}
+
+fn cmd_config(args: &[String]) -> Result<(), CliError> {
+    let subcommand = args
+        .first()
+        .ok_or_else(|| {
+            CliError::Usage(
+                "inf config: missing subcommand (validate|export|import|reset|get|set)".to_string(),
+            )
+        })?
+        .as_str();
+    let parsed = ConfigCliArgs::parse(&args[1..])?;
+    match subcommand {
+        "validate" => {
+            if !parsed.positionals.is_empty()
+                || parsed.section.is_some()
+                || parsed.json
+                || parsed.merge
+            {
+                return Err(CliError::Usage(
+                    "usage: inf config validate [--file PATH]".to_string(),
+                ));
+            }
+            let path = config_target_path(&parsed.file);
+            let config = if path.exists() {
+                let text = fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))
+                    .map_err(CliError::from)?;
+                inf_config::Config::from_toml_str(&text)
+                    .map_err(|e| CliError::Message(e.to_string()))?
+            } else if parsed.file.is_some() {
+                return Err(CliError::Message(format!(
+                    "config file not found: {}",
+                    path.display()
+                )));
+            } else {
+                inf_config::Config::default()
+            };
+            config
+                .validate()
+                .map_err(|e| CliError::Message(e.to_string()))?;
+            println!("config OK: {}", path.display());
+            Ok(())
+        }
+        "export" => {
+            if !parsed.positionals.is_empty() || parsed.section.is_some() || parsed.merge {
+                return Err(CliError::Usage(
+                    "usage: inf config export [--file PATH] [--json]".to_string(),
+                ));
+            }
+            let (config, _path) = inf_config::load_effective(parsed.file.clone())
+                .map_err(|e| CliError::Message(e.to_string()))?;
+            if parsed.json {
+                let text = serde_json::to_string_pretty(&config.export_json_redacted())
+                    .map_err(|e| CliError::Message(e.to_string()))?;
+                println!("{text}");
+            } else {
+                let mut redacted = config.clone();
+                redacted.server.auth_token = String::new();
+                print!("{}", redacted.to_toml_string());
+            }
+            Ok(())
+        }
+        "import" => {
+            if parsed.positionals.len() != 1 || parsed.section.is_some() || parsed.json {
+                return Err(CliError::Usage(
+                    "usage: inf config import PATH [--merge] [--file PATH]".to_string(),
+                ));
+            }
+            let source = PathBuf::from(&parsed.positionals[0]);
+            let source_text = fs::read_to_string(&source)
+                .map_err(|e| format!("cannot read {}: {e}", source.display()))
+                .map_err(CliError::from)?;
+            let target = config_target_path(&parsed.file);
+            // Non-merge validates the overlay document on its own before
+            // touching the target. With --merge the source is NOT
+            // pre-validated in isolation (a partial overlay may only be
+            // valid once merged); only the merged result is validated.
+            if !parsed.merge {
+                inf_config::Config::from_toml_str(&source_text)
+                    .map_err(|e| CliError::Message(e.to_string()))?;
+            }
+            let mut config = if parsed.merge {
+                let base_text = if target.exists() {
+                    fs::read_to_string(&target)
+                        .map_err(|e| format!("cannot read {}: {e}", target.display()))
+                        .map_err(CliError::from)?
+                } else {
+                    inf_config::Config::default().to_toml_string()
+                };
+                let merged = inf_config::merge_toml_strs(&base_text, &source_text)
+                    .map_err(|e| CliError::Message(e.to_string()))?;
+                inf_config::Config::from_toml_str(&merged)
+                    .map_err(|e| CliError::Message(e.to_string()))?
+            } else {
+                inf_config::Config::from_toml_str(&source_text)
+                    .map_err(|e| CliError::Message(e.to_string()))?
+            };
+            // Export blanks the token, so an import carrying "" / "***"
+            // must not destroy the target's existing token.
+            if target.exists() && matches!(config.server.auth_token.as_str(), "" | "***") {
+                let existing = config_load_file_or_default(&target)?;
+                if !existing.server.auth_token.is_empty() {
+                    config.server.auth_token = existing.server.auth_token;
+                    config
+                        .validate()
+                        .map_err(|e| CliError::Message(e.to_string()))?;
+                }
+            }
+            config_write(&target, &config)
+        }
+        "reset" => {
+            if !parsed.positionals.is_empty() || parsed.json || parsed.merge {
+                return Err(CliError::Usage(
+                    "usage: inf config reset [--section NAME] [--file PATH]".to_string(),
+                ));
+            }
+            let target = config_target_path(&parsed.file);
+            let mut config = config_load_file_or_default(&target)?;
+            match &parsed.section {
+                Some(section) => config
+                    .reset_section(section)
+                    .map_err(|e| CliError::Message(e.to_string()))?,
+                None => config = inf_config::Config::default(),
+            }
+            config_write(&target, &config)
+        }
+        "get" => {
+            if parsed.positionals.len() != 1
+                || parsed.section.is_some()
+                || parsed.json
+                || parsed.merge
+            {
+                return Err(CliError::Usage(
+                    "usage: inf config get KEY [--file PATH]".to_string(),
+                ));
+            }
+            let (config, _path) = inf_config::load_effective(parsed.file.clone())
+                .map_err(|e| CliError::Message(e.to_string()))?;
+            let key = &parsed.positionals[0];
+            match config.get_key(key) {
+                Some(value) => {
+                    // Never print the raw token: `get server.auth_token`
+                    // would otherwise echo the secret to the terminal/log.
+                    // Table-valued gets (e.g. `get server`) go through the
+                    // same line redactor as diagnostics.
+                    if key == "server.auth_token" {
+                        println!("\"***\"");
+                    } else {
+                        println!("{}", inf_config::redact_secrets(&value.to_string()));
+                    }
+                    Ok(())
+                }
+                None => Err(CliError::Message(format!(
+                    "unknown config key '{key}' (not found)"
+                ))),
+            }
+        }
+        "set" => {
+            if parsed.positionals.len() != 2
+                || parsed.section.is_some()
+                || parsed.json
+                || parsed.merge
+            {
+                return Err(CliError::Usage(
+                    "usage: inf config set KEY VALUE [--file PATH]".to_string(),
+                ));
+            }
+            let target = config_target_path(&parsed.file);
+            let mut config = config_load_file_or_default(&target)?;
+            config
+                .set_key(&parsed.positionals[0], &parsed.positionals[1])
+                .map_err(|e| CliError::Message(e.to_string()))?;
+            config_write(&target, &config)
+        }
+        other => Err(CliError::Usage(format!(
+            "inf config: unknown subcommand {other:?} (validate|export|import|reset|get|set)"
+        ))),
+    }
+}
+
 /// Parsed `inf run` invocation.
 #[derive(Debug)]
 struct RunArgs {
@@ -234,10 +491,16 @@ impl RunArgs {
         let mut prompt = None;
         let mut system = None;
         let mut thinking = false;
-        let mut max_tokens = 128usize;
+        let mut max_tokens = 1024usize;
         let mut text_out = None;
         let mut backend = "cpu".to_string();
-        let mut sampler = SamplerParams::default();
+        // Canonical config defaults (docs/CONFIG.md [sampling]); the engine
+        // SamplerParams::default() keeps its own top_k/min_p for other callers.
+        let mut sampler = SamplerParams {
+            top_k: 40,
+            min_p: 0.05,
+            ..SamplerParams::default()
+        };
 
         let mut i = 0;
         while i < args.len() {
@@ -2816,9 +3079,10 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(args.model, PathBuf::from("m.gguf"));
-        assert_eq!(args.max_tokens, 128);
+        assert_eq!(args.max_tokens, 1024);
         assert_eq!(args.sampler.temperature, 0.7);
-        assert_eq!(args.sampler.top_k, 20);
+        assert_eq!(args.sampler.top_k, 40);
+        assert_eq!(args.sampler.min_p, 0.05);
         assert_eq!(args.sampler.top_p, 0.9);
         assert_eq!(args.backend, "cpu");
         assert!(!args.thinking);

@@ -1,6 +1,7 @@
 # Configuration schema — v0
 
-Status: design (Phase 0) · Owner: orchestrator
+Status: implemented for the shared typed core (`inf-config`, `inf config`,
+`docs/config.schema.json`); UI binding lands in Phase 8 · Owner: orchestrator
 Implementation: Phase 1 (schema types), Phase 8 (full UI binding)
 
 One `config.toml` per installation, validated against a JSON schema (typed
@@ -12,6 +13,14 @@ errors with a suggested correction; ranges are enforced with actionable messages
 
 `built-in defaults` < `config.toml` < `environment (INF_*)` < `CLI flags` <
 `UI overrides (persisted back to config.toml)`.
+
+Environment overrides honoured by `inf-config` (`ENV_OVERRIDES`):
+`INF_MODELS_DIR` → `models.models_dir`, `INF_SERVER_AUTH_TOKEN` →
+`server.auth_token`, `INF_THREADS` → `engine.threads`,
+`INF_TEMPERATURE` → `sampling.temperature` (invalid numerics ignored);
+`INF_CONFIG` selects the config file path. `ui.dev_mode` defaults to `false`
+and, when enabled, exposes debug surfaces (ADR 0007 §9) — it never enables
+telemetry, which must remain `false`.
 
 ## Location
 

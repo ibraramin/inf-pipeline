@@ -13,6 +13,7 @@ name = "inf"
 path = "src/main.rs"
 
 [dependencies]
+inf-config = { path = "../config" }
 inf-engine = { path = "../engine" }
 inf-rag = { path = "../rag" }
 serde = { version = "=1.0.229", features = ["derive"] }
