@@ -31,3 +31,4 @@ inf-engine = { path = "../../../crates/engine" }
 inf-server = { path = "../../../crates/server" }
 inf-rag = { path = "../../../crates/rag" }
 inf-config = { path = "../../../crates/config" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }

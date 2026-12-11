@@ -1,12 +1,19 @@
 //! Desktop core state (ADR 0005): engines in-process, one RAG store behind
 //! a mutex, one app SQLite database, per-request cancel flags.
 //!
-//! Path resolution is dev-checkout-first for P7 (env overrides win):
-//! `INF_WORKSPACE_ROOT`, `INF_MODELS_DIR`, `INF_RAG_DB`, `INF_APP_DB`.
-//! Packaged-app data-dir resolution lands with P9 packaging.
+//! Path resolution (P9a precedence, highest first):
+//! 1. env overrides (`INF_WORKSPACE_ROOT`, `INF_MODELS_DIR`, `INF_RAG_DB`,
+//!    `INF_APP_DB`, `INF_DOCUMENTS_ROOT`, `INF_CONFIG`) — unchanged, always win;
+//! 2. a dev checkout (`CARGO_MANIFEST_DIR/../../..`) whose `models/` holds a
+//!    `manifest.json` (exact P7/P8 behavior, `bundled_models_dir = None`);
+//! 3. a packaged install: bundled models beside the exe (deb `share/` layout
+//!    or Tauri `resources/`), writable primary data under the platform data
+//!    dir (`$XDG_DATA_HOME/inf-pipeline` etc.);
+//! 4. the legacy dev fallback (canonical dev dir or `.`) so dev/tests that
+//!    lack a manifest keep working.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, RwLock};
@@ -56,6 +63,11 @@ pub struct Paths {
     pub config_path: PathBuf,
     /// `true` when an exe-adjacent `config.toml` exists (portable mode).
     pub portable: bool,
+    /// Read-only packaged model location (P9a); `None` in dev/env mode.
+    /// The writable primary `models_dir` always wins when a file exists
+    /// there (the user's repaired/imported copy); this is only a fallback
+    /// for reading shipped bundle files.
+    pub bundled_models_dir: Option<PathBuf>,
 }
 
 /// Exe-adjacent `config.toml`, only when it exists (portable mode trigger).
@@ -147,20 +159,187 @@ pub fn migrated_theme_setting(value: Option<&str>) -> Option<String> {
     }
 }
 
+/// Platform data dir for packaged installs (P9a), pure over its inputs so
+/// tests can pin it without touching the real environment.
+/// Linux: `$XDG_DATA_HOME/inf-pipeline` else `$HOME/.local/share/inf-pipeline`.
+/// Windows: `%LOCALAPPDATA%\InfPipeline` else `%APPDATA%\InfPipeline`.
+/// macOS: `$HOME/Library/Application Support/InfPipeline`.
+fn platform_data_dir(
+    xdg_data: Option<PathBuf>,
+    home: Option<PathBuf>,
+    _local_appdata: Option<PathBuf>,
+    _appdata: Option<PathBuf>,
+) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(dir) = _local_appdata {
+            return dir.join("InfPipeline");
+        }
+        if let Some(dir) = _appdata {
+            return dir.join("InfPipeline");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = home {
+            return home
+                .join("Library")
+                .join("Application Support")
+                .join("InfPipeline");
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        if let Some(dir) = xdg_data {
+            return dir.join("inf-pipeline");
+        }
+        if let Some(home) = home {
+            return home.join(".local").join("share").join("inf-pipeline");
+        }
+        PathBuf::from(".local").join("share").join("inf-pipeline")
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let _ = (&xdg_data, &home);
+        PathBuf::from(".inf-pipeline-data")
+    }
+}
+
+/// Base layout chosen by [`resolve_base`]: workspace root, writable primary
+/// models dir, data dir (rag/app DBs live here unless env-overridden) and
+/// the optional read-only bundled models dir.
+#[derive(Debug, Clone, PartialEq)]
+struct ResolvedBase {
+    root: PathBuf,
+    models_dir: PathBuf,
+    data_dir: PathBuf,
+    bundled_models_dir: Option<PathBuf>,
+}
+
+/// Packaged candidate dirs relative to the exe dir, in probe order:
+/// deb (`../share/inf-pipeline/models`), Tauri resources (both spellings),
+/// then exe-adjacent `models`.
+fn packaged_candidates(exe_dir: &Path) -> Vec<PathBuf> {
+    vec![
+        exe_dir.join("../share/inf-pipeline/models"),
+        // Linux deb/AppImage installs (Tauri resource_dir layout).
+        exe_dir.join("../lib/Inf-Pipeline/resources/models"),
+        exe_dir.join("../lib/inf-pipeline/resources/models"),
+        exe_dir.join("resources/models"),
+        exe_dir.join("../resources/models"),
+        exe_dir.join("models"),
+    ]
+}
+
+/// Pure-ish base-layout resolver (P9a): env overrides win, then a dev
+/// checkout with `models/manifest.json`, then the first packaged layout
+/// with a manifest, then the legacy fallback. `dev_root` is the already
+/// canonicalized dev candidate (`None` when canonicalization failed);
+/// `platform_data` is the packaged writable data dir.
+///
+/// Portable-mode choice: packaged probing only runs when there is no dev
+/// manifest and no `INF_WORKSPACE_ROOT`/`INF_MODELS_DIR` override, so a
+/// portable dev checkout keeps its dev root. In a packaged+portable
+/// install, `AppState::new` (P8) still repoints the writable primary
+/// `models_dir` beside the exe-adjacent `config.toml` when
+/// `INF_MODELS_DIR` is unset; `bundled_models_dir` stays set as the
+/// read-only fallback, so the two never fight (primary wins on reads).
+fn resolve_base(
+    env_root: Option<PathBuf>,
+    env_models_dir: Option<PathBuf>,
+    dev_root: Option<PathBuf>,
+    exe_dir: &Path,
+    platform_data: &Path,
+) -> ResolvedBase {
+    // Empty env values count as unset: `INF_MODELS_DIR=` must not
+    // hijack a packaged install into cwd-relative resolution (panel R1 #5).
+    let env_root = env_root.filter(|p| !p.as_os_str().is_empty());
+    let env_models_dir = env_models_dir.filter(|p| !p.as_os_str().is_empty());
+    let legacy_root = dev_root.clone().unwrap_or_else(|| PathBuf::from("."));
+    // 1. Explicit env overrides keep the exact legacy derivation.
+    if env_root.is_some() || env_models_dir.is_some() {
+        let root = env_root.unwrap_or_else(|| legacy_root.clone());
+        let models_dir = env_models_dir.unwrap_or_else(|| root.join("models"));
+        let data_dir = root.join("apps/desktop/.data");
+        return ResolvedBase {
+            root,
+            models_dir,
+            data_dir,
+            bundled_models_dir: None,
+        };
+    }
+    // 2. Dev checkout: canonicalized root with a manifest.
+    if let Some(root) = &dev_root {
+        if root.join("models/manifest.json").exists() {
+            return ResolvedBase {
+                models_dir: root.join("models"),
+                data_dir: root.join("apps/desktop/.data"),
+                root: root.clone(),
+                bundled_models_dir: None,
+            };
+        }
+    }
+    // 3. Packaged layouts beside the exe; first manifest wins.
+    for candidate in packaged_candidates(exe_dir) {
+        if candidate.join("manifest.json").exists() {
+            let bundled = candidate.canonicalize().unwrap_or(candidate);
+            let root = bundled
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| bundled.clone());
+            return ResolvedBase {
+                root,
+                models_dir: platform_data.join("models"),
+                data_dir: platform_data.to_path_buf(),
+                bundled_models_dir: Some(bundled),
+            };
+        }
+    }
+    // 4. Legacy fallback (no manifest anywhere): dev/tests unaffected.
+    ResolvedBase {
+        models_dir: legacy_root.join("models"),
+        data_dir: legacy_root.join("apps/desktop/.data"),
+        root: legacy_root,
+        bundled_models_dir: None,
+    }
+}
+
 impl Paths {
     pub fn resolve() -> Self {
-        let root = std::env::var_os("INF_WORKSPACE_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../..")
-                    .canonicalize()
-                    .unwrap_or_else(|_| PathBuf::from("."))
-            });
-        let models_dir = std::env::var_os("INF_MODELS_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("models"));
-        let data_dir = root.join("apps/desktop/.data");
+        let non_empty_env = |key: &str| {
+            std::env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty())
+        };
+        let env_root = std::env::var_os("INF_WORKSPACE_ROOT").map(PathBuf::from);
+        let env_models_dir = std::env::var_os("INF_MODELS_DIR").map(PathBuf::from);
+        let dev_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .canonicalize()
+            .ok();
+        let exe_dir_for_base = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| dev_root.clone().unwrap_or_else(|| PathBuf::from(".")));
+        let platform_data = platform_data_dir(
+            non_empty_env("XDG_DATA_HOME"),
+            non_empty_env("HOME"),
+            non_empty_env("LOCALAPPDATA"),
+            non_empty_env("APPDATA"),
+        );
+        let base = resolve_base(
+            env_root,
+            env_models_dir,
+            dev_root,
+            &exe_dir_for_base,
+            &platform_data,
+        );
+        let ResolvedBase {
+            root,
+            models_dir,
+            data_dir,
+            bundled_models_dir,
+        } = base;
         let rag_db = std::env::var_os("INF_RAG_DB")
             .map(PathBuf::from)
             .unwrap_or_else(|| data_dir.join("rag.sqlite"));
@@ -196,20 +375,40 @@ impl Paths {
             root,
             config_path,
             portable,
+            bundled_models_dir,
         }
     }
 
+    /// Resolve `file` for reading: the writable primary `models_dir` wins
+    /// when the file exists there (the user's repaired/imported copy — a
+    /// tampered bundled file is never silently preferred over it, and the
+    /// resolved file is hash-verified by callers). Falls back to the
+    /// read-only bundled dir, else the primary path.
+    pub fn model_path(&self, file: &str) -> PathBuf {
+        let primary_path = self.models_dir.join(file);
+        if primary_path.exists() {
+            return primary_path;
+        }
+        if let Some(dir) = &self.bundled_models_dir {
+            let candidate = dir.join(file);
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+        primary_path
+    }
+
     pub fn embedding_model(&self) -> PathBuf {
-        self.models_dir.join(EMBEDDING_MODEL_FILE)
+        self.model_path(EMBEDDING_MODEL_FILE)
     }
     pub fn reranker_model(&self) -> PathBuf {
-        self.models_dir.join(RERANKER_MODEL_FILE)
+        self.model_path(RERANKER_MODEL_FILE)
     }
     pub fn tokenizer(&self) -> PathBuf {
-        self.models_dir.join(TOKENIZER_FILE)
+        self.model_path(TOKENIZER_FILE)
     }
     pub fn manifest(&self) -> PathBuf {
-        self.models_dir.join("manifest.json")
+        self.model_path("manifest.json")
     }
 }
 
@@ -558,14 +757,106 @@ impl CitationGenerator for EngineGenerator {
 
 // -- P8 free helpers (pure where practical, for unit tests) ------------------
 
+/// Progress/terminal event for an explicit model download (ADR 0006,
+/// P9 Option-A). Sent over the Tauri `Channel` from `download_model`;
+/// exactly one terminal event (`done` or `error`) ends a download.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadEventDto {
+    pub id: String,
+    pub downloaded: u64,
+    pub total: u64,
+    pub done: bool,
+    pub error: Option<String>,
+}
+
+/// What to do with an existing `.part` file given the HTTP status of a
+/// (possibly resumed) request: append on 206, truncate-restart on 200,
+/// error on anything else (incl. an unexpected 206 with nothing to resume).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeAction {
+    Append,
+    Restart,
+    Error,
+}
+
+/// Pure resume decision over `(part_len, status)` — see [`ResumeAction`].
+pub fn resume_action(part_len: u64, status: u16) -> ResumeAction {
+    match (part_len, status) {
+        (_, 200) => ResumeAction::Restart,
+        (0, _) => ResumeAction::Error,
+        (_, 206) => ResumeAction::Append,
+        _ => ResumeAction::Error,
+    }
+}
+
+/// Effective total for progress events: the wire `content_length` (plus
+/// the resumed offset on append), else the manifest `size_bytes`, else 0
+/// (unknown).
+pub fn download_total(
+    part_len: u64,
+    action: ResumeAction,
+    content_length: Option<u64>,
+    manifest_size: Option<u64>,
+) -> u64 {
+    match action {
+        ResumeAction::Append => content_length
+            .map(|c| part_len.saturating_add(c))
+            .or(manifest_size)
+            .unwrap_or(0),
+        ResumeAction::Restart => content_length.or(manifest_size).unwrap_or(0),
+        ResumeAction::Error => manifest_size.unwrap_or(0),
+    }
+}
+
+/// The `.part` temp path for `dest` (same directory, `".part"` appended
+/// to the file name) so the final rename is atomic on the same filesystem.
+pub fn download_part_path(dest: &Path) -> PathBuf {
+    let mut name = dest.as_os_str().to_os_string();
+    name.push(".part");
+    PathBuf::from(name)
+}
+
+/// Verify `part_path` against `expected_sha256` (case-insensitive) and,
+/// on match, rename it into `dest_path` (atomic same-dir rename). On
+/// mismatch the `.part` is deleted and an error mentioning the mismatch
+/// is returned; `dest_path` is left untouched.
+pub fn finalize_download(
+    part_path: &Path,
+    dest_path: &Path,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    let actual = sha256_file(part_path)?;
+    if actual.eq_ignore_ascii_case(expected_sha256) {
+        std::fs::rename(part_path, dest_path).map_err(|e| {
+            format!(
+                "cannot install downloaded model {} -> {}: {e}",
+                part_path.display(),
+                dest_path.display()
+            )
+        })
+    } else {
+        let _ = std::fs::remove_file(part_path);
+        Err(format!(
+            "sha256 mismatch for downloaded model: expected {}, got {} ({} deleted)",
+            expected_sha256.to_ascii_lowercase(),
+            actual,
+            part_path.display()
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManifestEntry {
     pub id: String,
     pub file: String,
+    pub url: Option<String>,
     pub sha256: Option<String>,
     pub tokenizer: Option<String>,
     pub arch: Option<String>,
     pub role: Option<String>,
+    pub bundle: bool,
+    pub size_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -624,6 +915,167 @@ pub fn contained_models_path(models_dir: &Path, file: &str) -> Result<PathBuf, S
         return Ok(canon);
     }
     Ok(joined)
+}
+
+/// Parse manifest `models` entries from `manifest_path` (shared by
+/// `AppState::manifest_entries` and the `--selftest` headless check).
+/// A missing file yields no entries; a malformed one errors.
+pub fn parse_manifest_entries(manifest_path: &Path) -> Result<Vec<ManifestEntry>, String> {
+    if !manifest_path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(manifest_path)
+        .map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("manifest parse: {e}"))?;
+    let entries = manifest
+        .get("models")
+        .and_then(|m| m.as_array())
+        .ok_or("manifest has no models array")?;
+    Ok(entries
+        .iter()
+        .map(|entry| ManifestEntry {
+            id: entry
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?")
+                .to_string(),
+            file: entry
+                .get("file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?")
+                .to_string(),
+            url: entry
+                .get("url")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string),
+            sha256: entry
+                .get("sha256")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            tokenizer: entry
+                .get("tokenizer")
+                .or_else(|| entry.get("tokenizer_file"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            arch: entry
+                .get("arch")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            role: entry
+                .get("role")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            bundle: entry
+                .get("bundle")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            size_bytes: entry.get("size_bytes").and_then(|v| v.as_u64()),
+        })
+        .collect())
+}
+
+/// Pure bundle-set validation for `--selftest`: at least one
+/// `bundle:true` entry must exist and every bundle entry must carry a
+/// SHA-256 pin. A pinless/empty bundle set verifies nothing, so it is a
+/// failure — never a pass on file existence alone (panel R1 #1).
+fn selftest_bundle_problems(entries: &[ManifestEntry]) -> Vec<String> {
+    let bundle: Vec<&ManifestEntry> = entries.iter().filter(|e| e.bundle).collect();
+    if bundle.is_empty() {
+        return vec!["manifest has no bundle:true entries to verify".to_string()];
+    }
+    bundle
+        .iter()
+        .filter(|e| e.sha256.as_deref().is_none_or(|p| p.trim().is_empty()))
+        .map(|e| format!("{}: manifest sha256 pin missing", e.id))
+        .collect()
+}
+
+/// Headless `--selftest` (P9a): verify bundled manifest files and the
+/// config without opening any database or window. Prints one line per
+/// check; `Err` carries a failure summary for the caller to exit(1) on.
+pub fn run_selftest(paths: &Paths) -> Result<(), String> {
+    let mut failures: Vec<String> = Vec::new();
+    let manifest_path = paths.manifest();
+    let entries = match parse_manifest_entries(&manifest_path) {
+        Ok(entries) => entries,
+        Err(e) => {
+            println!("manifest: FAIL ({e})");
+            return Err(format!("SELFTEST FAILED: {e}"));
+        }
+    };
+    if entries.is_empty() {
+        failures.push(format!(
+            "manifest has no models entries ({})",
+            manifest_path.display()
+        ));
+        println!("manifest: FAIL (no entries at {})", manifest_path.display());
+    }
+    // A selftest over an empty bundle set (or pinless entries) verifies
+    // nothing — that must FAIL, never pass on file existence alone.
+    for problem in selftest_bundle_problems(&entries) {
+        failures.push(problem);
+    }
+    for entry in entries.iter().filter(|e| e.bundle) {
+        let resolved = paths.model_path(&entry.file);
+        let mut problems: Vec<String> = Vec::new();
+        if !resolved.is_file() {
+            problems.push("missing".to_string());
+        } else {
+            if let Some(expected_size) = entry.size_bytes {
+                match std::fs::metadata(&resolved) {
+                    Ok(meta) if meta.len() == expected_size => {}
+                    Ok(meta) => {
+                        problems.push(format!("size {} != manifest {expected_size}", meta.len()))
+                    }
+                    Err(e) => problems.push(format!("metadata: {e}")),
+                }
+            }
+            match entry.sha256.as_deref() {
+                Some(pin) => match sha256_file(&resolved) {
+                    Ok(actual) if actual.eq_ignore_ascii_case(pin) => {}
+                    Ok(actual) => problems.push(format!("sha256 {actual} != manifest {pin}")),
+                    Err(e) => problems.push(e),
+                },
+                None => problems.push("manifest sha256 pin missing".to_string()),
+            }
+        }
+        if problems.is_empty() {
+            println!("{}: OK ({})", entry.id, resolved.display());
+        } else {
+            let detail = problems.join("; ");
+            println!("{}: FAIL ({detail})", entry.id);
+            failures.push(format!("{}: {detail}", entry.id));
+        }
+    }
+    let tokenizer = paths.tokenizer();
+    if tokenizer.is_file() {
+        println!("tokenizer: OK ({})", tokenizer.display());
+    } else {
+        println!("tokenizer: FAIL (missing {})", tokenizer.display());
+        failures.push(format!("tokenizer missing ({})", tokenizer.display()));
+    }
+    if paths.config_path.exists() {
+        match parse_cfg_file(&paths.config_path) {
+            Ok(_) => println!("config: OK ({})", paths.config_path.display()),
+            Err(e) => {
+                println!("config: FAIL ({e})");
+                failures.push(format!("config: {e}"));
+            }
+        }
+    } else {
+        println!(
+            "config: OK (none at {}, defaults apply)",
+            paths.config_path.display()
+        );
+    }
+    if failures.is_empty() {
+        println!("SELFTEST OK");
+        Ok(())
+    } else {
+        Err(format!("SELFTEST FAILED: {}", failures.join("; ")))
+    }
 }
 
 pub fn sanitize_model_slug(stem: &str) -> String {
@@ -1640,50 +2092,7 @@ impl AppState {
     // -- models -------------------------------------------------------------
 
     fn manifest_entries(&self) -> Result<Vec<ManifestEntry>, String> {
-        let manifest_path = self.inner.paths.manifest();
-        if !manifest_path.exists() {
-            return Ok(Vec::new());
-        }
-        let raw = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
-        let manifest: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|e| format!("manifest parse: {e}"))?;
-        let entries = manifest
-            .get("models")
-            .and_then(|m| m.as_array())
-            .ok_or("manifest has no models array")?;
-        Ok(entries
-            .iter()
-            .map(|entry| ManifestEntry {
-                id: entry
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?")
-                    .to_string(),
-                file: entry
-                    .get("file")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?")
-                    .to_string(),
-                sha256: entry
-                    .get("sha256")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                tokenizer: entry
-                    .get("tokenizer")
-                    .or_else(|| entry.get("tokenizer_file"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                arch: entry
-                    .get("arch")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                role: entry
-                    .get("role")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-            })
-            .collect())
+        parse_manifest_entries(&self.inner.paths.manifest())
     }
 
     fn registry_path(&self) -> PathBuf {
@@ -1724,6 +2133,8 @@ impl AppState {
         Ok(UserRegistry { models })
     }
 
+    // 8 args: id/file/path/pin/flags/size are independent DTO inputs.
+    #[allow(clippy::too_many_arguments)]
     fn model_dto_for(
         &self,
         id: &str,
@@ -1732,12 +2143,17 @@ impl AppState {
         sha256: Option<&str>,
         imported: bool,
         verify: bool,
+        manifest_size: Option<u64>,
     ) -> Result<ModelDto, String> {
         let present = full.is_file();
+        // Present files report their real size; missing files report the
+        // manifest-pinned size so the P9 download offer can show GB
+        // before anything is downloaded (FirstRun research directive 3).
         let size_bytes = std::fs::metadata(full)
             .ok()
             .filter(|_| present)
-            .map(|m| m.len());
+            .map(|m| m.len())
+            .or(manifest_size.filter(|s| *s > 0));
         let verified = if verify && present {
             match (sha256, sha256_file(full)) {
                 (Some(pin), Ok(actual)) => Some(actual.eq_ignore_ascii_case(pin)),
@@ -1775,7 +2191,7 @@ impl AppState {
                 });
                 continue;
             }
-            let full = self.inner.paths.models_dir.join(&entry.file);
+            let full = self.inner.paths.model_path(&entry.file);
             out.push(self.model_dto_for(
                 &entry.id,
                 &entry.file,
@@ -1783,6 +2199,7 @@ impl AppState {
                 entry.sha256.as_deref(),
                 false,
                 verify,
+                entry.size_bytes,
             )?);
         }
         let registry = self.load_registry()?;
@@ -1800,9 +2217,329 @@ impl AppState {
                 entry.sha256.as_deref(),
                 true,
                 verify,
+                None,
             )?);
         }
         Ok(out)
+    }
+
+    /// Explicit, cancellable, resumable model download/repair (ADR 0006,
+    /// P9 Option-A): ONLY on this explicit call, never at startup. The
+    /// caller (lib.rs) owns `request_id` (`download:<id>`) so
+    /// `cancel_download` flips the same flag; this method registers it
+    /// before any network/shop work and always unregisters on exit.
+    /// `on_event` receives progress per chunk plus exactly one terminal
+    /// event (`done` or `error`). Dest is ALWAYS the writable primary
+    /// `models_dir/<file>` (never the bundled dir); bytes land in
+    /// `<file>.part` beside it, are SHA-256-verified, then atomically
+    /// renamed into place. Cancel/network errors keep `.part` for resume.
+    /// Runs blocking IO + reqwest-blocking: callers must invoke it from
+    /// `spawn_blocking`/a std thread, never the async runtime directly.
+    pub fn download_model<F>(&self, id: &str, request_id: &str, on_event: F) -> Result<(), String>
+    where
+        F: Fn(DownloadEventDto) + Send + 'static,
+    {
+        let flag = self.register_cancel(request_id);
+        let emit: Arc<dyn Fn(DownloadEventDto) + Send> = Arc::new(on_event);
+        let result = self.download_model_inner(id, &flag, &emit);
+        self.unregister_cancel(request_id);
+        result
+    }
+
+    fn download_model_inner(
+        &self,
+        id: &str,
+        flag: &AtomicBool,
+        emit: &Arc<dyn Fn(DownloadEventDto) + Send>,
+    ) -> Result<(), String> {
+        // Error path helper: terminal event (error set) + Err(msg).
+        macro_rules! fail {
+            ($downloaded:expr, $total:expr, $msg:expr) => {{
+                let msg: String = $msg;
+                emit(DownloadEventDto {
+                    id: id.to_string(),
+                    downloaded: $downloaded,
+                    total: $total,
+                    done: false,
+                    error: Some(msg.clone()),
+                });
+                return Err(msg);
+            }};
+        }
+        let entries = match self.manifest_entries() {
+            Ok(entries) => entries,
+            Err(e) => fail!(0, 0, e),
+        };
+        let entry = match entries.iter().find(|e| e.id == id) {
+            Some(entry) => entry.clone(),
+            None => fail!(0, 0, format!("unknown model {id:?}")),
+        };
+        let url = match entry
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            Some(url) if url.starts_with("https://") || url.starts_with("http://") => {
+                url.to_string()
+            }
+            _ => fail!(
+                0,
+                0,
+                format!("model {id:?} has no download url in the manifest")
+            ),
+        };
+        let pin = match entry
+            .sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(pin) => pin.to_ascii_lowercase(),
+            None => {
+                fail!(0, 0, format!("model {id:?} has no sha256 pin in the manifest; refusing unverified download"))
+            }
+        };
+        if entry.file.trim().is_empty() || is_unsafe_relative(&entry.file) {
+            fail!(
+                0,
+                0,
+                format!(
+                    "model {id:?} file {:?} escapes the models directory",
+                    entry.file
+                )
+            );
+        }
+        // Destination is always the writable primary models_dir (never
+        // the read-only bundled dir); contained_models_path re-checks
+        // containment whenever the destination already exists.
+        let dest = match contained_models_path(&self.inner.paths.models_dir, &entry.file) {
+            Ok(dest) => dest,
+            Err(e) => fail!(0, entry.size_bytes.unwrap_or(0), e),
+        };
+        // Already present and verified: done immediately, no network.
+        if dest.is_file() {
+            if let Ok(actual) = sha256_file(&dest) {
+                if actual.eq_ignore_ascii_case(&pin) {
+                    let len = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                    emit(DownloadEventDto {
+                        id: id.to_string(),
+                        downloaded: len,
+                        total: entry.size_bytes.unwrap_or(len),
+                        done: true,
+                        error: None,
+                    });
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(parent) = dest.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                fail!(
+                    0,
+                    entry.size_bytes.unwrap_or(0),
+                    format!("cannot create {}: {e}", parent.display())
+                );
+            }
+        }
+        let part = download_part_path(&dest);
+        let mut part_len = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        if part_len > 0 {
+            if let Some(size) = entry.size_bytes {
+                if part_len > size {
+                    let _ = std::fs::remove_file(&part);
+                    part_len = 0;
+                } else if part_len == size {
+                    // Crashed after a complete download, before rename:
+                    // verify + install without network when it matches;
+                    // a mismatch deletes .part (finalize) and we restart.
+                    match finalize_download(&part, &dest, &pin) {
+                        Ok(()) => {
+                            emit(DownloadEventDto {
+                                id: id.to_string(),
+                                downloaded: part_len,
+                                total: part_len,
+                                done: true,
+                                error: None,
+                            });
+                            return Ok(());
+                        }
+                        Err(e) if e.contains("mismatch") => part_len = 0,
+                        Err(e) => fail!(part_len, size, e),
+                    }
+                }
+            }
+        }
+        if flag.load(std::sync::atomic::Ordering::Relaxed) {
+            fail!(
+                part_len,
+                entry.size_bytes.unwrap_or(0),
+                "cancelled".to_string()
+            );
+        }
+        let client = match reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .build()
+        {
+            Ok(client) => client,
+            Err(e) => {
+                fail!(
+                    part_len,
+                    entry.size_bytes.unwrap_or(0),
+                    format!("download client: {e}")
+                )
+            }
+        };
+        let mut builder = client.get(&url);
+        if part_len > 0 {
+            builder = builder.header(reqwest::header::RANGE, format!("bytes={part_len}-"));
+        }
+        let mut resp = match builder.send() {
+            Ok(resp) => resp,
+            Err(e) => {
+                fail!(
+                    part_len,
+                    entry.size_bytes.unwrap_or(0),
+                    format!("download failed for {id:?}: {e}")
+                )
+            }
+        };
+        let mut status = resp.status().as_u16();
+        let mut action = resume_action(part_len, status);
+        if action == ResumeAction::Error && status == 416 && part_len > 0 {
+            // Range past EOF: a complete `.part` whose manifest size was
+            // absent, so the size shortcut above could not finalize it.
+            // Verify + install the `.part` as-is; on mismatch discard it
+            // and restart fresh without Range. Never dead-end (panel R1 #4).
+            match finalize_download(&part, &dest, &pin) {
+                Ok(()) => {
+                    emit(DownloadEventDto {
+                        id: id.to_string(),
+                        downloaded: part_len,
+                        total: part_len,
+                        done: true,
+                        error: None,
+                    });
+                    return Ok(());
+                }
+                Err(_) => {
+                    let _ = std::fs::remove_file(&part);
+                    part_len = 0;
+                    match client.get(&url).send() {
+                        Ok(fresh) => {
+                            resp = fresh;
+                            status = resp.status().as_u16();
+                            action = resume_action(0, status);
+                        }
+                        Err(e) => {
+                            fail!(
+                                0,
+                                entry.size_bytes.unwrap_or(0),
+                                format!("download failed for {id:?}: {e}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if action == ResumeAction::Error {
+            fail!(
+                part_len,
+                entry.size_bytes.unwrap_or(0),
+                format!("download failed for {id:?}: HTTP {status}")
+            );
+        }
+        let total = download_total(part_len, action, resp.content_length(), entry.size_bytes);
+        let mut downloaded = if action == ResumeAction::Append {
+            part_len
+        } else {
+            0
+        };
+        let mut file = match match action {
+            ResumeAction::Append => std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&part),
+            _ => std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&part),
+        } {
+            Ok(file) => file,
+            Err(e) => {
+                fail!(
+                    downloaded,
+                    total,
+                    format!("cannot write {}: {e}", part.display())
+                )
+            }
+        };
+        emit(DownloadEventDto {
+            id: id.to_string(),
+            downloaded,
+            total,
+            done: false,
+            error: None,
+        });
+        let mut buf = [0u8; 256 * 1024];
+        loop {
+            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                drop(file);
+                fail!(downloaded, total, "cancelled".to_string());
+            }
+            match resp.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Err(e) = file.write_all(&buf[..n]) {
+                        drop(file);
+                        fail!(
+                            downloaded,
+                            total,
+                            format!("cannot write {}: {e}", part.display())
+                        );
+                    }
+                    downloaded = downloaded.saturating_add(n as u64);
+                    emit(DownloadEventDto {
+                        id: id.to_string(),
+                        downloaded,
+                        total,
+                        done: false,
+                        error: None,
+                    });
+                }
+                Err(e) => {
+                    drop(file);
+                    fail!(
+                        downloaded,
+                        total,
+                        format!("download failed for {id:?}: {e}")
+                    );
+                }
+            }
+        }
+        if let Err(e) = file.flush() {
+            drop(file);
+            fail!(
+                downloaded,
+                total,
+                format!("cannot write {}: {e}", part.display())
+            );
+        }
+        drop(file);
+        match finalize_download(&part, &dest, &pin) {
+            Ok(()) => {
+                emit(DownloadEventDto {
+                    id: id.to_string(),
+                    downloaded,
+                    total: if total == 0 { downloaded } else { total },
+                    done: true,
+                    error: None,
+                });
+                Ok(())
+            }
+            Err(e) => fail!(downloaded, total, e),
+        }
     }
 
     pub fn resolve_model(&self, id: &str) -> Result<ResolvedModel, String> {
@@ -1810,7 +2547,7 @@ impl AppState {
         for entry in self.manifest_entries()? {
             available.push(entry.id.clone());
             if entry.id == id && !is_unsafe_relative(&entry.file) {
-                let path = self.inner.paths.models_dir.join(&entry.file);
+                let path = self.inner.paths.model_path(&entry.file);
                 let tokenizer =
                     self.resolve_tokenizer(entry.tokenizer.as_deref(), id, entry.arch.as_deref())?;
                 return Ok(ResolvedModel {
@@ -1849,34 +2586,42 @@ impl AppState {
     }
 
     /// Canonicalize `name` under the models dir and require containment
-    /// (mirrors `contained_models_path`); the file must exist.
+    /// (mirrors `contained_models_path`); the file must exist. The
+    /// writable primary dir is preferred; the read-only bundled dir is
+    /// accepted as a second containment root (P9a) — an escaping file in
+    /// the primary is still rejected, never masked by the bundled copy.
     fn contained_existing_path(&self, name: &str) -> Result<PathBuf, String> {
         if is_unsafe_relative(name) {
             return Err(format!(
                 "tokenizer file {name:?} escapes the models directory"
             ));
         }
-        let joined = self.inner.paths.models_dir.join(name);
-        if !joined.is_file() {
-            return Err(format!(
-                "tokenizer file {name:?} not found in models directory"
-            ));
+        let mut roots: Vec<&Path> = vec![self.inner.paths.models_dir.as_path()];
+        if let Some(bundled) = self.inner.paths.bundled_models_dir.as_deref() {
+            roots.push(bundled);
         }
-        let canon = joined
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", joined.display()))?;
-        let root = self
-            .inner
-            .paths
-            .models_dir
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", self.inner.paths.models_dir.display()))?;
-        if !canon.starts_with(&root) {
+        for root_dir in roots {
+            let joined = root_dir.join(name);
+            if !joined.is_file() {
+                continue;
+            }
+            let canon = joined
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", joined.display()))?;
+            let root = root_dir
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", root_dir.display()))?;
+            if canon.starts_with(&root) {
+                return Ok(canon);
+            }
+            // Present but escaping (e.g. symlink out): reject outright.
             return Err(format!(
                 "tokenizer file {name:?} escapes the models directory"
             ));
         }
-        Ok(canon)
+        Err(format!(
+            "tokenizer file {name:?} not found in models directory"
+        ))
     }
 
     /// Tokenizer resolution (panel D5): an explicit entry tokenizer must
@@ -2255,6 +3000,7 @@ mod tests {
             root: dir.clone(),
             config_path: dir.join("config.toml"),
             portable: false,
+            bundled_models_dir: None,
         };
         let state = AppState::new(paths).unwrap();
         assert!(state.cancel("nope").is_err());
@@ -2285,6 +3031,7 @@ mod tests {
             root: dir.to_path_buf(),
             config_path: dir.join("config.toml"),
             portable: false,
+            bundled_models_dir: None,
         }
     }
 
@@ -2330,6 +3077,200 @@ mod tests {
         assert_eq!(migrated_theme_setting(Some("dark")), Some("dark".into()));
         assert_eq!(migrated_theme_setting(Some("midnight-amber")), None);
         assert_eq!(migrated_theme_setting(None), None);
+    }
+
+    #[test]
+    fn resolve_base_dev_root_with_manifest_wins() {
+        let base = temp_dir("resolve-dev");
+        let dev_root = base.join("checkout");
+        let exe_dir = base.join("bin");
+        let platform = base.join("platform-data");
+        std::fs::create_dir_all(dev_root.join("models")).unwrap();
+        std::fs::write(dev_root.join("models/manifest.json"), "{}").unwrap();
+        // Packaged layout also present: dev must still win, bundled None.
+        std::fs::create_dir_all(base.join("share/inf-pipeline/models")).unwrap();
+        std::fs::write(base.join("share/inf-pipeline/models/manifest.json"), "{}").unwrap();
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let resolved = resolve_base(None, None, Some(dev_root.clone()), &exe_dir, &platform);
+        assert_eq!(resolved.root, dev_root);
+        assert_eq!(resolved.models_dir, dev_root.join("models"));
+        assert_eq!(resolved.data_dir, dev_root.join("apps/desktop/.data"));
+        assert_eq!(resolved.bundled_models_dir, None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_base_packaged_share_layout_when_dev_manifest_absent() {
+        let base = temp_dir("resolve-packaged");
+        let dev_root = base.join("checkout");
+        let exe_dir = base.join("bin");
+        let platform = base.join("platform-data");
+        std::fs::create_dir_all(dev_root.join("models")).unwrap();
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let bundled_dir = base.join("share/inf-pipeline/models");
+        std::fs::create_dir_all(&bundled_dir).unwrap();
+        std::fs::write(bundled_dir.join("manifest.json"), "{}").unwrap();
+        let resolved = resolve_base(None, None, Some(dev_root), &exe_dir, &platform);
+        let expected_bundled = bundled_dir.canonicalize().unwrap();
+        assert_eq!(resolved.bundled_models_dir, Some(expected_bundled.clone()));
+        assert_eq!(
+            resolved.root,
+            expected_bundled.parent().unwrap().to_path_buf()
+        );
+        assert_eq!(resolved.models_dir, platform.join("models"));
+        assert_eq!(resolved.data_dir, platform);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_base_env_override_still_wins() {
+        let base = temp_dir("resolve-env");
+        let dev_root = base.join("checkout");
+        let exe_dir = base.join("bin");
+        let platform = base.join("platform-data");
+        std::fs::create_dir_all(dev_root.join("models")).unwrap();
+        std::fs::write(dev_root.join("models/manifest.json"), "{}").unwrap();
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        // INF_MODELS_DIR wins over dev + packaged layouts.
+        let env_models = base.join("elsewhere/models");
+        let resolved = resolve_base(
+            None,
+            Some(env_models.clone()),
+            Some(dev_root.clone()),
+            &exe_dir,
+            &platform,
+        );
+        assert_eq!(resolved.models_dir, env_models);
+        assert_eq!(resolved.bundled_models_dir, None);
+        assert_eq!(resolved.data_dir, dev_root.join("apps/desktop/.data"));
+        // INF_WORKSPACE_ROOT wins and derives models/data beneath it.
+        let env_root = base.join("ws");
+        let resolved = resolve_base(
+            Some(env_root.clone()),
+            None,
+            Some(dev_root),
+            &exe_dir,
+            &platform,
+        );
+        assert_eq!(resolved.root, env_root);
+        assert_eq!(resolved.models_dir, env_root.join("models"));
+        assert_eq!(resolved.data_dir, env_root.join("apps/desktop/.data"));
+        assert_eq!(resolved.bundled_models_dir, None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_base_empty_env_counts_as_unset() {
+        // `INF_MODELS_DIR=` (empty) must not hijack packaged probing.
+        let base = temp_dir("resolve-empty-env");
+        let dev_root = base.join("checkout");
+        let exe_dir = base.join("bin");
+        let platform = base.join("platform-data");
+        let bundled = exe_dir.join("../lib/Inf-Pipeline/resources/models");
+        std::fs::create_dir_all(&bundled).unwrap();
+        std::fs::write(bundled.join("manifest.json"), "{}").unwrap();
+        let resolved = resolve_base(
+            Some(PathBuf::new()),
+            Some(PathBuf::new()),
+            Some(dev_root),
+            &exe_dir,
+            &platform,
+        );
+        assert!(
+            resolved.bundled_models_dir.is_some(),
+            "empty env must fall through to packaged probing: {resolved:?}"
+        );
+        assert_eq!(resolved.models_dir, platform.join("models"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn selftest_bundle_problems_rejects_empty_and_pinless_bundles() {
+        let entry = |bundle: bool, sha256: Option<&str>| ManifestEntry {
+            id: "m".to_string(),
+            file: "m.gguf".to_string(),
+            url: None,
+            sha256: sha256.map(str::to_string),
+            tokenizer: None,
+            arch: None,
+            role: None,
+            bundle,
+            size_bytes: None,
+        };
+        // No bundle entries at all -> fail (verifies nothing).
+        assert_eq!(selftest_bundle_problems(&[]).len(), 1);
+        assert_eq!(selftest_bundle_problems(&[entry(false, None)]).len(), 1);
+        // Pinless bundle entry -> fail.
+        assert_eq!(selftest_bundle_problems(&[entry(true, None)]).len(), 1);
+        assert_eq!(
+            selftest_bundle_problems(&[entry(true, Some("  "))]).len(),
+            1
+        );
+        // Pinned bundle entry -> no problems.
+        assert!(selftest_bundle_problems(&[entry(true, Some("ab12"))]).is_empty());
+    }
+
+    #[test]
+    fn resolve_base_legacy_fallback_without_any_manifest() {
+        let base = temp_dir("resolve-fallback");
+        let dev_root = base.join("checkout");
+        let exe_dir = base.join("bin");
+        let platform = base.join("platform-data");
+        std::fs::create_dir_all(&dev_root).unwrap();
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let resolved = resolve_base(None, None, Some(dev_root.clone()), &exe_dir, &platform);
+        assert_eq!(resolved.root, dev_root);
+        assert_eq!(resolved.models_dir, dev_root.join("models"));
+        assert_eq!(resolved.data_dir, dev_root.join("apps/desktop/.data"));
+        assert_eq!(resolved.bundled_models_dir, None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn model_path_primary_wins_then_bundled_fallback() {
+        let base = temp_dir("model-path");
+        let primary = base.join("primary");
+        let bundled = base.join("bundled");
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::create_dir_all(&bundled).unwrap();
+        std::fs::write(bundled.join("only-bundled.gguf"), "b").unwrap();
+        std::fs::write(primary.join("both.gguf"), "p").unwrap();
+        std::fs::write(bundled.join("both.gguf"), "b").unwrap();
+        let paths = Paths {
+            models_dir: primary.clone(),
+            rag_db: base.join("rag.sqlite"),
+            app_db: base.join("app.sqlite"),
+            documents_root: base.clone(),
+            root: base.clone(),
+            config_path: base.join("config.toml"),
+            portable: false,
+            bundled_models_dir: Some(bundled.clone()),
+        };
+        assert_eq!(paths.model_path("both.gguf"), primary.join("both.gguf"));
+        assert_eq!(
+            paths.model_path("only-bundled.gguf"),
+            bundled.join("only-bundled.gguf")
+        );
+        assert_eq!(paths.model_path("absent.gguf"), primary.join("absent.gguf"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn platform_data_dir_linux_xdg_then_home() {
+        assert_eq!(
+            platform_data_dir(
+                Some(PathBuf::from("/xdg-data")),
+                Some(PathBuf::from("/home/u")),
+                None,
+                None,
+            ),
+            PathBuf::from("/xdg-data/inf-pipeline")
+        );
+        assert_eq!(
+            platform_data_dir(None, Some(PathBuf::from("/home/u")), None, None),
+            PathBuf::from("/home/u/.local/share/inf-pipeline")
+        );
     }
 
     #[test]
@@ -2640,6 +3581,91 @@ mod tests {
         let er = effective_retrieval(&eff, None, true);
         assert_eq!(er.limit, 3);
         assert!(er.rerank);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_resume_decision_and_total() {
+        assert_eq!(resume_action(100, 206), ResumeAction::Append);
+        assert_eq!(resume_action(100, 200), ResumeAction::Restart);
+        assert_eq!(resume_action(0, 200), ResumeAction::Restart);
+        assert_eq!(resume_action(0, 206), ResumeAction::Error);
+        assert_eq!(resume_action(100, 404), ResumeAction::Error);
+        assert_eq!(resume_action(100, 416), ResumeAction::Error);
+        // Totals: append adds the offset, restart does not; manifest
+        // size is the fallback when content_length is unknown.
+        assert_eq!(
+            download_total(100, ResumeAction::Append, Some(4000), Some(4100)),
+            4100
+        );
+        assert_eq!(
+            download_total(100, ResumeAction::Append, None, Some(4100)),
+            4100
+        );
+        assert_eq!(
+            download_total(100, ResumeAction::Restart, Some(4100), Some(4100)),
+            4100
+        );
+        assert_eq!(download_total(0, ResumeAction::Restart, None, None), 0);
+        assert_eq!(
+            download_part_path(Path::new("/m/a.gguf")),
+            PathBuf::from("/m/a.gguf.part")
+        );
+    }
+
+    #[test]
+    fn download_finalize_hash_match_renames_part() {
+        let dir = temp_dir("dl-finalize-ok");
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("model.gguf");
+        let part = download_part_path(&dest);
+        std::fs::write(&part, b"hello model").unwrap();
+        let sha = sha256_file(&part).unwrap();
+        finalize_download(&part, &dest, &sha).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"hello model");
+        assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_finalize_hash_mismatch_deletes_part() {
+        let dir = temp_dir("dl-finalize-bad");
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("model.gguf");
+        let part = download_part_path(&dest);
+        std::fs::write(&part, b"corrupt bytes").unwrap();
+        let err = finalize_download(
+            &part,
+            &dest,
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        )
+        .unwrap_err();
+        assert!(err.contains("mismatch"), "{err}");
+        assert!(!part.exists(), ".part must be deleted on mismatch");
+        assert!(!dest.exists(), "no dest may be installed on mismatch");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_unknown_id_errors_without_network() {
+        let dir = temp_dir("dl-unknown");
+        std::fs::create_dir_all(dir.join("models")).unwrap();
+        let state = AppState::new(temp_paths(&dir)).unwrap();
+        let events: Arc<Mutex<Vec<DownloadEventDto>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let err = state
+            .download_model("no-such-model", "download:no-such-model", move |e| {
+                sink.lock().unwrap().push(e);
+            })
+            .unwrap_err();
+        assert!(err.contains("unknown model"), "{err}");
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id, "no-such-model");
+        assert!(!events[0].done);
+        assert_eq!(events[0].error.as_deref(), Some(err.as_str()));
+        // Cancel registry was unregistered on exit.
+        assert!(state.cancel("download:no-such-model").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

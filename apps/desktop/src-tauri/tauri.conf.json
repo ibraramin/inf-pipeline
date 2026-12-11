@@ -16,6 +16,23 @@
     }
   },
   "bundle": {
-    "active": false
+    "active": true,
+    "externalBin": [
+      "binaries/inf"
+    ],
+    "resources": [
+      "resources/models/Qwen3.5-0.8B-Q4_K_M.gguf",
+      "resources/models/Qwen3.5-0.8B-tokenizer.json",
+      "resources/models/Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "resources/models/Qwen3-Reranker-0.6B-Q8_0.gguf",
+      "resources/models/manifest.json"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
   }
 }

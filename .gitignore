@@ -38,3 +38,9 @@ Thumbs.db
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Tauri sidecar binaries (built per-platform in CI)
+apps/desktop/src-tauri/binaries/
+
+# Staged bundler resources (scripts/stage-bundle-models.sh)
+apps/desktop/src-tauri/resources/models/

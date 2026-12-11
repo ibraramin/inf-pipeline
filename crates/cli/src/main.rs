@@ -13,9 +13,12 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
+
+use sha2::{Digest, Sha256};
 
 use inf_engine::chat::visible_answer;
 use inf_engine::parity::cosine;
@@ -71,6 +74,7 @@ fn run() -> Result<(), CliError> {
         }
         Some("config") => cmd_config(&argv[1..]),
         Some("run") => cmd_run(&argv[1..]).map_err(CliError::from),
+        Some("--selftest") => cmd_selftest(&argv[1..]).map_err(CliError::from),
         Some("embed") => cmd_embed(&argv[1..]).map_err(CliError::from),
         Some("ingest") => cmd_ingest(&argv[1..]),
         Some("search") => cmd_search(&argv[1..]),
@@ -105,6 +109,12 @@ fn usage() {
          \x20 inf config reset [--section NAME] [--file PATH]\n\
          \x20 inf config get KEY [--file PATH]\n\
          \x20 inf config set KEY VALUE [--file PATH]\n\
+         \x20 inf --selftest [--models-dir DIR] [--max-tokens N] [--skip-generation]\n\
+         \n\
+         selftest options:\n\
+         \x20 --models-dir DIR    bundled models dir (default: INF_MODELS_DIR or probed)\n\
+         \x20 --max-tokens N       generation tokens, 1..=16 (default 2)\n\
+         \x20 --skip-generation    verify manifest files only, skip generation\n\
          \n\
          config options:\n\
          \x20 --file PATH          config file (default: INF_CONFIG, exe-adjacent\n\
@@ -657,6 +667,334 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         prefill_elapsed.as_secs_f64(),
         ttft_elapsed.unwrap_or(prefill_elapsed).as_secs_f64()
     );
+    Ok(())
+}
+
+/// Parsed `inf --selftest` invocation.
+#[derive(Debug, PartialEq)]
+struct SelftestArgs {
+    models_dir: Option<PathBuf>,
+    max_tokens: usize,
+    skip_generation: bool,
+}
+
+impl SelftestArgs {
+    fn parse(args: &[String]) -> Result<Self, String> {
+        let mut models_dir = None;
+        let mut max_tokens = 2usize;
+        let mut skip_generation = false;
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--models-dir" => {
+                    models_dir = Some(PathBuf::from(take_value(args, &mut i, "--models-dir")?))
+                }
+                "--max-tokens" => {
+                    max_tokens =
+                        parse_usize("--max-tokens", &take_value(args, &mut i, "--max-tokens")?)?;
+                    if !(1..=16).contains(&max_tokens) {
+                        return Err(format!(
+                            "bad value for --max-tokens: {max_tokens} (must be >= 1 and <= 16)"
+                        ));
+                    }
+                }
+                "--skip-generation" => skip_generation = true,
+                other => return Err(format!("unknown argument {other:?}")),
+            }
+            i += 1;
+        }
+        Ok(Self {
+            models_dir,
+            max_tokens,
+            skip_generation,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+struct SelftestManifestEntry {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    bundle: bool,
+    #[serde(default)]
+    size_bytes: Option<u64>,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+struct SelftestManifest {
+    #[serde(default)]
+    models: Vec<SelftestManifestEntry>,
+    #[serde(default)]
+    optional: Vec<SelftestManifestEntry>,
+}
+
+fn parse_selftest_manifest(text: &str) -> Result<SelftestManifest, String> {
+    serde_json::from_str(text).map_err(|e| format!("invalid manifest.json: {e}"))
+}
+
+fn selftest_bundle_entries(manifest: &SelftestManifest) -> Vec<SelftestManifestEntry> {
+    manifest
+        .models
+        .iter()
+        .chain(manifest.optional.iter())
+        .filter(|entry| entry.bundle)
+        .cloned()
+        .collect()
+}
+
+fn selftest_bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+#[allow(dead_code)] // exercised by unit tests; file hashing streams instead
+fn sha256_hex_of_bytes(data: &[u8]) -> String {
+    selftest_bytes_to_hex(&Sha256::digest(data))
+}
+
+fn sha256_digest_to_hex(digest: &[u8]) -> String {
+    selftest_bytes_to_hex(digest)
+}
+
+fn sha256_hex_of_file(path: &Path) -> Result<String, String> {
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(sha256_digest_to_hex(&hasher.finalize()))
+}
+
+fn verify_selftest_bundle(
+    models_dir: &Path,
+    bundle: &[SelftestManifestEntry],
+) -> Result<(), String> {
+    if bundle.is_empty() {
+        return Err("selftest failed: no bundled entries in manifest.json".to_string());
+    }
+    let mut failures: Vec<String> = Vec::new();
+    for entry in bundle {
+        let Some(file) = entry.file.as_deref().filter(|f| !f.is_empty()) else {
+            failures.push(format!(
+                "{}: missing file field",
+                entry.id.as_deref().unwrap_or("<unknown>")
+            ));
+            continue;
+        };
+        let path = models_dir.join(file);
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(e) => {
+                failures.push(format!("{file}: cannot stat {}: {e}", path.display()));
+                continue;
+            }
+        };
+        if let Some(expected_size) = entry.size_bytes {
+            if metadata.len() != expected_size {
+                failures.push(format!(
+                    "{file}: size mismatch (expected {expected_size} bytes, got {})",
+                    metadata.len()
+                ));
+                continue;
+            }
+        }
+        let Some(expected_sha) = entry.sha256.as_deref().filter(|s| !s.is_empty()) else {
+            failures.push(format!("{file}: missing sha256 field"));
+            continue;
+        };
+        match sha256_hex_of_file(&path) {
+            Ok(actual) if actual.eq_ignore_ascii_case(expected_sha) => {
+                println!("selftest ok {file} sha256 verified");
+            }
+            Ok(actual) => failures.push(format!(
+                "{file}: sha256 mismatch (expected {}, got {actual})",
+                expected_sha.to_lowercase()
+            )),
+            Err(e) => failures.push(format!("{file}: {e}")),
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("selftest failed: {}", failures.join("; ")))
+    }
+}
+
+fn selftest_probe_candidates(exe_dir: &Path, env_dir: Option<&str>) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = env_dir.filter(|d| !d.is_empty()) {
+        candidates.push(PathBuf::from(dir));
+    }
+    candidates.push(exe_dir.join("models"));
+    candidates.push(exe_dir.join("../share/inf-pipeline/models"));
+    candidates.push(exe_dir.join("resources/models"));
+    candidates.push(PathBuf::from("models"));
+    candidates.push(exe_dir.join("../../models"));
+    candidates
+}
+
+fn pick_selftest_models_dir(candidates: &[PathBuf]) -> Result<PathBuf, String> {
+    for candidate in candidates {
+        if candidate.join("manifest.json").is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+    let probed = candidates
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "selftest failed: no models directory containing manifest.json found; probed: {probed}"
+    ))
+}
+
+fn resolve_selftest_models_dir(explicit: &Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(dir) = explicit {
+        return Ok(dir.clone());
+    }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let env_dir = std::env::var("INF_MODELS_DIR").ok();
+    let candidates = selftest_probe_candidates(&exe_dir, env_dir.as_deref());
+    pick_selftest_models_dir(&candidates)
+}
+
+fn find_selftest_chat_file(bundle: &[SelftestManifestEntry]) -> Option<String> {
+    bundle
+        .iter()
+        .find(|e| e.role.as_deref() == Some("chat-default"))
+        .or_else(|| {
+            bundle.iter().find(|e| {
+                e.id.as_deref()
+                    .is_some_and(|id| id.to_lowercase().contains("0.8b-chat"))
+            })
+        })
+        .and_then(|e| e.file.clone())
+}
+
+fn find_selftest_tokenizer_file(bundle: &[SelftestManifestEntry]) -> Option<String> {
+    bundle
+        .iter()
+        .find(|e| e.file.as_deref() == Some("Qwen3.5-0.8B-tokenizer.json"))
+        .or_else(|| {
+            bundle
+                .iter()
+                .find(|e| e.role.as_deref() == Some("tokenizer"))
+        })
+        .or_else(|| {
+            bundle.iter().find(|e| {
+                e.file
+                    .as_deref()
+                    .is_some_and(|f| f.to_lowercase().contains("tokenizer") && f.ends_with(".json"))
+            })
+        })
+        .and_then(|e| e.file.clone())
+}
+
+fn selftest_generate(
+    models_dir: &Path,
+    bundle: &[SelftestManifestEntry],
+    max_tokens: usize,
+) -> Result<usize, String> {
+    let chat_file = find_selftest_chat_file(bundle)
+        .ok_or("selftest generation: no bundled chat model in manifest.json")?;
+    let tokenizer_file = find_selftest_tokenizer_file(bundle)
+        .ok_or("selftest generation: no bundled tokenizer in manifest.json")?;
+    let model_path = models_dir.join(&chat_file);
+    let tokenizer_path = models_dir.join(&tokenizer_file);
+    let model = Model::load(&model_path)
+        .map_err(|e| format!("cannot load {}: {e}", model_path.display()))?;
+    let tokenizer = TokenizerAdapter::from_file(&tokenizer_path)
+        .map_err(|e| format!("cannot load {}: {e}", tokenizer_path.display()))?;
+    let sampler = SamplerParams {
+        temperature: 0.0,
+        top_k: 40,
+        top_p: 0.9,
+        min_p: 0.05,
+        seed: 42,
+    };
+    let template = model.chat_template().thinking(false);
+    let rendered = template.render_prompt("Hello");
+    let prompt_ids = tokenizer
+        .encode_prompt(&rendered)
+        .map_err(|e| format!("prompt encode failed: {e}"))?;
+    if prompt_ids.is_empty() {
+        return Err("prompt encoded to zero tokens".to_string());
+    }
+    let limit = model.context_length();
+    if prompt_ids.len() >= limit {
+        return Err(format!(
+            "prompt is {} tokens, context limit is {limit}",
+            prompt_ids.len()
+        ));
+    }
+    let max_tokens = max_tokens.min(limit - prompt_ids.len());
+    let mut rng = Rng::new(sampler.seed);
+    let mut session = model.new_session();
+    let mut logits = session
+        .prefill(&prompt_ids)
+        .map_err(|e| format!("prefill failed: {e}"))?;
+    let stop = [tokenizer.special().im_end, tokenizer.special().endoftext];
+    let mut generated_count = 0usize;
+    for _ in 0..max_tokens {
+        let next = sample(&logits, &sampler, &mut rng);
+        if stop.contains(&next) {
+            break;
+        }
+        generated_count += 1;
+        logits = session
+            .decode(next)
+            .map_err(|e| format!("decode failed at token {generated_count}: {e}"))?;
+    }
+    Ok(generated_count)
+}
+
+/// A selftest whose first sampled token is a stop token generated
+/// nothing — that is a FAIL, not a pass with 0 tokens (panel R1 #2).
+fn require_selftest_tokens(generated: usize) -> Result<(), String> {
+    if generated == 0 {
+        Err("selftest generation produced 0 tokens (first token was a stop token)".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn cmd_selftest(args: &[String]) -> Result<(), String> {
+    let args = SelftestArgs::parse(args)?;
+    let models_dir = resolve_selftest_models_dir(&args.models_dir)?;
+    let manifest_path = models_dir.join("manifest.json");
+    let text = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
+    let manifest = parse_selftest_manifest(&text)?;
+    let bundle = selftest_bundle_entries(&manifest);
+    verify_selftest_bundle(&models_dir, &bundle)?;
+    if !args.skip_generation {
+        let generated = selftest_generate(&models_dir, &bundle, args.max_tokens)?;
+        require_selftest_tokens(generated)?;
+        println!("selftest generation: {generated} tokens");
+    }
+    println!("SELFTEST OK");
     Ok(())
 }
 
@@ -4111,6 +4449,94 @@ mod tests {
         .unwrap();
         assert_eq!(ids, vec![chunks[0].id]);
     }
+    #[test]
+    fn selftest_zero_tokens_is_a_failure() {
+        assert!(require_selftest_tokens(0).is_err());
+        assert!(require_selftest_tokens(1).is_ok());
+        assert!(require_selftest_tokens(2).is_ok());
+    }
+
+    #[test]
+    fn selftest_manifest_bundle_entries_and_sha256_helper() {
+        let manifest = parse_selftest_manifest(
+            r#"{
+              "models": [
+                {"id":"qwen3.5-0.8b-chat","role":"chat-default","file":"Qwen3.5-0.8B-Q4_K_M.gguf","bundle":true,"size_bytes":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+                {"id":"qwen3.5-0.8b-tokenizer","role":"tokenizer","file":"Qwen3.5-0.8B-tokenizer.json","bundle":true},
+                {"id":"opt-out","role":"chat-large","file":"big.gguf","bundle":false}
+              ],
+              "optional": [
+                {"id":"extra","role":"embedding","file":"emb.gguf","bundle":true}
+              ]
+            }"#,
+        )
+        .unwrap();
+        let bundle = selftest_bundle_entries(&manifest);
+        assert_eq!(bundle.len(), 3);
+        assert_eq!(
+            find_selftest_chat_file(&bundle).as_deref(),
+            Some("Qwen3.5-0.8B-Q4_K_M.gguf")
+        );
+        assert_eq!(
+            find_selftest_tokenizer_file(&bundle).as_deref(),
+            Some("Qwen3.5-0.8B-tokenizer.json")
+        );
+        assert_eq!(
+            sha256_hex_of_bytes(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(parse_selftest_manifest("{not json").is_err());
+    }
+
+    #[test]
+    fn selftest_args_validation_and_models_dir_probe() {
+        let args = SelftestArgs::parse(&strings(&[])).unwrap();
+        assert_eq!(args.max_tokens, 2);
+        assert!(!args.skip_generation);
+        assert_eq!(args.models_dir, None);
+        let args = SelftestArgs::parse(&strings(&[
+            "--models-dir",
+            "models",
+            "--max-tokens",
+            "16",
+            "--skip-generation",
+        ]))
+        .unwrap();
+        assert_eq!(args.max_tokens, 16);
+        assert!(args.skip_generation);
+        for bad in ["0", "17", "x"] {
+            assert!(
+                SelftestArgs::parse(&strings(&["--max-tokens", bad])).is_err(),
+                "value {bad}"
+            );
+        }
+        assert!(SelftestArgs::parse(&strings(&["--nope"])).is_err());
+
+        let exe_dir = PathBuf::from("/exe");
+        let candidates = selftest_probe_candidates(&exe_dir, Some("/env-models"));
+        assert_eq!(candidates[0], PathBuf::from("/env-models"));
+        assert_eq!(candidates[1], PathBuf::from("/exe/models"));
+        assert_eq!(
+            candidates[2],
+            PathBuf::from("/exe/../share/inf-pipeline/models")
+        );
+        assert_eq!(candidates[3], PathBuf::from("/exe/resources/models"));
+        assert_eq!(candidates[4], PathBuf::from("models"));
+        assert_eq!(candidates[5], PathBuf::from("/exe/../../models"));
+        // No candidate with a manifest -> Err listing probed paths.
+        let err = pick_selftest_models_dir(&candidates).unwrap_err();
+        assert!(err.contains("/env-models"), "{err}");
+
+        // Pick the first candidate that actually contains manifest.json.
+        let base = std::env::temp_dir().join(format!("inf-selftest-probe-{}", std::process::id()));
+        let dir = base.join("picked");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("manifest.json"), "{}").unwrap();
+        let picked = pick_selftest_models_dir(&[base.join("missing"), dir.clone()]).unwrap();
+        assert_eq!(picked, dir);
+        let _ = fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn ranking_limit_for_raises_below_five() {
         assert_eq!(ranking_limit_for(3), 5);

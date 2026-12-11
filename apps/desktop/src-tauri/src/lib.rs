@@ -18,7 +18,7 @@ use tauri::ipc::Channel;
 use tauri::State;
 
 use persistence::ConversationSummary;
-use state::{AppState, ChunkPreviewDto, IngestOutcomeDto, Paths};
+use state::{AppState, ChunkPreviewDto, DownloadEventDto, IngestOutcomeDto, Paths};
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct ChatMessageDto {
@@ -301,6 +301,34 @@ async fn verify_models(state: State<'_, AppState>) -> Result<Vec<ModelDto>, Stri
         .map_err(|e| e.to_string())?
 }
 
+/// Explicit model download/repair (ADR 0006, P9 Option-A): runs
+/// reqwest-blocking via `spawn_blocking` (never the async runtime).
+/// The cancel request_id is `download:<id>`, registered inside
+/// `AppState::download_model`; `cancel_download` flips that flag and
+/// the `.part` file is kept for a later resume. Progress + exactly one
+/// terminal event arrive on `on_event`.
+#[tauri::command]
+async fn download_model(
+    state: State<'_, AppState>,
+    id: String,
+    on_event: Channel<DownloadEventDto>,
+) -> Result<(), String> {
+    let st = (*state).clone();
+    let request_id = format!("download:{id}");
+    tauri::async_runtime::spawn_blocking(move || {
+        st.download_model(&id, &request_id, move |event| {
+            let _ = on_event.send(event);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn cancel_download(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.cancel(&format!("download:{id}"))
+}
+
 #[tauri::command]
 fn list_conversations(state: State<'_, AppState>) -> Result<Vec<ConversationSummary>, String> {
     state.with_appdb(|db| db.list_conversations())
@@ -446,6 +474,18 @@ fn set_conversation_override(
 
 pub fn run() {
     let paths = Paths::resolve();
+    // Headless `--selftest` (P9a): verify bundled models + config and exit
+    // before AppState::new (no DB open, no window). Env overrides apply
+    // naturally via Paths::resolve.
+    if std::env::args().any(|arg| arg == "--selftest") {
+        match state::run_selftest(&paths) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let state = AppState::new(paths).expect("failed to open desktop app database");
     tauri::Builder::default()
         // ADR 0005: no remote content in the webview. The main window is
@@ -485,6 +525,8 @@ pub fn run() {
             document_chunks,
             list_model_files,
             verify_models,
+            download_model,
+            cancel_download,
             list_conversations,
             create_conversation,
             load_conversation,
