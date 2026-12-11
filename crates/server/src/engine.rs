@@ -157,7 +157,19 @@ impl RealEngine {
         tokenizer_path: &Path,
         model_id: String,
     ) -> Result<Self, String> {
-        let model = Model::load(model_path)
+        Self::load_with_backend(model_path, tokenizer_path, model_id, None)
+    }
+
+    /// Load with an optional compute backend attached (e.g. wgpu). `None`
+    /// is the CPU reference path. Backend errors during generation
+    /// propagate; there is no silent CPU fallback for wired GPU paths.
+    pub fn load_with_backend(
+        model_path: &Path,
+        tokenizer_path: &Path,
+        model_id: String,
+        backend: Option<std::sync::Arc<dyn inf_engine::Backend>>,
+    ) -> Result<Self, String> {
+        let model = Model::load_with_backend(model_path, backend)
             .map_err(|e| format!("cannot load {}: {e}", model_path.display()))?;
         let tokenizer = TokenizerAdapter::from_file(tokenizer_path)
             .map_err(|e| format!("cannot load {}: {e}", tokenizer_path.display()))?;

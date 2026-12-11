@@ -1253,6 +1253,32 @@ fn theme_to_dto(t: ThemePack) -> ThemePackDto {
 #[allow(dead_code)]
 type _Tokens = BTreeMap<String, String>;
 
+/// Desktop chat backend selection (founder-reported 2026-12-11: CPU and
+/// "GPU" modes generated at identical rates because nothing consumed
+/// either the FirstRun profile or `engine.backend` — the desktop always
+/// loaded the CPU engine). Precedence: an explicit config backend
+/// (`cpu`/`gpu`) wins; config `auto` falls back to the stored FirstRun
+/// profile (`gpu`/`cpu`/`balanced`); unresolved `auto` currently
+/// resolves CPU because measured wgpu production decode is slower than
+/// CPU today (ADR 0017 stretch) — explicit `gpu` still selects wgpu and
+/// fails loudly if no adapter is available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackendChoice {
+    Cpu,
+    Gpu,
+}
+
+fn backend_choice(config_backend: &str, profile: Option<&str>) -> BackendChoice {
+    match config_backend.trim().to_ascii_lowercase().as_str() {
+        "cpu" => BackendChoice::Cpu,
+        "gpu" | "wgpu" => BackendChoice::Gpu,
+        _ => match profile.map(str::trim) {
+            Some("gpu") => BackendChoice::Gpu,
+            _ => BackendChoice::Cpu,
+        },
+    }
+}
+
 impl AppState {
     pub fn new(mut paths: Paths) -> Result<Self, String> {
         // --- Config load (before any models-dir adjustment) -------------
@@ -1588,24 +1614,53 @@ impl AppState {
                 }
             }
         };
+        let cfg = self.current_config();
+        let profile = self
+            .with_appdb(|db| db.get_setting("profile"))
+            .ok()
+            .flatten();
+        let choice = backend_choice(&cfg.engine.backend, profile.as_deref());
+        let cache_key = format!(
+            "{desired}|{}",
+            match choice {
+                BackendChoice::Cpu => "cpu",
+                BackendChoice::Gpu => "wgpu",
+            }
+        );
         {
             let engines = self.inner.engines.lock().map_err(|e| e.to_string())?;
             if let Some((cached_id, cached)) = &engines.chat {
-                if *cached_id == desired {
+                if *cached_id == cache_key {
                     return Ok(Arc::clone(cached));
                 }
             }
         }
         let resolved = self.resolve_model(&desired)?;
-        let engine = RealEngine::load(&resolved.path, &resolved.tokenizer, resolved.id.clone())?;
+        let engine = match choice {
+            BackendChoice::Cpu => {
+                RealEngine::load(&resolved.path, &resolved.tokenizer, resolved.id.clone())?
+            }
+            BackendChoice::Gpu => {
+                let backend: Arc<dyn inf_engine::Backend> =
+                    Arc::new(inf_engine::WgpuBackend::new().map_err(|e| {
+                        format!("cannot create wgpu backend (engine.backend=gpu): {e}")
+                    })?);
+                RealEngine::load_with_backend(
+                    &resolved.path,
+                    &resolved.tokenizer,
+                    resolved.id.clone(),
+                    Some(backend),
+                )?
+            }
+        };
         let arc = Arc::new(engine);
         let mut engines = self.inner.engines.lock().map_err(|e| e.to_string())?;
         if let Some((cached_id, cached)) = &engines.chat {
-            if *cached_id == desired {
+            if *cached_id == cache_key {
                 return Ok(Arc::clone(cached));
             }
         }
-        engines.chat = Some((desired, Arc::clone(&arc)));
+        engines.chat = Some((cache_key, Arc::clone(&arc)));
         Ok(arc)
     }
 
@@ -3157,6 +3212,22 @@ mod tests {
         assert_eq!(resolved.data_dir, env_root.join("apps/desktop/.data"));
         assert_eq!(resolved.bundled_models_dir, None);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn backend_choice_precedence_config_then_profile_then_cpu() {
+        // Explicit config wins over profile.
+        assert_eq!(backend_choice("cpu", Some("gpu")), BackendChoice::Cpu);
+        assert_eq!(backend_choice("gpu", Some("cpu")), BackendChoice::Gpu);
+        assert_eq!(backend_choice("GPU", None), BackendChoice::Gpu);
+        assert_eq!(backend_choice("wgpu", None), BackendChoice::Gpu);
+        // Auto defers to the FirstRun profile; unresolved auto is CPU
+        // (measured wgpu decode is slower today, ADR 0017).
+        assert_eq!(backend_choice("auto", Some("gpu")), BackendChoice::Gpu);
+        assert_eq!(backend_choice("auto", Some("cpu")), BackendChoice::Cpu);
+        assert_eq!(backend_choice("auto", Some("balanced")), BackendChoice::Cpu);
+        assert_eq!(backend_choice("auto", None), BackendChoice::Cpu);
+        assert_eq!(backend_choice("", Some("gpu")), BackendChoice::Gpu);
     }
 
     #[test]

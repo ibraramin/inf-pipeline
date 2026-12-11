@@ -43,7 +43,9 @@ telemetry, which must remain `false`.
 schema_version = 1
 
 [engine]
-backend = "auto"          # auto | cpu | gpu
+backend = "auto"          # auto | cpu | gpu (desktop: explicit cpu/gpu wins;
+                          # auto defers to the first-run profile, else CPU —
+                          # measured wgpu decode is slower today, ADR 0017)
 threads = 0               # 0 = physical cores
 context_size = 8192       # 2048..32768
 kv_cache = "f16"          # f16 | q8
