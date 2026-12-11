@@ -12,8 +12,8 @@ verified is marked as such — read those markers before publishing an artifact.
 |---|---|---|---|
 | Linux `.deb` | `ubuntu-22.04` CI runner, or locally in an `ubuntu:22.04` container (`scripts/build-ubuntu2204.sh`) | Yes (offline) | Built locally 2026-12-11 and smoke-PASSED (run 3): `/var/tmp/opencode/p9/bundle2204/Inf-Pipeline_0.1.0_amd64.deb` (1,770,109,908 bytes) |
 | Linux AppImage | Same as above | Yes (offline) | Built locally in the same directory, extract+`--selftest` smoke-PASSED: `Inf-Pipeline_0.1.0_amd64.AppImage`. Fallback artifact only (see Release process) |
-| Windows NSIS **offline** | CI only (`windows-latest` in `release.yml`) | Yes | **Not built or verified locally.** Windows install checklist on the founder's laptop is pending-founder |
-| Windows NSIS **web** | CI only (`windows-latest`, built with `tauri.web.conf.json` which overrides `bundle.resources` to `[]`) | No — app only (~small) | Same as above: CI-built only, locally unverified |
+| Windows NSIS **offline** | CI only (`windows-latest` in `release.yml`) | Yes | CI-built and published in draft release `v0.1.0-alpha.2` (run 48715492244 success). **Install not yet verified** — founder-laptop checklist pending-founder |
+| Windows NSIS **web** | CI only (`windows-latest`, built with `tauri.web.conf.json` which overrides `bundle.resources` to `[]`) | No — app only (9.7 MB as built) | Same release as above. Install/first-run download unverified pending-founder |
 
 Checksums for the local Linux build are recorded in
 `/var/tmp/opencode/p9/SHA256SUMS-bundle2204.txt`; a published release ships a
@@ -147,7 +147,9 @@ host-built copy in `target/` (`build-ubuntu2204.sh:62-67`).
 
 ## Not yet verified (needs review before first published release)
 
-- Windows NSIS offline + web: CI-built only; install checklist pending-founder.
+- Windows NSIS offline + web: CI-built and draft-published
+  (`v0.1.0-alpha.2`, run 48715492244); install checklist on the founder's
+  laptop still pending-founder — builds succeeding is not install proof.
 - Exact maximum `GLIBC_` symbol version required by the packaged 22.04
   binaries measured for the run-3 artifacts: `GLIBC_2.34` (strings scan of
   the packaged desktop binary; the 2.35 container floor is the operative

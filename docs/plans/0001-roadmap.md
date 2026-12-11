@@ -466,13 +466,15 @@ smoke + config coverage still PASS). First-run verify/repair/download
 shipped (explicit-only, resumable, SHA-verified; research-first doc
 `docs/research/p9-packaging.md`). Founder live-session UI feedback
 (unstyled native controls, settings scroll affordance, FirstRun overflow,
-chat empty state) fixed and vision-verified. **Pending-founder (not
-claimed):** Windows NSIS offline+web are CI-built only — install checklist
-on the founder's laptop outstanding; release workflow authored
-(dry-run/tag, checksums, draft publish, secret-gated signing hooks) but
-not yet executed on GitHub; in-app updater client deferred post-v1.0
-(signing hooks + docs in place, no keypair yet). Artifacts+checksums
-local: `/var/tmp/opencode/p9/bundle2204/` + `SHA256SUMS-bundle2204.txt`
+chat empty state) fixed and vision-verified. **CI executed (Session 24
+follow-up):** release workflow dry-run 48708125556 success on all legs;
+tag `v0.1.0-alpha.2` run 48715492244 success incl. publish → draft
+release published (deb/AppImage/NSIS offline/NSIS web +
+`SHA256SUMS.txt`; alpha.1 publish failed on `gh` repo context, fixed).
+**Pending-founder (not claimed):** Windows install checklist on the
+founder's laptop against the alpha.2 draft; in-app updater client
+deferred post-v1.0 (signing hooks + docs in place, no keypair yet).
+Artifacts+checksums local: `/var/tmp/opencode/p9/bundle2204/` + `SHA256SUMS-bundle2204.txt`
 (deb sha256 `514854cf…`, AppImage `f6af6d61…`).
 
 ### P10 — Hardening and release (S17)

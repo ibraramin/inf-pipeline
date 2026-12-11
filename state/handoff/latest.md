@@ -11,15 +11,19 @@ signing hooks — with the research-first and screenshot gates honored.
 
 ## Phase
 
-**P9 LINUX GATE PASSED (Session 24)** — `scripts/smoke.sh` run 3 exit 0
-in a clean `ubuntu:22.04` container. Windows artifacts are CI-authored
-only: NSIS offline+web build in `.github/workflows/release.yml`
-(windows-latest) but have **not** been built or install-verified anywhere
-yet — the founder-laptop checklist is pending-founder and is **not**
-claimed. The release workflow itself has not been executed on GitHub.
-In-app updater client is deferred post-v1.0 (secret-gated signing hooks
-only). `sessions_completed=24`, alignment counter 3 (audit due after 7
-more sessions).
+**P9 LINUX GATE PASSED + CI PUBLISHED (Session 24)** — `scripts/smoke.sh`
+run 3 exit 0 in a clean `ubuntu:22.04` container, and the GitHub release
+workflow executed end-to-end: dry-run 48708125556 success (all legs),
+tag `v0.1.0-alpha.2` run 48715492244 success incl. publish job → **draft
+release published** with deb + AppImage + NSIS offline + NSIS web +
+`SHA256SUMS.txt` (alpha.1 publish failed on `gh` repo context, fixed via
+`--repo`; see Verification). Windows install remains **pending-founder**
+(not claimed). In-app updater client deferred post-v1.0 (secret-gated
+signing hooks only; founder approval of deferral requested in-session).
+Panel: R1/R2 APPROVE-family after fix rounds; Q1/Q2 gaps were the CI
+execution + Windows items, addressed by the runs above except the
+founder Windows checklist. `sessions_completed=24`, alignment counter 3
+(audit due after 7 more sessions).
 
 ## Decisions made
 
@@ -78,6 +82,10 @@ more sessions).
 | Native-window live check | founder ran `tauri dev` then release binary on own screen | Founder-reported defects matched screenshot round 1 exactly; fixes hot-reloaded into the live window. Native captures are browser-preview of the identical frontend (no grim/scrot on this Wayland host) — stated honestly, not claimed as native PNGs |
 | Research-first gate | `docs/research/p9-packaging.md` | Exists, written before P9 UI code; labelled spec/code-derived, not user testing |
 | Scope / holds | `git diff --stat`; NORTH-STAR untouched | No engine/RAG/server logic changes (CLI + desktop + frontend + scripts/CI/docs only); thinking/PDF-DOCX/tiered keys still deferred and badged; no GPU/TTFT/win-install claims |
+| GitHub release CI dry-run | `gh run view 48708125556` (workflow_dispatch publish=false on main) | **success** all legs: ubuntu-22.04 deb ✓, AppImage ✓, windows-latest NSIS ✓ (offline+web steps); artifacts uploaded (1.77 GB windows / 1.84 GB appimage / 1.77 GB deb) |
+| Draft release published | tag `v0.1.0-alpha.2` run 48715492244; `gh release view v0.1.0-alpha.2 --json url,isDraft,assets` | **draft=true**; assets uploaded: deb 1,770,968,122 B (sha256 `0b40e931…`), AppImage 1,844,017,656 B (`b4289ab0…`), NSIS offline 1,760,711,960 B (`10d477bb…`), NSIS web 9,674,210 B (`83d1f785…`), `SHA256SUMS.txt` downloaded+verified (`/var/tmp/opencode/p9/release-assets/`) |
+| Alpha.1 publish failure (caught) | run 48711920713 publish job log | Builds success; publish failed `failed to run git: not a git repository` (no-checkout job + `gh release create`) → fixed with `--repo "$GITHUB_REPOSITORY"` (`4c7b0d6`), alpha.2 green |
+| Panel (4 lanes + reruns) | R1/R2/Q1/Q2 round 1 → fixes → R1 APPROVE_WITH_NOTES, R2 APPROVE (after publish-gate fix `9aa8a0d`); Q1/Q2 gaps = CI execution + Windows + native PNGs (CI now executed; Windows pending-founder) | Reviewer family green; requirements-family residual is founder-owned Windows checklist only |
 
 ## Risks and blockers
 
@@ -101,19 +109,22 @@ more sessions).
 
 ## Commits (Session 24)
 
-Pending panel close; planned splits: (1) CLI `--selftest` + desktop
-packaged paths/selftest/downloader/bundle config/icons,
-(2) frontend FirstRun repair UI + defect-fix CSS/components,
-(3) packaging scripts + release CI + docs/state.
-Staged model copies and Tauri binaries are gitignored build artifacts.
+- `d1d6992` feat(packaging): P9a packaged paths, `--selftest`, downloader,
+  bundle config · `6619a2f` feat(frontend): FirstRun repair UI + fixes ·
+  `8abaf63` docs(packaging): scripts, release CI, docs/state ·
+  `9aa8a0d` fix(release): tag+intent publish gate (panel R2) ·
+  `4c7b0d6` fix(release): `gh --repo` in publish job.
+Pushed to `main` (fast-forward; origin/main was 65 commits behind) and
+branch `session24-p9`. Staged model copies/binaries are gitignored.
 
 ## Next actions
 
-1. **Founder:** run the Windows checklist when the first CI NSIS exists
-   (install offline + web fresh-profile, first chat, uninstall);
+1. **Founder:** Windows checklist on draft release `v0.1.0-alpha.2`
+   (download NSIS offline + web, install, first chat incl. web-variant
+   model download, uninstall); approve/defer updater-client wiring;
    generate updater signing keypair into GH secrets when ready.
-2. Trigger a `release.yml` dry-run (workflow_dispatch, publish=false)
-   to prove the matrix end-to-end once P9 commits land on `main`.
+2. ~~Trigger a `release.yml` dry-run~~ DONE: run 48708125556 success;
+   alpha.2 publish run 48715492244 success (draft release live).
 3. **P10 Hardening** (fresh session, approval gate): perf/memory/error
    UX/accessibility pass, README/docs/demo, tag `v1.0.0` when gates allow.
 
