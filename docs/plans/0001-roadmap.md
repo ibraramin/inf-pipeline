@@ -524,6 +524,34 @@ in-app eval runner.
 **Never cut:** parity/falsification gates, citation validation, tokenizer fuzz,
 config schema, clean-install smoke test, screenshot gate.
 
+### Queued post-v1.0 proposal — GPU kernel project (queued 2026-12-12)
+
+Founder-queued after the Session 24 Vulkan spike (ADR 0020: three
+first-cut tilings KILLed at 31.6/59.1/37.8 ms/token vs the ≤7.5 ms
+GEMV line; llama.cpp Vulkan measured 136.74 tg128 tok/s on the same
+RTX 3050M + GGUF). This does **not** jump P10; it queues behind the
+v1.0 tag. Entry criteria: P10 hardening done + `v1.0.0` tagged +
+founder re-approval at its own gate (it replaces the wgpu contract,
+so it also needs an ADR superseding ADR 0002/0017(gpu-stretch) and a
+founder NORTH-STAR backend-line decision).
+
+- **Stage 0 (spike, ~1 session):** faithful llama-style `mul_mat_vec`
+  port — contiguous `ulong4` weight streaming along K, integer dot
+  per scale group (DP4A/int-dot units), activation in registers/shared
+  without per-superblock barriers, optional `NV_coopmat2v`. Same
+  ADR 0020 harness/census/correctness gates. **Kill line unchanged:**
+  GEMV chain >7.5 ms/token median → stop, CPU-first stands.
+- **Stage 1 (only on Stage-0 pass, multi-session):** production
+  native-Vulkan `Backend` (ash) behind `engine.backend=gpu`, whole
+  decode chain device-resident (attention@2k + batched GDN + norms,
+  one submit/token), parity gates vs CPU/wgpu, VRAM <2 GB @8k,
+  Windows Vulkan (driver) + Linux. Prefill GEMM after decode lands.
+- **Explicit non-goal:** embedding/forking llama.cpp — from-scratch
+  engine is the project thesis; their *tiling* may be ported (MIT),
+  their binary may not be shipped as the engine.
+- **Fallback if Stage 0 kills again:** accept CPU-first perf story
+  (~29 tok/s CPU measured) and retire the GPU stretch target by ADR.
+
 ## Risks
 
 | Risk | Likelihood | Impact | Mitigation / trigger |
