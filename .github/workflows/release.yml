@@ -198,9 +198,11 @@ jobs:
           (cd publish && rm -f SHA256SUMS.txt && sha256sum * > SHA256SUMS.txt)
           cat publish/SHA256SUMS.txt
           TAG="${GITHUB_REF_NAME}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" publish/* --clobber
+          # No checkout in this job (by design): --repo makes gh work
+          # outside a git repository.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" publish/* --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" publish/* --draft --title "$TAG" --generate-notes
+            gh release create "$TAG" publish/* --draft --title "$TAG" --generate-notes --repo "$GITHUB_REPOSITORY"
           fi
-          gh release view "$TAG" --json url,isDraft -q '"url=\(.url) draft=\(.isDraft)"'
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft -q '"url=\(.url) draft=\(.isDraft)"'
