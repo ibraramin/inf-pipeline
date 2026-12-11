@@ -1,0 +1,206 @@
+name: Release
+
+# P9 release pipeline (ADR 0006). Builds the offline installers (models
+# bundled) and, on Windows, the small web installer (app only; models are
+# fetched + SHA-256-verified in-app on first run). Artifacts are published
+# to a draft GitHub Release on tag push (or on workflow_dispatch with
+# publish=true) together with SHA256SUMS.
+#
+# Signing hooks: set repository secrets TAURI_SIGNING_PRIVATE_KEY (+
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD) to enable Tauri updater-artifact
+# signing, and WINDOWS_SIGN_* hooks can be added once an OV/Azure
+# certificate is available. Without secrets, builds are unsigned and the
+# release notes must say so (SmartScreen warning documented in ADR 0006).
+# The signing private key must NEVER be committed to this repository.
+#
+# AppImage is the ADR 0006 fallback artifact (roadmap cut-line: deb still
+# ships if AppImage bundling fails in CI), so its step is continue-on-error
+# and loudly annotated; the .deb build remains a hard gate.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish a draft GitHub Release (requires a tag ref)"
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+# Build jobs only read the repo (and must not carry a write token into
+# dependency build scripts); the publish job below elevates explicitly.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            rust-target: x86_64-unknown-linux-gnu
+            bundles: deb
+            sidecar-src: target/x86_64-unknown-linux-gnu/release/inf
+            sidecar-dst: apps/desktop/src-tauri/binaries/inf-x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04
+            rust-target: x86_64-unknown-linux-gnu
+            bundles: appimage
+            appimage-only: true
+            sidecar-src: target/x86_64-unknown-linux-gnu/release/inf
+            sidecar-dst: apps/desktop/src-tauri/binaries/inf-x86_64-unknown-linux-gnu
+          - os: windows-latest
+            rust-target: x86_64-pc-windows-msvc
+            bundles: nsis
+            sidecar-src: target/x86_64-pc-windows-msvc/release/inf.exe
+            sidecar-dst: apps/desktop/src-tauri/binaries/inf-x86_64-pc-windows-msvc.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev build-essential curl wget file \
+            patchelf fakeroot libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-target }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # fetch-models.sh parses/verifies with python3; windows-latest's
+      # stock python3 is the Store stub, so provision a real interpreter.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch pinned bundle models (offline installers only run where models land)
+        shell: bash
+        run: bash scripts/fetch-models.sh
+
+      - name: Stage bundle models into Tauri resources tree
+        shell: bash
+        run: bash scripts/stage-bundle-models.sh
+
+      - name: Build inf CLI sidecar
+        shell: bash
+        run: |
+          cargo build --release -p inf-cli --target ${{ matrix.rust-target }}
+          mkdir -p apps/desktop/src-tauri/binaries
+          cp "${{ matrix.sidecar-src }}" "${{ matrix.sidecar-dst }}"
+          chmod +x "${{ matrix.sidecar-dst }}" || true
+          ls -lh apps/desktop/src-tauri/binaries/
+
+      - name: Verify fetched bundle assets (CLI selftest, no generation on CI)
+        shell: bash
+        run: |
+          "${{ matrix.sidecar-dst }}" --selftest --skip-generation --models-dir models
+
+      - name: Install frontend dependencies
+        shell: bash
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Build installers (offline, models bundled)
+        shell: bash
+        working-directory: apps/desktop
+        continue-on-error: ${{ matrix.appimage-only || false }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./node_modules/.bin/tauri build --target ${{ matrix.rust-target }} --bundles ${{ matrix.bundles }}
+
+      - name: Preserve offline NSIS name before web build overwrites it - Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          for f in apps/desktop/src-tauri/target/${{ matrix.rust-target }}/release/bundle/nsis/*-setup.exe; do
+            [ -f "$f" ] || continue
+            mv "$f" "${f%-setup.exe}-setup-offline.exe"
+          done
+          ls -lh apps/desktop/src-tauri/target/${{ matrix.rust-target }}/release/bundle/nsis/ || true
+
+      - name: Build web installer (app only, no bundled models) - Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          ./node_modules/.bin/tauri build --target ${{ matrix.rust-target }} --bundles nsis \
+            --config src-tauri/tauri.web.conf.json
+          # Rename the web (app-only) setup exe so both NSIS artifacts are unambiguous.
+          for f in src-tauri/target/${{ matrix.rust-target }}/release/bundle/nsis/*-setup.exe; do
+            [ -f "$f" ] || continue
+            mv "$f" "${f%-setup.exe}-setup-web.exe"
+          done
+          ls -lh src-tauri/target/${{ matrix.rust-target }}/release/bundle/nsis/ || true
+
+      - name: Collect artifacts + checksums
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          find apps/desktop/src-tauri/target/${{ matrix.rust-target }}/release/bundle \
+               target/${{ matrix.rust-target }}/release/bundle \
+               -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*-setup*.exe' -o -name '*.msi' \) \
+               -exec cp {} release-assets/ \; 2>/dev/null || true
+          ls -lh release-assets/
+          if [ -z "$(ls -A release-assets)" ]; then
+            if [ "${{ matrix.appimage-only }}" = "true" ]; then
+              echo "::warning::AppImage leg produced no artifacts (cut-line fallback; deb is primary)"
+              echo "AppImage build produced no artifact in this run; see job log. The .deb remains the primary Linux artifact (ADR 0006 cut-line)." > release-assets/APPIMAGE-NOT-BUILT.txt
+            else
+              echo "::error::no bundle artifacts collected"; exit 1;
+            fi
+          fi
+          (cd release-assets && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.os }}-${{ matrix.bundles }}
+          path: release-assets/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    # Draft-release publishing is tag-only (a branch-name release would be
+    # nonsense); workflow_dispatch is dry-run artifact building unless the
+    # ref dispatched is itself a v* tag.
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+
+      - name: Merge checksums + create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          mkdir -p publish
+          find all-assets -type f ! -name SHA256SUMS.txt -exec cp {} publish/ \;
+          (cd publish && sha256sum * | grep -v '^.*  SHA256SUMS.txt$' > SHA256SUMS.txt || true)
+          # Recompute cleanly excluding the sums file itself.
+          (cd publish && rm -f SHA256SUMS.txt && sha256sum * > SHA256SUMS.txt)
+          cat publish/SHA256SUMS.txt
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" publish/* --clobber
+          else
+            gh release create "$TAG" publish/* --draft --title "$TAG" --generate-notes
+          fi
+          gh release view "$TAG" --json url,isDraft -q '"url=\(.url) draft=\(.isDraft)"'

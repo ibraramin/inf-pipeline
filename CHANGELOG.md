@@ -6,6 +6,40 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 24, P9 Packaging: installers + release pipeline)
+
+- Release pipeline (ADR 0006): `.github/workflows/release.yml` builds on
+  tag `v*` (or `workflow_dispatch` dry-run) — Linux `.deb` + AppImage on
+  `ubuntu-22.04`, Windows NSIS offline + web (app-only,
+  `tauri.web.conf.json` resources override) on `windows-latest` — then
+  merges `SHA256SUMS.txt` and publishes a draft GitHub Release. AppImage
+  leg is `continue-on-error` (roadmap cut-line; deb is primary). Updater
+  signing hooks are env-gated on `TAURI_SIGNING_PRIVATE_KEY*` secrets;
+  unsigned builds + SmartScreen warning documented per ADR 0006.
+- Linux artifacts built inside `ubuntu:22.04` (glibc floor):
+  `scripts/build-ubuntu2204.sh` (dockerized; container-built `inf`
+  sidecar) + `scripts/stage-bundle-models.sh` (stages `bundle:true`
+  manifest assets into the gitignored Tauri resources tree, size-checked).
+  Local build: `.deb` (1,770,109,908 bytes) + AppImage in
+  `/var/tmp/opencode/p9/bundle2204/`, sums in
+  `/var/tmp/opencode/p9/SHA256SUMS-bundle2204.txt`. Host-built artifacts
+  fail on 22.04 (`GLIBC_2.39 not found`, smoke-run1 evidence) — never ship
+  host-built binaries.
+- Packaged runtime layout (`state.rs`): bundled models probed beside the
+  exe (`../lib/Inf-Pipeline/resources/models` et al.) as read-only;
+  downloads/imports/repair write only to the writable primary models dir
+  under the platform data dir. Headless `--selftest` on both binaries
+  (desktop verifies assets+config; CLI also generates).
+- Clean-install smoke gate `scripts/smoke.sh [--deb] [--appimage]`:
+  `ubuntu:22.04` container install → selftests → 2-token headless chat →
+  uninstall (+ AppImage extract selftest). Run 3 against the final 22.04
+  artifacts PASSED (`SMOKE PASS`, exit 0; headless chat 37.91 tok/s
+  container CPU). Windows installers are CI-built only and locally
+  UNVERIFIED (founder laptop checklist pending-founder).
+- Docs: [`docs/PACKAGING.md`](docs/PACKAGING.md) (artifacts, layout, local
+  build/verify, Windows/web-variant + signing, release process, glibc
+  gotcha, unverified list); research note `docs/research/p9-packaging.md`.
+
 ### Added (Session 23, P8 Customization: config-first)
 
 - Typed `config.toml` core (`crates/config`, `inf-config`): schema from

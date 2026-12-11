@@ -1,127 +1,131 @@
-# Session handoff — 2026-12-11 (Session 23: P8 Customization implemented)
+# Session handoff — 2026-12-11 (Session 24: P9 Packaging, Linux gate passed)
 
 ## Objective
 
-Start P8 Customization from the founder-approved plan: config.toml
-schema + JSON schema + validation + hot reload binding the P7 settings
-surface for real; personas, theme packs, recipes, keybindings,
-per-conversation overrides, advanced retrieval panel, dev mode, custom
-GGUF import, portable mode — with the roadmap gate (schema↔UI coverage,
-round-trips, portable from a different CWD) and the screenshot +
-research-first gates.
+Start P9 Packaging from the founder-approved Option A plan: packaged
+data-dir resolution replacing the dev-checkout default, `--selftest` on
+both binaries, first-run model verification/repair/download, Linux
+.deb/AppImage built on the ubuntu-22.04 glibc floor, clean-container
+smoke gate, Windows NSIS (offline + web) via release CI, checksums and
+signing hooks — with the research-first and screenshot gates honored.
 
 ## Phase
 
-**P8 IMPLEMENTED + PANEL CLOSED (Session 23)** — tiers recorded honestly
-(27/52 keys effective, 14 stored, 10 not-yet-effective badged with
-reasons, 1 headless), nothing tiered claimed as effective. P7 committed
-first as `9f43d96` on founder go-ahead. **Panel:** round 1 Q2 APPROVED,
-R1/R2/Q1 CHANGES_REQUESTED → fix rounds (token-safe diagnostics incl.
-escaped-quote span, export→import token preservation, ask consumes
-effective config, max_tokens/accent tier honesty, hot-reload/atomic/
-import hardening) → reruns R1 APPROVE_WITH_NOTES, R2
-APPROVE_WITH_NOTES, Q1 APPROVED (tiering ruled ADR-0007-literal
-compliant; 10-key functional partial disclosed + founder-approved),
-Q2 APPROVED, fresh confirmation APPROVE_WITH_NOTES. Zero unresolved
-blockers. `sessions_completed=23`, alignment counter 2 (audit due after
-8 more sessions). Final gates after all fixes: workspace 321 OK,
-desktop 21 + clippy EXIT 0, npm EXIT 0. Next: P9 (fresh session).
+**P9 LINUX GATE PASSED (Session 24)** — `scripts/smoke.sh` run 3 exit 0
+in a clean `ubuntu:22.04` container. Windows artifacts are CI-authored
+only: NSIS offline+web build in `.github/workflows/release.yml`
+(windows-latest) but have **not** been built or install-verified anywhere
+yet — the founder-laptop checklist is pending-founder and is **not**
+claimed. The release workflow itself has not been executed on GitHub.
+In-app updater client is deferred post-v1.0 (secret-gated signing hooks
+only). `sessions_completed=24`, alignment counter 3 (audit due after 7
+more sessions).
 
 ## Decisions made
 
-- **Defaults canonicalized to CONFIG.md v0** (founder-approved at gate):
-  CLI `inf run` defaults aligned (max-tokens 1024, top-k 40, min-p 0.05);
-  ask/eval paths kept their own limits.
-- **Tiered coverage** (the approved alternative to fake-binding every
-  key): `scripts/config-coverage.py` requires every schema leaf to have a
-  UI binding with a tier — effective / stored / not-yet-effective+reason /
-  headless. 27/14/10/1 split.
-- **config.toml is the single source of truth** in desktop; the P7 SQLite
-  `settings` KV is migrated once (`theme` only; `first_run_done` stays
-  app-state, `profile` orphaned by design).
-- **Persona precedence:** selected persona's system_prompt wins;
-  `chat.system_prompt` is the fallback. Ask path keeps its cite.rs prompt
-  (persona tiered there), fixed answer max_tokens=512/seed=42 by design.
-- **Hot reload:** (mtime,len) stamp check on backend calls; invalid file
-  keeps last-good config + redacted diagnostics; live/reload/restart
-  badges in UI. No fs-watcher dependency.
-- **Security hardening from panel R2/R1:** TOML-error diagnostics are
-  snippet-free (`summarize_toml_error` + `redact_secrets` incl. serde
-  invalid-type value scrub — integer-token regression test);
-  export→import preserves `server.auth_token` through redacted exports
-  (merge + carry-over, smoke-verified); config writes atomic
-  (tmp+rename, `.bak`, Unix 0600); GGUF import under registry lock with
-  destination re-hash; theme token values validated; PACK_VALUE_RE
-  anchored.
-- **Qwen3 tokenizer rule:** qwen3-arch imports without an explicit
-  tokenizer file fail at load with a specific error instead of silently
-  using the Qwen3.5 tokenizer (manifest has no Qwen3 tokenizer entry to
-  fall back to — recorded, not hidden).
-- **Research-first gate:** `docs/research/p8-customization.md` written
-  before UI code; 16 implementation directives (2 bounded deviations:
-  recipe preview is JSON+diff-lite not a full conflict table; theme
-  preview is card-based with visible pack application verified by shots).
+- **Option A (founder pick at gate):** offline installers primary;
+  web variant = small app-only NSIS whose models download in-app on
+  first run (explicit action, SHA-256 verified, resumable) — the same
+  downloader backs FirstRun repair. Bundle set = manifest `bundle:true`
+  as-is (chat+tokenizer+embed+reranker = 1.82 GB), recorded interpretation
+  of the founder's single-letter "A" reply.
+- **Packaged paths:** env `INF_*` > dev checkout with manifest > packaged
+  probing (`../lib/Inf-Pipeline/resources/models` deb/AppImage,
+  `resources/models` NSIS, `../share/inf-pipeline/models`) > legacy
+  fallback. Writable primary models dir (platform data dir) + read-only
+  bundled fallback; imports/downloads write primary only. Portable-mode
+  precedence preserved (portable smoke PASS).
+- **Resources staging:** models are staged into
+  `src-tauri/resources/models/` by `scripts/stage-bundle-models.sh`
+  (gitignored copies, size-verified) because `../../../` resource paths
+  were mangled by the bundler into `_up_/_up_/_up_/models` in the .deb.
+- **glibc floor is a hard build constraint:** host-built artifacts need
+  GLIBC_2.39 and fail on Ubuntu 22.04 (smoke run 1 evidence). Release
+  artifacts must be built on ubuntu-22.04 — locally via
+  `scripts/build-ubuntu2204.sh` (dockerized), in CI on the 22.04 runner.
+  Measured packaged ceiling: GLIBC_2.34.
+- **JS/Rust Tauri alignment:** npm floated to api/cli 2.13.0 while the
+  Rust crate's latest is 2.12.7 and the bundler rejects minor mismatch;
+  pinned `@tauri-apps/api@2.12.5` + `@tauri-apps/cli@2.12.6`.
+- **Research-first gate:** `docs/research/p9-packaging.md` written before
+  P9 UI code (viewer/question/format analysis + 8 directives).
+- **Founder live-session fixes:** founder ran the dev app, reported
+  unstyled native controls, broken-feeling settings scroll, slow
+  generation in CPU and GPU modes. Causes recorded honestly: debug build
+  (unoptimized), GPU decode is the ADR 0017 stretch item (4.80 tok/s
+  measured), FirstRun profile pick is stored-only (routing follows
+  config). UI defects fixed in `index.css`/FirstRun/SettingsView/ChatView
+  (color-scheme + accent-color, styled scrollbars/range/selects, sticky
+  FirstRun CTA footer, chat empty state, keybinding Save states,
+  textarea/contrast/token-placeholder) and vision-verified.
+- **Updater deferred:** no `tauri-plugin-updater` client and no signed
+  release cut; CI carries secret-gated signing env hooks only. Recorded
+  as deferred, not shipped.
 
 ## Verification
 
 | Claim | Command | Observed |
 |---|---|---|
-| Workspace gate | `scripts/gates/task-gate.sh "cargo test --workspace" "cargo fmt --all -- --check" "cargo clippy --workspace --all-targets -- -D warnings"` | OK 3/3 exit 0; **321 passed** in-log (`/var/tmp/opencode/p8/task-gate-final.txt`); +30 vs P7 (config 25, server sampler/bridge, rag k-test, cli) |
-| Desktop crate gate | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml`; clippy `-D warnings` | **21 passed** EXIT 0; clippy clean EXIT 0 (`/var/tmp/opencode/p8/desktop-gate-final.txt`) |
-| Frontend builds | `npm run build --prefix apps/desktop` | EXIT 0 (`/var/tmp/opencode/p8/npm-build-final.txt`) |
-| Schema↔UI coverage | `python3 scripts/config-coverage.py` | EXIT 0, 52/52 leaves bound (27 effective/14 stored/10 not-effective/1 headless) (`config-coverage.log`) |
-| Config export→import round-trip + token preservation | Inc1 smoke (`/var/tmp/opencode/p8/smoke.log`, cmp identical, token 0 occurrences) + panel-fix smoke (`token-preservation-smoke.log`: export 0 occurrences → merge-import get `"s3cr3t-value"` → replace-import get `"s3cr3t-value"`) | PASS both |
-| Recipe round-trip | `cargo test -p inf-config` (`recipe_apply_and_json_round_trip`) | PASS in workspace log |
-| Invalid-config diagnostics | config_tests (`telemetry_true_rejected`, `keybinding_conflict_rejected`, `unknown_key_error_contains_suggestion`, rerank/non-loopback cross-field) + `inf config validate` on unterminated-token file | Rejected with snippet-free redacted message, exit 1 (no secret in output) |
-| Custom GGUF import + chat | desktop `import_real_model_registers_it` (real-file register+resolve) + CLI chat from imported copy (`gguf-import-chat.log`: CMD header, EXIT 0, 2 tokens generated from `…/imported/qwen35-test-00000000.gguf`; answer "Lyon" is 0.8B quality, mechanical proof only) + sha256 log | PASS (mechanical) |
-| Portable mode from different CWD | `bash scripts/portable-smoke.sh` | EXIT 0: exe-adjacent config resolved from another CWD, decoy XDG config ignored (`portable-smoke-final.log`) |
-| Screenshot gate — all major P8 states | `python3 /var/tmp/opencode/p8-shots.py` (Playwright vs vite preview, MOCK bridge labelled in-UI) | 14 PNGs `/var/tmp/opencode/shots/p8-*.png`, ALL SHOTS OK (`shots-run3.txt`); vision-verified: 01 overrides, 02 engine, 03 model manager+import, 04 sampling, 05 personas, 06 retrieval, 07 appearance+theme preview, 08/09 Midnight Amber visibly applied (warm brown/amber, no blue), 10 keybindings incl. regenerate, 11 server, 12 dev mode, 13 settings file/portable wording, 14 bottom/danger zone. Defects found+fixed+rechecked: invisible theme pack, sticky settings nav, shot-14 duplicate |
-| Research-first gate | `docs/research/p8-customization.md` | Exists, written before P8 UI code in session flow; labelled spec-derived, not user testing |
-| Scope / holds | `git diff HEAD -- docs/NORTH-STAR.md` (0 lines); diff stat | NORTH-STAR untouched; thinking badged not-effective (no reasoning channel), PDF/DOCX absent, collections text corrected to deferred, no GPU/TTFT claims, no packaged-data-dir claims |
-| JSON validity | `python3 -m json.tool state/session-state.json` | Valid |
+| Workspace gate | `scripts/gates/task-gate.sh "cargo test --workspace" "cargo fmt --all -- --check" "cargo clippy --workspace --all-targets -- -D warnings"` | OK 3/3 exit 0; **324 passed** in-log (321 baseline + 3 CLI selftest tests incl. panel R1 zero-token test) (`/var/tmp/opencode/p9/task-gate-workspace.log` pre-fix run 323 + post-fix CLI run) |
+| Desktop gate | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml` + clippy `-D warnings` + fmt | **33 passed** EXIT 0 (21 P8 baseline + packed-paths/selftest/downloader + panel R1 empty-env/bundle-problems tests); clippy clean after `too_many_arguments` allow on `model_dto_for` |
+| CLI `--selftest` real run | `cargo run -q -p inf-cli -- --selftest --models-dir models` | EXIT 0: 4 bundle files `sha256 verified`, `selftest generation: 2 tokens`, `SELFTEST OK` (`cli-selftest-real.log`) |
+| Desktop `--selftest` real run | built `inf-desktop --selftest` (dev models) | EXIT 0, `SELFTEST OK` (`desktop-selftest.log`) |
+| Linux bundles built (22.04 floor) | `bash scripts/build-ubuntu2204.sh` (docker ubuntu:22.04) | EXIT 0: deb 1.65 GiB + AppImage 1.72 GiB in `/var/tmp/opencode/p9/bundle2204/`; checksums `514854cf…` (deb), `f6af6d61…` (AppImage) in `SHA256SUMS-bundle2204.txt`; packaged binary max `GLIBC_2.34` (strings scan) |
+| **Clean-container smoke gate** | `bash scripts/smoke.sh --deb <bundle2204 deb> --appimage <bundle2204 AppImage>` | **SMOKE PASS exit 0** (run 3): install OK, desktop `--selftest` OK (4 bundle files from `/usr/lib/Inf-Pipeline/resources/models`), CLI `--selftest` OK + generation 2 tokens, headless chat `Hello!` 37.91 tok/s container CPU, uninstall OK, AppImage extract + `--selftest` OK (`smoke-run3.log`, also `smoke.log`) |
+| Smoke caught host-glibc defect | run 1 vs host-built .deb | `GLIBC_2.39 not found` on ubuntu:22.04 → FAIL recorded, fixed by 22.04 container build (`smoke-run1.log`); run 2 caught stale host CLI sidecar (`GLIBC_2.44`, cp-order bug in build script) → fixed, run 3 PASS |
+| Schema↔UI coverage + portable regression | `python3 scripts/config-coverage.py`; `bash scripts/portable-smoke.sh` | EXIT 0 both: 52/52 (27 effective/14 stored/10 not-effective/1 headless unchanged); portable PASS from different CWD (`config-coverage.log`, `portable-smoke.log`) |
+| Screenshot gate — founder defects + fixes | Playwright vs vite dev (mock bridge, labelled) `/var/tmp/opencode/p9-shots.py` + `/var/tmp/opencode/p9-fix-shots.py`; vision subagent both rounds | Round 1 ranked defects (S1 FirstRun CTA clipped, invisible settings scrollbar, native checkbox/radio/slider styling; chat void); round 2 all six areas **FIXED, no regressions** (`/var/tmp/opencode/shots/p9-live-*.png`, `p9-fix-*.png`) |
+| Native-window live check | founder ran `tauri dev` then release binary on own screen | Founder-reported defects matched screenshot round 1 exactly; fixes hot-reloaded into the live window. Native captures are browser-preview of the identical frontend (no grim/scrot on this Wayland host) — stated honestly, not claimed as native PNGs |
+| Research-first gate | `docs/research/p9-packaging.md` | Exists, written before P9 UI code; labelled spec/code-derived, not user testing |
+| Scope / holds | `git diff --stat`; NORTH-STAR untouched | No engine/RAG/server logic changes (CLI + desktop + frontend + scripts/CI/docs only); thinking/PDF-DOCX/tiered keys still deferred and badged; no GPU/TTFT/win-install claims |
 
 ## Risks and blockers
 
-- **Panel residuals (non-blocking, recorded):** config tmp filename is
-  pid-only (concurrent same-process writers would collide; unreachable
-  today — sync Tauri commands + single-threaded CLI); registry skip is
-  silent (a later import rewrites user-models.json without bad entries,
-  deliberate); `imported/` prefix construction duplicated in two state.rs
-  sites; `resolve_tokenizer` swallows manifest-read errors into the
-  needs-tokenizer message.
-- **Tiered-key debt (10 not-effective):** repetition_penalty,
-  chat.thinking, rag chunk/query-rewrite/agentic/mmr/contextual knobs,
-  ui.code_theme. Badged in UI with reasons; closing any needs its own
-  engine/desktop gate.
-- **Stored-only keys (14)** round-trip and validate but are not consumed
-  by the desktop runtime (load-time/headless/restart classes).
-- **Mock divergence:** browser-preview mock validates a subset of ranges
-  and imports JSON only (labelled); native Tauri window behaviour for new
-  commands (camelCase args, capture, CSP pack CSS) is unverified until P9.
-- **Qwen3 imports without tokenizer files fail at load** with a specific
-  error by design (no silent wrong-vocab chat).
-- Carried from P7 unchanged: faithfulness stretch (ADR 0019), ask-mode
-  uncancellable in UI honesty terms (backend ask still has no cancel
-  flag), dev-checkout path resolution defaults (portable mode now
-  exe-adjacent-aware; packaged layout still P9).
+- **Windows unverified (pending-founder):** NSIS offline+web exist only
+  as `release.yml` steps (windows-latest). No local Windows build, no
+  install check, `release.yml` never executed on GitHub. First tag (or
+  `workflow_dispatch` + publish) is the first real execution.
+- **Updater client deferred:** signing hooks are env-gated secrets;
+  founder must generate/hold the minisign keypair. Until then releases
+  are unsigned (SmartScreen warning documented, ADR 0006).
+- **Downloader live-network untested:** resume/Range against the HF CDN
+  unverified (200-fallback + hash verify cover correctness; cancel
+  cannot interrupt a blocked read mid-chunk; concurrent same-id
+  downloads share one `.part` — UI serializes).
+- **AppImage on host smoke** ran extracted binary with the host config
+  visible (models correctly resolved from AppImage resources); the
+  in-container deb path is the airtight evidence.
+- **glibc discipline:** any future host-built artifact silently breaks
+  22.04 — build via `build-ubuntu2204.sh` or the 22.04 CI runner only.
+- **Panel residuals** recorded after panel close (see Phase when updated).
 
-## Commits (Session 23)
+## Commits (Session 24)
 
-- `9f43d96` P7 (step 0, founder go-ahead), then P8 in three splits:
-  config core+CLI+schema / desktop binding+import / frontend+docs+state.
-  Models untouched; imported-test GGUF copy lives only in /var/tmp.
+Pending panel close; planned splits: (1) CLI `--selftest` + desktop
+packaged paths/selftest/downloader/bundle config/icons,
+(2) frontend FirstRun repair UI + defect-fix CSS/components,
+(3) packaging scripts + release CI + docs/state.
+Staged model copies and Tauri binaries are gitignored build artifacts.
 
 ## Next actions
 
-1. **P9 Packaging** (fresh session, approval gate): installers, packaged
-   data-dir, native-window screenshots, clean-VM/container smoke.
-2. Tiered-key debt only via own gates (repetition penalty in sampler,
-   token chunk knobs, desktop MMR, thinking channel).
+1. **Founder:** run the Windows checklist when the first CI NSIS exists
+   (install offline + web fresh-profile, first chat, uninstall);
+   generate updater signing keypair into GH secrets when ready.
+2. Trigger a `release.yml` dry-run (workflow_dispatch, publish=false)
+   to prove the matrix end-to-end once P9 commits land on `main`.
+3. **P10 Hardening** (fresh session, approval gate): perf/memory/error
+   UX/accessibility pass, README/docs/demo, tag `v1.0.0` when gates allow.
 
 ## Signposts for the next session
 
-- Plan: `docs/plans/0001-roadmap.md` → P8 section + Session 23 progress paragraph; P9 next
-- Spec: `docs/specs/0001-product-spec.md`; research: `docs/research/p8-customization.md`; ADR 0007 (customization), `docs/CONFIG.md`
-- Last commits: `9f43d96 feat(frontend): P7 Tauri 2 desktop shell (Session 22)`; P8 uncommitted on top (pending panel reruns)
+- Plan: `docs/plans/0001-roadmap.md` → P9 section + Session 24 progress
+  paragraph; spec `docs/specs/0001-product-spec.md`; research
+  `docs/research/p9-packaging.md`; packaging doc `docs/PACKAGING.md`;
+  ADR 0006.
 - Read first: `state/session-state.json`, this file, `docs/activeContext.md`
-- Evidence: `/var/tmp/opencode/p8/` (task-gate-final 321, desktop-gate-final 21, npm-build-final, config-coverage, portable-smoke-final, token-preservation-smoke, gguf-import-chat, smoke), `/var/tmp/opencode/shots/p8-*.png` (14), `/var/tmp/opencode/p8-shots.py`
+- Evidence: `/var/tmp/opencode/p9/` (task-gate-workspace 323,
+  desktop-test-final 31, cli-selftest-real, smoke-run3 PASS,
+  build2204 logs, SHA256SUMS-bundle2204.txt, config-coverage,
+  portable-smoke), `/var/tmp/opencode/p9/bundle2204/` (deb+AppImage),
+  shots `/var/tmp/opencode/shots/p9-live-*.png` + `p9-fix-*.png`

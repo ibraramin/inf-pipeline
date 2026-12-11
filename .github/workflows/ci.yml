@@ -42,6 +42,9 @@ jobs:
           bash -n scripts/fetch-models.sh
           bash -n scripts/gates/task-gate.sh
           bash -n scripts/bench.sh
+          bash -n scripts/smoke.sh
+          bash -n scripts/stage-bundle-models.sh
+          bash -n scripts/build-ubuntu2204.sh
           bash -n scripts/bench-baseline.sh
           bash -n scripts/perf-check.sh
 

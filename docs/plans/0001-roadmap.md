@@ -449,6 +449,32 @@ EXIT 0 (2 tokens from an imported copy), 14 screenshots
 headless chat, uninstall); Windows install checklist passes on the founder's
 laptop; artifacts and checksums published.
 
+**Session 24 progress (2026-12-11):** Linux gate PASSED on 22.04-built
+artifacts — `scripts/smoke.sh` run 3 exit 0 in a clean `ubuntu:22.04`
+container (install, desktop+CLI `--selftest` with all bundle SHA-256
+verified, 2-token headless chat at 37.91 tok/s container CPU, uninstall,
+AppImage extract+selftest). Two caught-and-fixed blockers: host-built
+artifacts require GLIBC_2.39 (fail on 22.04's 2.35) → artifacts must be
+built on ubuntu-22.04 (`scripts/build-ubuntu2204.sh` locally, CI matrix
+`release.yml` remotely; packaged binary ceiling measured GLIBC_2.34);
+resources staged via `scripts/stage-bundle-models.sh` into
+`src-tauri/resources/models/` so installers embed `/usr/lib/Inf-Pipeline/
+resources/models/` instead of `_up_`-mangled escapes. Packaged
+`Paths` resolution replaces the dev-checkout default (writable primary +
+read-only bundled fallback; env/portable precedence preserved, portable
+smoke + config coverage still PASS). First-run verify/repair/download
+shipped (explicit-only, resumable, SHA-verified; research-first doc
+`docs/research/p9-packaging.md`). Founder live-session UI feedback
+(unstyled native controls, settings scroll affordance, FirstRun overflow,
+chat empty state) fixed and vision-verified. **Pending-founder (not
+claimed):** Windows NSIS offline+web are CI-built only — install checklist
+on the founder's laptop outstanding; release workflow authored
+(dry-run/tag, checksums, draft publish, secret-gated signing hooks) but
+not yet executed on GitHub; in-app updater client deferred post-v1.0
+(signing hooks + docs in place, no keypair yet). Artifacts+checksums
+local: `/var/tmp/opencode/p9/bundle2204/` + `SHA256SUMS-bundle2204.txt`
+(deb sha256 `514854cf…`, AppImage `f6af6d61…`).
+
 ### P10 — Hardening and release (S17)
 
 - Performance tuning, memory limits, error UX, logging, accessibility pass.

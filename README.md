@@ -21,7 +21,7 @@ See [`docs/plans/0001-roadmap.md`](docs/plans/0001-roadmap.md).
 | **Engine** | Custom GGUF loader, fused Q4_K/Q6_K/Q5_K/Q4_0/Q8_0 kernels, AVX2+FMA CPU path (AVX-512/NEON deferred until validating hardware), one portable wgpu GPU backend (Vulkan/DX12), KV cache, MTP speculative decoding (gated), OpenAI-compatible server |
 | **RAG** | Structure-aware ingestion, contextual chunks, hybrid dense + BM25 with RRF, reranking, multi-query retrieval, quote-validated citations, local eval harness |
 | **App** | Tauri 2 + React chat: streaming, thinking mode, citations and source inspector, document manager, retrieval debug view, export |
-| **Packaging** | Windows installer + Linux deb/AppImage, offline model bundle, first-run verification, CI release pipeline, clean-machine smoke tests |
+| **Packaging** | CI release pipeline (`release.yml`) building Linux deb/AppImage and Windows NSIS (offline + web) installers with offline model bundle and first-run verification; Linux artifacts smoke-gated locally, Windows installers CI-built only and not yet published/verified — see [`docs/PACKAGING.md`](docs/PACKAGING.md) |
 | **Customization** | Config-first (`config.toml` + schema), model import, personas, theme packs, retrieval knobs, recipes, portable mode |
 
 ## Model targets

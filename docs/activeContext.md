@@ -1,41 +1,41 @@
 # Active context
 
-Updated: 2026-12-11 (Session 23: P8 Customization implemented + panel CLOSED)
+Updated: 2026-12-11 (Session 24: P9 Packaging — Linux gate passed)
 
 ## Current task
 
-**P8 implemented in Session 23.** `inf-config` crate + `inf config` CLI +
-published `docs/config.schema.json`; desktop bound to config.toml as single
-source of truth (hot reload, effective sampling/retrieval/persona/model
-selection, per-conversation overrides); custom GGUF import + registry;
-personas, theme pack `midnight-amber`, recipe `citation-research`,
-keybindings, dev mode, portable mode shipped. Tiered honestly: 27/52 keys
-effective, 14 stored, 10 not-yet-effective (badged), 1 headless. Research
-note `docs/research/p8-customization.md`. P7 committed first (`9f43d96`).
+**P9 Linux packaging implemented in Session 24.** Packaged `Paths`
+resolution (no more dev-checkout default; writable primary + bundled
+fallback), `inf --selftest` + desktop `--selftest`, FirstRun
+verify/repair/download (resumable, SHA-verified, explicit-only), staged
+bundle resources, and .deb/AppImage built inside ubuntu:22.04 with the
+clean-container smoke gate PASS (`scripts/smoke.sh` run 3 exit 0).
+Founder live-session UI feedback fixed + vision-verified. Windows NSIS
+is CI-authored only — founder-laptop checklist pending-founder.
 
 ## Recent decisions
 
-- CONFIG.md v0 defaults canonical; coverage test tiers keys instead of
-  fake-binding ineffective ones (ADR 0007 §2 documented-reason path).
-- Panel round-1 blockers fixed: snippet-free redacted TOML diagnostics,
-  export→import token preservation, ask consumes effective config,
-  atomic config writes, import locking/re-hash.
+- Option A: offline installers primary; web variant downloads models
+  in-app on first run (same downloader as repair). Bundle = manifest set
+  incl. reranker (1.82 GB).
+- Artifacts must be built on ubuntu-22.04 (host glibc 2.39 breaks 22.04;
+  packaged ceiling GLIBC_2.34). `scripts/build-ubuntu2204.sh` locally,
+  `release.yml` matrix in CI.
+- Updater client deferred post-v1.0; signing hooks secret-gated only.
 
 ## In progress
 
-- Nothing. Panel CLOSED (R1/R2 APPROVE_WITH_NOTES reruns, Q1/Q2 APPROVED
-  reruns, fresh APPROVE_WITH_NOTES; zero blockers). Committing P8.
+- Parallel review panel, then P9 commits (3 splits) + EOL.
 
 ## Next
 
-1. P9 Packaging (approval gate): installers, packaged data-dir, native
-   screenshots, clean-VM smoke.
-2. Tiered-key debt only via own gates (repetition penalty, token chunk
-   knobs, desktop MMR, thinking channel).
+1. Founder: Windows laptop checklist after first CI NSIS; release.yml
+   dry-run once P9 is on `main`.
+2. P10 Hardening (approval gate, fresh session).
 
 ## Blockers
 
-- None blocking.
-- Evidence: `/var/tmp/opencode/p8/` (321 root tests, desktop 21, coverage
-  52/52, portable PASS, token-preservation + GGUF smokes), shots/p8-*.png (14),
-  p8-shots.py.
+- None blocking. Windows verification pending-founder (not claimed).
+- Evidence: `/var/tmp/opencode/p9/` (smoke-run3 PASS, 323 workspace,
+  31 desktop, coverage 52/52, portable PASS), bundle2204 artifacts +
+  SHA256SUMS, shots/p9-live-*.png + p9-fix-*.png.
