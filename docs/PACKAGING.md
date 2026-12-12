@@ -18,7 +18,7 @@ installers were alpha.1/alpha.2 only (see Not yet verified).
 |---|---|---|---|
 | Linux `.deb` (app-only) | `ubuntu-22.04` CI runner, or locally in an `ubuntu:22.04` container (`scripts/build-ubuntu2204.sh`) | No — download on first launch | App-only Minerva deb published in draft alpha.7 (29.9 MB, run 48995525389, Hallmark build; alpha.5/alpha.6 drafts deleted superseded) + local container build; bundled-model predecessor smoke-PASSED 2026-12-11 (run 3) |
 | Linux AppImage (app-only) | Same as above | No | Fallback artifact only (see Release process) |
-| Windows NSIS (app-only) | CI only (`windows-latest` in `release.yml`) | No | Alpha.5 app-only published (11.4 MB setup, run 48948872774); Wine retest: install OK, manifest discovered, desktop selftest graceful post-fix. Real-Windows install pending-founder |
+| Windows NSIS (app-only) | CI only (`windows-latest` in `release.yml`) | No | Alpha.7 app-only published (11.4 MB setup, run 48995525389, Hallmark build); Wine retest: install OK, manifest discovered, desktop selftest graceful post-fix. Real-Windows install pending-founder |
 | Model bundle `.tar.zst` | `ubuntu-22.04` deb leg in `release.yml` | — (the models) | Separate optional asset for offline/USB installs; extract into the platform data dir's models folder or a custom `models_dir` |
 
 Checksums for the local Linux build are recorded in

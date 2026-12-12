@@ -158,3 +158,16 @@ kernel project. Alpha.2/alpha.4 drafts deleted superseded; workflow
 artifacts cleaned (7-day retention now). Founder-pending, NOT claimed:
 real-Windows install checklist on alpha.5, updater-client deferral
 approval, GPU bite-bullet acceptance.
+- **Final (alpha.7 + Hallmark rebuild):** ground-up frontend rebuild
+  committed `a7a8812` (features/ architecture, hallmark tokens, tutorial,
+  history intents, picker filter) + R1 fix round `4f58789` (mounted-hidden
+  chat, load guards, truncate persistence, dev-gated debug bundle;
+  backend `truncate_conversation` added, desktop tests 35). Panel:
+  R1 APPROVE_WITH_NOTES, fresh APPROVE_WITH_NOTES, R2/Q1 APPROVED;
+  Q2 final evidence lane pending at this writing. Alpha.7 draft
+  published (run 48995525389; setup 11.4 MB / deb 29.9 MB / AppImage /
+  model tar.zst / SHA256SUMS) and Wine-retested (install OK, manifest
+  found, desktop+CLI selftests graceful exit 1 post stack-fix).
+  Alpha.5/alpha.6 drafts deleted superseded; workflow artifacts 0.
+  Founder-pending (not claimed): real-Windows install on alpha.7,
+  updater-deferral approval, GPU bite-bullet acceptance.
