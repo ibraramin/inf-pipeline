@@ -821,3 +821,9 @@ ours CPU 29.20 tok/s (TTFT 0.684 s), ours wgpu 4.92 tok/s (TTFT
 Stage 2 (attention/GDN/norms) never unlocked. Evidence:
 `/var/tmp/opencode/vulkan-spike/stage1{,b,c}.log`; record:
 `docs/adr/0020-vulkan-gemv-spike-kill.md`.
+
+**Stage-0 addendum (2026-12-12):** faithful shared-memory tiled GEMV
+(R=64, cooperative loads, integer dot per group) measured **22.900 ms/token
+(22.66 GB/s)** median — best of four Vulkan tilings, still KILL vs the
+≤7.5 ms line and under the 50 tok/s total budget (~43.7 tok/s GEMV-only
+implied). Evidence: `/var/tmp/opencode/vulkan-spike/stage0.log`.

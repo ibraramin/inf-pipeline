@@ -6,6 +6,36 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Added (Session 24 wrap-out: rename to Minerva, handbook/tutorial/README)
+
+- Rename/documentation wrap-out: project renamed **Inf-Pipeline → Minerva**
+  (code/binary names still use the old names in places as read; UI redesign
+  with Minerva branding/cyan theme landing in parallel as a follow-up — not
+  yet done at documentation read time, and screenshots in `docs/assets/`
+  show the pre-redesign UI pending refresh).
+- Docs: [`docs/HANDBOOK.md`](docs/HANDBOOK.md) (architecture map, ADR
+  0001–0020 index, evidence philosophy, honest performance table: CPU
+  29.2 tok/s measured, wgpu 4.92 tok/s, llama.cpp comparator 136.7 tok/s —
+  no GPU-speed claim); [`docs/TUTORIAL.md`](docs/TUTORIAL.md) (install,
+  first-run wizard, documents→cited-ask flow, custom GGUF import, config
+  tour, CLI tour, troubleshooting, with unverified items labelled); README
+  rewritten professional/concise under the Minerva name (hero screenshot,
+  accurate features, alpha download pointers, verified quickstart commands,
+  docs index).
+- GPU spike kill recorded (ADR 0020): native-Vulkan GEMV spike KILL across
+  three tilings (best 31.6 ms/token vs ≤7.5 ms kill line); product stays
+  CPU-first, production routing unchanged, no GPU-speed claim.
+- Packaging decoupling documented as the **target state, rolling out with
+  the next alpha**: app-only installers + first-launch SHA-256-verified model
+  download + optional model-bundle release asset. As read at wrap-out
+  time, `.github/workflows/release.yml` had **not** landed the decoupling
+  (still model-bundled offline installers + Windows app-only web installer,
+  no model-bundle asset) — see `docs/PACKAGING.md` for the as-implemented
+  pipeline and verification status (Linux smoke PASSED; Windows install
+  pending-founder).
+- Note: launch video is a planned follow-up, not yet produced at wrap-out
+  time; frontend redesign likewise lands as a follow-up in this cycle.
+
 ### Added (Session 24, P9 Packaging: installers + release pipeline)
 
 - Release pipeline (ADR 0006): `.github/workflows/release.yml` builds on

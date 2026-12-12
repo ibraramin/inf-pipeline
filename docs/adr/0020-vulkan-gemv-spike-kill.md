@@ -68,3 +68,19 @@ Consequences: GPU ≥100 tok/s remains a stretch (ADR 0017 unchanged);
 no NORTH-STAR edit made or needed by this record. Next founder
 decision (post-v1.0): dedicated GPU-kernel project vs CPU-first
 closure of the perf story.
+
+## Addendum (2026-12-12, founder-directed wrap-out item 2)
+
+At the founder's request to target ≥50 tok/s, one further bounded
+round (Stage-0) tested faithful llama-style tiling: shared-memory
+tile (R=64 rows × one superblock column, cooperative loads, integer
+dot per scale group). Result: **22.900 ms/token median, 22.66 GB/s**
+(correctness cos ≥0.999988 unchanged) — best of the four designs and
+still ~3× over the 7.5 ms line; GEMV-only implied ~43.7 tok/s, below
+even the 50 tok/s *total* budget (20 ms). Verdict: KILL stands.
+50 tok/s on the 3050M remains in the queued post-v1.0 GPU kernel
+project (roadmap), whose Stage-0 should start from this shared-tile
+design plus DP4A/coopmat vectorization. Evidence:
+`/var/tmp/opencode/vulkan-spike/stage0.log`. Product guidance
+unchanged: CPU-first (29.20 tok/s measured), `engine.backend=gpu`
+selects the slower wgpu path honestly (4.92 tok/s).

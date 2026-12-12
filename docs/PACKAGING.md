@@ -1,19 +1,25 @@
 # Packaging
 
-How Inf-Pipeline is built, verified, and released (P9, ADR 0006
+How Minerva is built, verified, and released (P9, ADR 0006
 [`docs/adr/0006-packaging.md`](adr/0006-packaging.md)). This document describes
 the pipeline as implemented in `.github/workflows/release.yml` and
-`scripts/{stage-bundle-models,build-ubuntu2204,smoke}.sh`; anything not yet
+`scripts/{build-ubuntu2204,smoke}.sh`; anything not yet
 verified is marked as such — read those markers before publishing an artifact.
+
+**Decoupled (2026-12-12):** installers are app-only (~29 MB .deb);
+models are fetched after first launch by the in-app downloader
+(SHA-256 verified, resumable), or taken from the separate optional
+`Minerva-models-qwen35-08b.tar.zst` release asset. The bundled-model
+installers were alpha.1/alpha.2 only (see Not yet verified).
 
 ## Artifacts
 
 | Artifact | Built by | Models bundled | Status |
 |---|---|---|---|
-| Linux `.deb` | `ubuntu-22.04` CI runner, or locally in an `ubuntu:22.04` container (`scripts/build-ubuntu2204.sh`) | Yes (offline) | Built locally 2026-12-11 and smoke-PASSED (run 3): `/var/tmp/opencode/p9/bundle2204/Inf-Pipeline_0.1.0_amd64.deb` (1,770,109,908 bytes) |
-| Linux AppImage | Same as above | Yes (offline) | Built locally in the same directory, extract+`--selftest` smoke-PASSED: `Inf-Pipeline_0.1.0_amd64.AppImage`. Fallback artifact only (see Release process) |
-| Windows NSIS **offline** | CI only (`windows-latest` in `release.yml`) | Yes | CI-built and published in draft release `v0.1.0-alpha.2` (run 48715492244 success). **Install not yet verified** — founder-laptop checklist pending-founder |
-| Windows NSIS **web** | CI only (`windows-latest`, built with `tauri.web.conf.json` which overrides `bundle.resources` to `[]`) | No — app only (9.7 MB as built) | Same release as above. Install/first-run download unverified pending-founder |
+| Linux `.deb` (app-only) | `ubuntu-22.04` CI runner, or locally in an `ubuntu:22.04` container (`scripts/build-ubuntu2204.sh`) | No — download on first launch | App-only Minerva deb built locally 2026-12-12 (29 MB); bundled-model predecessor smoke-PASSED 2026-12-11 (run 3) |
+| Linux AppImage (app-only) | Same as above | No | Fallback artifact only (see Release process) |
+| Windows NSIS (app-only) | CI only (`windows-latest` in `release.yml`) | No | Alpha.2 (bundled offline + 9.7 MB web) CI-published; app-only successor ships with the next alpha. Install under Wine verified for binaries (see below); real-Windows install pending-founder |
+| Model bundle `.tar.zst` | `ubuntu-22.04` deb leg in `release.yml` | — (the models) | Separate optional asset for offline/USB installs; extract into the platform data dir's models folder or a custom `models_dir` |
 
 Checksums for the local Linux build are recorded in
 `/var/tmp/opencode/p9/SHA256SUMS-bundle2204.txt`; a published release ships a
@@ -26,9 +32,9 @@ The `.deb` (Tauri `deb` bundle from `tauri.conf.json:18-29`) installs:
 
 - `/usr/bin/inf-desktop` — the desktop app (CLI sidecar `inf` ships alongside
   as the `externalBin` `binaries/inf`);
-- bundled models under `/usr/lib/Inf-Pipeline/resources/models/`
-  (chat model, tokenizer, embedder, reranker, `manifest.json` — the
-  `bundle.resources` list);
+- **no bundled models** (`bundle.resources` is empty): the first-run
+  tutorial downloads the manifest bundle into the writable primary models
+  dir, or the user extracts `Minerva-models-qwen35-08b.tar.zst` there;
 - the desktop entry and icons.
 
 At runtime, `resolve_base` in `apps/desktop/src-tauri/src/state.rs` probes
@@ -62,27 +68,26 @@ Artifacts land in `/var/tmp/opencode/p9/bundle2204/` (override with
 
 ## Verifying locally: the smoke gate
 
-`scripts/smoke.sh [--deb PATH] [--appimage PATH]` is the ADR 0006 guardrail:
-in a clean `ubuntu:22.04` container with no dev checkout and no `INF_*`
-overrides it installs the `.deb` with apt (resolving declared dependencies,
-e.g. `libwebkit2gtk-4.1`), runs the installed desktop binary's `--selftest`
-(SHA-256 verification of bundled assets against the packaged manifest),
-runs the CLI `--selftest` and a 2-token headless chat if `/usr/bin/inf`
-shipped, then uninstalls cleanly. With `--appimage` it additionally extracts
-the AppImage on the host and runs its `--selftest`. Exit 0 only if every
-step passes; log defaults to `/var/tmp/opencode/p9/smoke.log`.
+`scripts/smoke.sh [--deb PATH] [--appimage PATH]` is the ADR 0006 guardrail.
+For the app-only `.deb` it: installs in a clean `ubuntu:22.04` container
+(asserting no packaged model manifest ships), fetches the pinned bundle
+inside the container via `scripts/fetch-models.sh` (the scripted equivalent
+of the in-app first-launch download), runs desktop + CLI `--selftest`
+against that directory, runs a 2-token headless chat (`generated ≥1`
+asserted), then uninstalls cleanly. With `--appimage` it additionally
+extracts the AppImage on the host and runs its `--selftest`. Exit 0 only
+if every step passes; log defaults to `/var/tmp/opencode/p9/smoke.log`.
+Limitation: the GUI download click itself is not driven headlessly.
 
-> **Current status (2026-12-11):** smoke run 3 against the final 22.04
-> artifacts **PASSED** (`SMOKE PASS`, exit 0,
-> `/var/tmp/opencode/p9/smoke-run3.log`): clean-container install, desktop
-> and CLI `--selftest` (all bundle SHA-256 verified), 2-token headless
-> chat, clean uninstall, and AppImage extract + `--selftest` all green.
+> **Current status:** bundled-model artifacts smoke-PASSED 2026-12-11
+> (run 3, previous design); app-only smoke redesigned 2026-12-12 —
+> see the session handoff for the run verdict against the Minerva deb.
 
 Selftests: both binaries support `--selftest`. The desktop binary verifies
-bundled assets + config without opening a window or database
-(`state.rs:975-…`, wired in `lib.rs:477-480`); the `inf` CLI selftest also
-exercises generation unless `--skip-generation` is passed (CI uses
-`--skip-generation`).
+model assets + config without opening a window or database (now on a
+spawned 64 MB-stack thread — the Windows main-thread stack overflowed
+under Wine); the `inf` CLI selftest also exercises generation unless
+`--skip-generation` is passed (CI uses `--skip-generation`).
 
 ## Windows
 
@@ -147,9 +152,13 @@ host-built copy in `target/` (`build-ubuntu2204.sh:62-67`).
 
 ## Not yet verified (needs review before first published release)
 
-- Windows NSIS offline + web: CI-built and draft-published
-  (`v0.1.0-alpha.2`, run 48715492244); install checklist on the founder's
-  laptop still pending-founder — builds succeeding is not install proof.
+- Windows installers: alpha.2 (bundled offline + web) CI-published and
+  Wine-tested 2026-12-12 (offline install + `inf.exe` selftest/chat PASS;
+  desktop `--selftest` stack overflow found and fixed in `ffba1d5`,
+  retest on the next alpha). Real-Windows install checklist still
+  pending-founder — Wine binaries running is not install proof on
+  Windows proper, and WebView2 GUI rendering under Wine was only
+  observed alive, not screenshot-verified.
 - Exact maximum `GLIBC_` symbol version required by the packaged 22.04
   binaries measured for the run-3 artifacts: `GLIBC_2.34` (strings scan of
   the packaged desktop binary; the 2.35 container floor is the operative

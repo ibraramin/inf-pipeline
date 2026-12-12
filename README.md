@@ -1,82 +1,112 @@
-# Inf-Pipeline
+# Minerva
 
-**A fully local AI workspace built from scratch — inference engine, RAG, desktop app, installers.**
+**A local AI workspace with a from-scratch Rust inference engine.**
 
-Inf-Pipeline is a portfolio-grade demonstration of the whole LLM pipeline: a
-from-scratch Rust inference engine for current-generation small models, a
-citation-grounded retrieval pipeline, a polished desktop chat interface, and
-one-click Windows/Linux packages. Every performance, quality and parity claim in
-this repository is backed by a reproducible gate — logits against llama.cpp,
-benchmarks against a pinned oracle, and a RAG evaluation harness with a
-committed report.
+Minerva runs small Qwen3/Qwen3.5 models entirely on your machine — chat,
+embedding and reranking through its own GGUF inference engine, plus
+citation-grounded answers over your own documents. No telemetry, no account,
+no cloud round-trip. Every performance, quality and parity claim in this
+repository is backed by a reproducible gate, including the ones that failed.
 
-**Status: Phase 0 (scaffold).** No runnable app yet. The roadmap, specifications
-and gates land first, on purpose; implementation starts in Phase 1.
-See [`docs/plans/0001-roadmap.md`](docs/plans/0001-roadmap.md).
+![Minerva chat](docs/assets/hero-chat.png)
 
-## The four pillars (+ one)
+🎬 [Watch the 30-second tour](docs/assets/minerva-intro.mp4)
 
-| Pillar | What ships |
-|---|---|
-| **Engine** | Custom GGUF loader, fused Q4_K/Q6_K/Q5_K/Q4_0/Q8_0 kernels, AVX2+FMA CPU path (AVX-512/NEON deferred until validating hardware), one portable wgpu GPU backend (Vulkan/DX12), KV cache, MTP speculative decoding (gated), OpenAI-compatible server |
-| **RAG** | Structure-aware ingestion, contextual chunks, hybrid dense + BM25 with RRF, reranking, multi-query retrieval, quote-validated citations, local eval harness |
-| **App** | Tauri 2 + React chat: streaming, thinking mode, citations and source inspector, document manager, retrieval debug view, export |
-| **Packaging** | CI release pipeline (`release.yml`) building Linux deb/AppImage and Windows NSIS (offline + web) installers with offline model bundle and first-run verification; Linux artifacts smoke-gated locally, Windows installers CI-built only and not yet published/verified — see [`docs/PACKAGING.md`](docs/PACKAGING.md) |
-| **Customization** | Config-first (`config.toml` + schema), model import, personas, theme packs, retrieval knobs, recipes, portable mode |
+## Features
 
-## Model targets
+- **From-scratch inference engine** (`inf-engine`): mmap GGUF reader with
+  validated tensor bounds, fused AVX2 quantized kernels (Q4_K/Q5_K/Q6_K/Q4_0/Q8_0),
+  Qwen3 dense and Qwen3.5 hybrid (Gated DeltaNet + attention) runtimes, KV cache,
+  seeded sampling, and a portable wgpu backend kept honest by parity gates.
+- **Citation-grounded RAG** (`inf-rag`): Markdown/text/HTML ingestion,
+  structure-aware chunking, SQLite FTS5 + dense hybrid retrieval with RRF,
+  optional cross-encoder reranking and MMR, mechanically quote-validated
+  citations, and typed abstention when evidence is insufficient.
+- **Desktop app** (Tauri 2 + React): streaming chat, cited Q&A with a source
+  drawer, document manager, retrieval inspector, model manager with SHA-256
+  verification and custom GGUF import, first-run wizard, personas, theme
+  packs and recipes. The engine runs in-process.
+- **OpenAI-compatible server** (`inf-server`): `/v1/chat/completions`
+  (streaming), `/v1/embeddings`, `/v1/rerank`, `/v1/models` — loopback by
+  default, bearer token required for non-loopback binds.
+- **Config-first customisation** (`inf-config`): one typed `config.toml`
+  (validated, schema-published) behind every UI control, CLI flag and server
+  knob, with live/reload/restart tiers and honest "stored vs effective" badges.
+- **CLI** (`inf`): `run`, `embed`, `ingest`, `search`, `ask`, `eval`,
+  `config`, `--selftest`.
 
-- **Chat:** Qwen3.5-0.8B (hybrid Gated DeltaNet + full attention, 262k context,
-  thinking mode, MTP head), Q4_K_M — 532 MB.
-- **Embeddings:** Qwen3-Embedding-0.6B, Q8_0 — 639 MB.
-- **Reranker (optional):** Qwen3-Reranker-0.6B on GPU; fusion/MMR by default on CPU.
-- **Optional:** Qwen3.5-2B for stronger machines.
+## Performance (honest version)
 
-All assets are Apache-2.0. See [`models/manifest.json`](models/manifest.json)
-for pinned sizes and SHA-256 values.
+On the dev machine (Ryzen 7 6800HS), Minerva decodes Qwen3.5-0.8B Q4_K_M at
+**≈29.2 tok/s on CPU**; the wgpu path is parity-correct but slower (≈4.9 tok/s)
+and is not the default. llama.cpp's Vulkan build decodes the same file at
+≈136.7 tok/s — the comparator, not our engine. The GPU gap is documented, not
+hidden: see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) and ADR 0020. There are
+no GPU-speed claims for Minerva.
 
-## Architecture
+## Download & install
 
-```text
-React + Tauri UI ── IPC ── app core ──┬── inf-engine (CPU SIMD / wgpu)
-                                      ├── inf-rag (SQLite FTS5 + vectors)
-                                      └── inf-server (OpenAI-compatible API, optional)
+Draft alpha releases are published to this repository's Releases (alpha
+artifacts, unsigned — expect an OS SmartScreen-style warning). The target
+flow is a small app-only installer plus explicit, SHA-256-verified model
+download on first launch, with an optional offline model bundle; that
+decoupling is **rolling out with the next alpha** — current alphas pair
+model-bundled offline installers with an app-only Windows web installer.
+Artifact list, checksums, smoke-gate status and the pending Windows install
+verification: [`docs/PACKAGING.md`](docs/PACKAGING.md). Start with the
+[TUTORIAL](docs/TUTORIAL.md).
+
+## Quickstart (from source)
+
+```bash
+bash scripts/fetch-models.sh          # pinned models per models/manifest.json (SHA-256 verified)
+cargo test --workspace                # full test gate
+
+# CLI: one chat answer (or: cargo run -p inf-cli -- help)
+cargo run -p inf-cli -- run --model models/Qwen3.5-0.8B-Q4_K_M.gguf \
+  --tokenizer models/Qwen3.5-0.8B-tokenizer.json \
+  --prompt "Explain Rust enums in one paragraph"
+
+# Desktop app (dev): frontend deps, then the Tauri dev command
+cd apps/desktop && npm ci && ./node_modules/.bin/tauri dev
 ```
 
-Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Decisions and their
-evidence: [`docs/adr/`](docs/adr/). Research digest: [`docs/RESEARCH.md`](docs/RESEARCH.md).
+## Documentation
+
+| Doc | What it covers |
+|---|---|
+| [HANDBOOK](docs/HANDBOOK.md) | How Minerva was made: architecture map, ADR index, evidence philosophy, honest performance table |
+| [TUTORIAL](docs/TUTORIAL.md) | Hands-on: install, first run, documents → cited answers, custom GGUF import, config tour, CLI tour, troubleshooting |
+| [PACKAGING](docs/PACKAGING.md) | Installers, checksums, smoke gate, release process, per-artifact verification status |
+| [CONFIG](docs/CONFIG.md) | `config.toml` schema, precedence, reload classes, key reference |
+| [BENCHMARKS](docs/BENCHMARKS.md) | Parity/benchmark methodology and measured results with provenance |
+
+Decisions and their evidence: [`docs/adr/`](docs/adr/). Research notes:
+[`docs/research/`](docs/research/).
 
 ## Repository layout
 
 ```text
-crates/engine     from-scratch inference engine (successor to tiny-infer)
-crates/rag        ingestion, index, retrieval, citations, evaluation
-crates/server     OpenAI-compatible HTTP API
-crates/cli        model fetch, run, serve, bench, eval
-app/              Tauri 2 desktop application (added in Phase 7)
+crates/engine     from-scratch inference engine (GGUF, kernels, runtimes, backends)
+crates/rag        ingestion, hybrid retrieval, citations, evaluation
+crates/server     OpenAI-compatible HTTP API + desktop bridge contract
+crates/config     typed config.toml core (schema, validation, precedence)
+crates/cli        inf: run · embed · ingest · search · ask · eval · config
+apps/desktop      Tauri 2 desktop app (React UI + in-process Rust core)
 models/           manifest + fetch script (weights are never committed)
-docs/             north star, architecture, ADRs, specs, plans, config, benchmarks, audit
-state/            session state and handoff notes (append-only memory)
+docs/             handbook, tutorial, architecture, ADRs, benchmarks, packaging
 ```
 
-## Evidence gates
+## License & attribution
 
-| Gate | Command | Status |
-|---|---|---|
-| Build + tests | `cargo test --workspace` | Phase 0: manifest contract tests |
-| Logit parity vs llama.cpp | `scripts/parity.sh` | Phase 1 |
-| Kernel performance | `cargo bench -p inf-engine` | Phase 2 |
-| RAG quality | `cargo run -p inf-cli -- eval` | Phase 6 |
-| Installer smoke test | `scripts/smoke.sh` | Phase 9 |
+MIT — see [`LICENSE`](LICENSE). The engine is derived in part from
+[tiny-infer](https://github.com/ibraramin/tiny-infer) (MIT, © 2026 Ibrar Amin)
+and its fused AVX2 kernels are ports of llama.cpp (MIT, © The ggml authors);
+model weights/tokenizers are Apache-2.0, pinned by SHA-256 and never committed.
+Full notices: [`THIRD-PARTY.md`](THIRD-PARTY.md).
 
-## Ancestor
+## Contributing
 
-The engine began as [tiny-infer](https://github.com/ibraramin/tiny-infer)
-(MIT, v0.1.0): a CPU-only Qwen2.5 decoder that proved logit parity with
-llama.cpp. This project keeps the parity discipline, fixes the defects found in
-the 2026-12 audit ([PR #2](https://github.com/ibraramin/tiny-infer/pull/2)),
-and grows the scope to a full local AI pipeline.
-
-## License
-
-MIT — see [`LICENSE`](LICENSE) and [`THIRD-PARTY.md`](THIRD-PARTY.md).
+Issues and PRs welcome. Read the [HANDBOOK](docs/HANDBOOK.md) evidence rules
+first: claims need a runnable gate, thresholds live in code, and failed gates
+stay in the record. Run `cargo test --workspace` before submitting.
