@@ -5,9 +5,10 @@ was built in this repository as **Inf-Pipeline** and renamed **Minerva**:
 product/display names, window title and docs say Minerva; crate names
 (`inf-engine` etc.), the `inf-desktop` binary and the Tauri identifier
 (`com.inf-pipeline.desktop`) deliberately keep the old names so existing
-user data/config locations survive the rename. The cyan redesign has
-landed (Session 24 wrap-out); screenshots in `docs/assets/` show it.
-Packaging decoupling has landed and shipped in draft alpha.5
+user data/config locations survive the rename. The Hallmark ground-up
+rebuild has landed (Session 24 wrap-out, superseding the interim cyan
+design); screenshots in `docs/assets/` show the Hallmark UI.
+Packaging decoupling has landed and shipped in draft alpha.6 (Hallmark build; alpha.5 was the interim cyan app-only build)
 (app-only installers + separate model-bundle asset) — see [`PACKAGING.md`](PACKAGING.md)
 for the as-implemented pipeline and verification status.
 

@@ -52,7 +52,7 @@ Draft alpha releases are published to this repository's Releases (alpha
 artifacts, unsigned — expect an OS SmartScreen-style warning). The target
 flow is a small app-only installer plus explicit, SHA-256-verified model
 download on first launch, with an optional offline model bundle; that
-decoupling shipped in draft alpha.5 (2026-12-12): app-only installers
+decoupling shipped in draft alpha.6 (2026-12-12, Hallmark build; alpha.5 was the interim cyan build): app-only installers
 (11 MB Windows setup, 30 MB deb) + separate model-bundle asset; earlier
 alphas bundled models on the offline installers.
 Artifact list, checksums, smoke-gate status and the pending Windows install

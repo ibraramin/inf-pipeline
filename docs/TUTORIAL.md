@@ -2,13 +2,13 @@
 
 A small hands-on tour for a new user, and for a developer-user who wants to
 see how the pieces connect. It describes behaviour in the app ("in the app")
-rather than pixel locations. Screenshots show the current cyan UI.
+rather than pixel locations. Screenshots show the current Hallmark UI.
 
 > **Packaging note (read first).** The install flow is: install the
 > small **app-only** installer, then download the pinned models **on first
 > launch** inside the app (explicit button press only; resumable; SHA-256
 > verified before anything is installed). The decoupling shipped in
-> draft alpha.5 (2026-12-12); earlier alphas bundled models on the
+> draft alpha.5 (2026-12-12) and the Hallmark rebuild in alpha.6; earlier alphas bundled models on the
 > offline installers and had no separate model-bundle asset. Both paths lead to the
 > same first-run wizard below — if your models are already present and
 > verified, the wizard just confirms it. Detail: [`PACKAGING.md`](PACKAGING.md).

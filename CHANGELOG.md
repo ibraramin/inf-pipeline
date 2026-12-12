@@ -11,9 +11,10 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 - Rename/documentation wrap-out: project renamed **Inf-Pipeline → Minerva**
   (product/display names, window title, installer package names; crate
   names, the `inf-desktop` binary and the Tauri identifier deliberately
-  keep the old names so existing user data survives). The cyan frontend
-  redesign and tutorial first-run landed in this cycle; `docs/assets/`
-  screenshots show the new UI.
+  keep the old names so existing user data survives). The frontend was
+  rebuilt ground-up in the Hallmark design (superseding an interim cyan
+design) with tutorial first-run in this cycle; `docs/assets/`
+  screenshots show the Hallmark UI.
 - Docs: [`docs/HANDBOOK.md`](docs/HANDBOOK.md) (architecture map, ADR
   0001–0020 index, evidence philosophy, honest performance table: CPU
   29.2 tok/s measured, wgpu 4.92 tok/s, llama.cpp comparator 136.7 tok/s —
