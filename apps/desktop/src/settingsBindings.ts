@@ -70,7 +70,7 @@ export const DEFAULT_CONFIG: ConfigShape = {
   rerank: { model: "auto", top_n: 40 },
   ui: {
     theme: "dark",
-    accent: "cyan",
+    accent: "ink",
     density: "comfortable",
     font_size: 14,
     code_theme: "github-dark",
@@ -134,7 +134,7 @@ export const SETTINGS_BINDINGS: Binding[] = [
   { key: "rerank.top_n", label: "Reranked pool (top N)", section: "Retrieval", kind: "number", min: 10, max: 100, step: 1, help: "Candidates kept before final selection by top K (10–100).", tier: "effective", reload: "live" },
   // Appearance
   { key: "ui.theme", label: "Theme", section: "Appearance", kind: "select", options: sel("dark", "light", "amoled"), help: "Built-in theme, or a theme pack id from the packs below.", tier: "effective", reload: "live" },
-  { key: "ui.accent", label: "Accent colour", section: "Appearance", kind: "select", options: sel("cyan", "violet", "sky", "amber", "emerald", "rose"), help: "Accent colour for primary buttons and highlights (theme packs override it while active).", tier: "effective", reload: "live" },
+  { key: "ui.accent", label: "Accent colour", section: "Appearance", kind: "select", options: sel("ink", "cyan", "violet", "sky", "amber", "emerald", "rose"), help: "Accent colour for primary buttons and highlights (theme packs override it while active).", tier: "effective", reload: "live" },
   { key: "ui.density", label: "Density", section: "Appearance", kind: "select", options: sel("comfortable", "compact"), help: "Spacing density of the interface.", tier: "effective", reload: "live" },
   { key: "ui.font_size", label: "Font size (px)", section: "Appearance", kind: "slider", min: 9, max: 24, step: 1, help: "Base font size in pixels (9–24).", tier: "effective", reload: "live" },
   { key: "ui.code_theme", label: "Code theme", section: "Appearance", kind: "text", help: "Syntax highlighting theme for code blocks.", tier: "not-effective", reason: "Not yet — no syntax highlighting yet", reload: "live" },

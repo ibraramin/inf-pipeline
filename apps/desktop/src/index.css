@@ -1,50 +1,51 @@
-/* Offline-first: no remote font loading (CSP font-src 'self' blocks it in
-   the native shell anyway). Named families apply when installed locally;
-   system stacks are the fallback. */
+/* Hallmark "Ink" port (design-bakeoff/hallmark): paper + ink hairlines,
+   one teal signal, Epilogue-first type. Offline-first: NO remote fonts —
+   "Epilogue"/"IBM Plex Mono" apply only when locally installed, else the
+   ui-sans-serif/system stack takes over. The prototype's dark remap is
+   bound to the app's html.dark class (App.tsx theme toggle) instead of
+   prefers-color-scheme; the light paper theme is the hallmark-native
+   presentation. Token NAMES stay --min-* so existing components and the
+   theme-pack / ui.accent override layer keep working unchanged. */
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* ── Minerva design system ──────────────────────────────────────────────
-   Deep navy ink + signature cyan. Dark is the showcase theme; light keeps
-   the same structure on a pale icy surface. Tokens flip with .dark on
-   <html> (App.tsx toggles it), so every surface below follows the toggle. */
 :root {
   color-scheme: light;
-  --min-bg: #e9f1f6;
-  --min-bg-glow: #d7ecf5;
-  --min-panel: #ffffff;
-  --min-surface: #f4f9fb;
-  --min-elevated: #ffffff;
-  --min-border: #c3d5e2;
-  --min-border-strong: #9db8cc;
-  --min-text: #0e2233;
-  --min-text-2: #3d556c;
-  --min-text-3: #5b7489;
-  --min-accent: #0891b2;
-  --min-accent-bright: #0e7490;
-  --min-accent-soft: #e0f6fb;
-  --min-accent-ink: #ffffff;
-  --min-shadow: 0 18px 50px -18px rgb(8 47 73 / 0.35);
+  --min-bg: oklch(99.5% 0.003 100);        /* paper */
+  --min-panel: oklch(99.5% 0.003 100);     /* paper */
+  --min-surface: oklch(97% 0.004 100);     /* paper-2 */
+  --min-elevated: oklch(94% 0.006 100);    /* paper-3 */
+  --min-border: oklch(89% 0.004 100);      /* rule */
+  --min-border-strong: oklch(72% 0.002 100);
+  --min-text: oklch(16% 0 0);              /* ink */
+  --min-text-2: oklch(28% 0 0);            /* ink-2 */
+  --min-text-3: oklch(44% 0 0);            /* muted */
+  --min-accent: oklch(50% 0.095 188);      /* teal signal */
+  --min-accent-bright: oklch(50% 0.095 188);
+  --min-accent-soft: oklch(93% 0.05 190);
+  --min-accent-soft-ink: oklch(27% 0.045 190);
+  --min-accent-ink: oklch(99.5% 0.003 100);
+  --min-shadow: 0 20px 40px oklch(20% 0 0 / 0.16);
 }
 
 :root.dark {
   color-scheme: dark;
-  --min-bg: #070d16;
-  --min-bg-glow: #0c2233;
-  --min-panel: #0a141f;
-  --min-surface: #0e1b2c;
-  --min-elevated: #13263c;
-  --min-border: #20384f;
-  --min-border-strong: #2c4b68;
-  --min-text: #e8f2fa;
-  --min-text-2: #aec4d9;
-  --min-text-3: #8fa9c0;
-  --min-accent: #22d3ee;
-  --min-accent-bright: #67e8f9;
-  --min-accent-soft: rgb(34 211 238 / 0.12);
-  --min-accent-ink: #04222e;
-  --min-shadow: 0 24px 60px -20px rgb(0 0 0 / 0.75);
+  --min-bg: oklch(21% 0.004 100);
+  --min-panel: oklch(21% 0.004 100);
+  --min-surface: oklch(25% 0.005 100);
+  --min-elevated: oklch(30% 0.006 100);
+  --min-border: oklch(38% 0.005 100);
+  --min-border-strong: oklch(52% 0.005 100);
+  --min-text: oklch(93% 0.003 100);
+  --min-text-2: oklch(82% 0.004 100);
+  --min-text-3: oklch(70% 0.005 100);
+  --min-accent: oklch(72% 0.11 188);
+  --min-accent-bright: oklch(78% 0.12 188);
+  --min-accent-soft: oklch(32% 0.06 190);
+  --min-accent-soft-ink: oklch(88% 0.05 190);
+  --min-accent-ink: oklch(20% 0.03 190);
+  --min-shadow: 0 20px 40px oklch(12% 0.003 100 / 0.55);
 }
 
 html,
@@ -55,16 +56,26 @@ body,
 
 body {
   @apply antialiased;
-  background:
-    radial-gradient(1100px 520px at 85% -10%, var(--min-bg-glow), transparent 60%),
-    radial-gradient(800px 500px at -10% 110%, rgb(34 211 238 / 0.08), transparent 55%),
-    var(--min-bg);
+  background: var(--min-bg);
   color: var(--min-text);
-  font-family: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  font-family: "Epilogue", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.55;
+  caret-color: var(--min-accent);
 }
 
 .font-display {
-  font-family: "Sora", "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  font-family: "Epilogue", ui-sans-serif, system-ui, sans-serif;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+h1,
+h2,
+h3 {
+  font-family: "Epilogue", ui-sans-serif, system-ui, sans-serif;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1.1;
 }
 
 code,
@@ -74,82 +85,149 @@ kbd,
   font-family: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
 
-/* Visible keyboard focus everywhere — signature cyan ring. */
+::selection {
+  background: var(--min-accent-soft);
+  color: var(--min-accent-soft-ink);
+}
+
+/* Hallmark bordered app frame: the prototype .app carries a 1px ink border;
+   in the full-window app the frame sits around the shell (16px paper margin
+   outside it) rather than at the literal window edge. */
+.app-root {
+  height: calc(100vh - 32px);
+  margin: 16px;
+  border: 1px solid var(--min-text);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--min-panel);
+}
+
+/* Visible keyboard focus everywhere — accent outline (hallmark focus). */
 :focus-visible {
   outline: 2px solid var(--min-accent-bright);
   outline-offset: 2px;
   border-radius: 4px;
 }
 
-/* ── Shared Minerva primitives (used by the redesigned surfaces) ── */
+/* ── Shared primitives, hallmark shapes ──
+   Primary = flat ink pill (prototype .btn); squircle (12px) is reserved
+   for the sidebar New chat button only (App.tsx inline style). */
 .min-card {
-  background: linear-gradient(180deg, var(--min-elevated), var(--min-surface));
-  border: 1px solid var(--min-border);
-  border-radius: 16px;
-  box-shadow: var(--min-shadow);
-}
-.min-input {
-  background: var(--min-surface);
+  background: var(--min-panel);
   border: 1px solid var(--min-border);
   border-radius: 12px;
+}
+.min-input {
+  background: var(--min-panel);
+  border: 1px solid var(--min-border-strong);
+  border-radius: 12px;
   color: var(--min-text);
+  caret-color: var(--min-accent);
 }
 .min-input::placeholder {
   color: var(--min-text-3);
 }
+.min-input:hover {
+  background: var(--min-surface);
+}
 .min-input:focus {
-  border-color: var(--min-accent-bright);
-  box-shadow: 0 0 0 3px rgb(34 211 238 / 0.22);
-  outline: none;
+  border-color: var(--min-accent);
+  outline: 2px solid var(--min-accent);
+  outline-offset: -1px;
 }
 .min-btn-primary {
-  background: linear-gradient(180deg, var(--min-accent-bright), var(--min-accent));
-  color: var(--min-accent-ink);
+  background: var(--min-text);
+  border: 1px solid var(--min-text);
+  color: var(--min-bg);
   font-weight: 600;
-  border-radius: 12px;
-  box-shadow: 0 8px 22px -8px rgb(34 211 238 / 0.65);
-  transition: filter 0.15s ease, transform 0.15s ease;
+  border-radius: 9999px;
+  transition: background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .min-btn-primary:hover:not(:disabled) {
-  filter: brightness(1.1);
+  background: var(--min-text-2);
 }
 .min-btn-primary:active:not(:disabled) {
   transform: translateY(1px);
 }
 .min-btn-primary:disabled {
-  opacity: 0.45;
-  box-shadow: none;
+  opacity: 0.55;
 }
 .min-btn-ghost {
-  background: var(--min-surface);
+  background: var(--min-panel);
   border: 1px solid var(--min-border);
-  color: var(--min-text-2);
-  border-radius: 12px;
-  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  color: var(--min-text);
+  border-radius: 9999px;
+  transition: background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .min-btn-ghost:hover:not(:disabled) {
-  border-color: var(--min-accent-bright);
-  color: var(--min-text);
+  background: var(--min-surface);
 }
 .min-btn-ghost:disabled {
-  opacity: 0.5;
+  opacity: 0.55;
 }
 .min-chip {
-  border: 1px solid var(--min-border);
-  background: var(--min-surface);
+  background: var(--min-elevated);
   color: var(--min-text-2);
   border-radius: 9999px;
-  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  font-weight: 600;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 .min-chip:hover {
-  border-color: var(--min-accent-bright);
-  color: var(--min-accent-bright);
   background: var(--min-accent-soft);
+  color: var(--min-accent-soft-ink);
 }
 
-/* ── Dark navy remap for the long tail of zinc utilities ──
-   Unlayered CSS wins over Tailwind's utility layer, so every existing
-   dark: surface settles onto the navy ramp without renaming classes. */
+/* Hallmark citation affordance (.cite): quiet underlined reference whose
+   text deepens to the accent-soft ink; opening it shows the drawer. */
+.cite-btn {
+  background: transparent;
+  border: 0;
+  color: var(--min-accent-soft-ink);
+  border-radius: 9999px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: var(--min-accent);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.cite-btn:hover {
+  background: var(--min-elevated);
+}
+
+/* Ruled conversation rows (prototype .ruled/.convo). */
+.hm-convo {
+  border-bottom: 1px solid var(--min-border);
+  border-radius: 0;
+  transition: background-color 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.hm-convo:hover {
+  background: var(--min-elevated);
+}
+.hm-nav-item:hover {
+  background: var(--min-elevated);
+}
+
+/* Markdown code/links settle on hallmark tokens. */
+.markdown-body code {
+  background: var(--min-elevated);
+  color: var(--min-text);
+}
+.markdown-body pre {
+  background: var(--min-surface);
+  border: 1px solid var(--min-border);
+}
+.markdown-body pre code {
+  background: transparent;
+  color: var(--min-text);
+}
+.markdown-body a {
+  color: var(--min-accent-soft-ink);
+  text-decoration-color: var(--min-accent);
+}
+
+/* ── Utility remap: the long tail of zinc/cyan utilities settles onto the
+   Ink ramp. Unlayered CSS wins over Tailwind's utility layer. ── */
 .dark .app-root .dark\:bg-zinc-900 {
   background-color: var(--min-surface);
 }
@@ -172,16 +250,9 @@ kbd,
 .dark .app-root .dark\:text-zinc-400 {
   color: var(--min-text-3);
 }
-.dark .app-root input,
-.dark .app-root select,
-.dark .app-root textarea {
-  border-color: var(--min-border);
+.dark .app-root .dark\:text-cyan-300 {
+  color: var(--min-accent-bright);
 }
-.dark .app-root ::placeholder {
-  color: var(--min-text-3);
-}
-
-/* Light surfaces (white cards) get the same navy-ramp border treatment. */
 .app-root .bg-white {
   background-color: var(--min-panel);
 }
@@ -197,8 +268,23 @@ kbd,
 .app-root .text-zinc-500 {
   color: var(--min-text-3);
 }
+/* Remaining raw cyan utilities become ink/teal hallmark roles; the
+   !important pack/accent rules below still win while active. */
+.app-root .bg-cyan-400 {
+  background-color: var(--min-text);
+  color: var(--min-bg);
+}
+.app-root .bg-cyan-50 {
+  background-color: var(--min-accent-soft);
+}
+.dark .app-root .dark\:bg-cyan-950 {
+  background-color: var(--min-accent-soft);
+}
+.app-root .text-cyan-600 {
+  color: var(--min-accent);
+}
 
-/* ── Scrollbars: thin, discoverable, cyan-tinted thumb ── */
+/* ── Scrollbars: thin, muted thumb, accent on hover ── */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--min-border-strong) transparent;
@@ -220,12 +306,12 @@ kbd,
   background-color: var(--min-accent);
 }
 
-/* ── Native controls, coherently cyan ──
-   Checkboxes/radios get an explicit custom appearance (accent-color alone
-   renders brown/grey unchecked boxes on some platforms/themes). Tokens are
-   the Minerva ramp; theme packs override the checked fill below. */
+/* ── Native controls ──
+   Custom checkbox/radio appearance kept from the cyan round, restyled to
+   hallmark tokens: paper field, hairline-strong border, flat accent fill
+   with accent-ink tick when checked. */
 input[type="range"] {
-  accent-color: var(--min-accent-bright);
+  accent-color: var(--min-accent);
 }
 .app-root input[type="checkbox"],
 .app-root input[type="radio"] {
@@ -237,7 +323,7 @@ input[type="range"] {
   flex: none;
   border: 1px solid var(--min-border-strong, #334155);
   border-radius: 4px;
-  background: var(--min-surface, #0f172a);
+  background: var(--min-panel, #fff);
   display: inline-grid;
   place-content: center;
   vertical-align: middle;
@@ -249,16 +335,16 @@ input[type="range"] {
 }
 .app-root input[type="checkbox"]:checked,
 .app-root input[type="radio"]:checked {
-  background: linear-gradient(180deg, var(--min-accent-bright, #22d3ee), var(--min-accent, #0891b2));
-  border-color: transparent;
+  background: var(--min-accent, #0f766e);
+  border-color: var(--min-accent, #0f766e);
 }
 .app-root input[type="checkbox"]:checked::after {
   content: "";
   width: 5px;
   height: 9px;
   margin-bottom: 2px;
-  border-right: 2px solid #04222e;
-  border-bottom: 2px solid #04222e;
+  border-right: 2px solid var(--min-accent-ink, #fff);
+  border-bottom: 2px solid var(--min-accent-ink, #fff);
   transform: rotate(45deg);
 }
 .app-root input[type="radio"]:checked::after {
@@ -266,22 +352,22 @@ input[type="range"] {
   width: 8px;
   height: 8px;
   border-radius: 9999px;
-  background: var(--min-accent-ink, #04222e);
+  background: var(--min-accent-ink, #fff);
 }
 .app-root input[type="checkbox"]:disabled,
 .app-root input[type="radio"]:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-  background: var(--min-elevated, #13263c);
+  background: var(--min-elevated, #e5e5e5);
 }
 .app-root input[type="checkbox"]:disabled:checked,
 .app-root input[type="radio"]:disabled:checked {
-  background: var(--min-border-strong, #334155);
+  background: var(--min-border-strong, #737373);
 }
 input[type="range"]::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 9999px;
-  background-color: var(--min-border-strong);
+  background-color: var(--min-border);
 }
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -290,26 +376,25 @@ input[type="range"]::-webkit-slider-thumb {
   height: 16px;
   margin-top: -5px;
   border-radius: 9999px;
-  border: 2px solid #eaf9fd;
-  background-color: var(--min-accent-bright);
-  box-shadow: 0 0 10px rgb(34 211 238 / 0.55);
+  border: 2px solid var(--min-panel);
+  background-color: var(--min-accent);
 }
 input[type="range"]::-moz-range-track {
   height: 6px;
   border-radius: 9999px;
-  background-color: var(--min-border-strong);
+  background-color: var(--min-border);
 }
 input[type="range"]::-moz-range-thumb {
   width: 12px;
   height: 12px;
   border-radius: 9999px;
-  border: 2px solid #eaf9fd;
-  background-color: var(--min-accent-bright);
+  border: 2px solid var(--min-panel);
+  background-color: var(--min-accent);
 }
 select {
   appearance: none;
   padding-right: 2rem !important;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2322d3ee' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23737373' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 0.5rem center;
   background-size: 12px;
@@ -370,10 +455,8 @@ select {
 .accent-driven input[type="range"] {
   accent-color: var(--inf-accent);
 }
-.accent-driven input[type="checkbox"]:checked,
-.accent-driven input[type="radio"]:checked {
-  background: var(--inf-accent);
-}
+/* Checked boxes/radios stay on the hallmark teal token even when the
+   accent setting repaints primary buttons (accent-driven above). */
 
 .density-compact .chat-scroll {
   padding-top: 0.5rem;
@@ -397,7 +480,7 @@ select {
   }
 }
 
-/* One orchestrated entrance for the tutorial + chat hero. */
+/* One quiet entrance for the tutorial + chat hero. */
 @keyframes min-rise {
   from {
     opacity: 0;
@@ -409,7 +492,7 @@ select {
   }
 }
 .min-rise {
-  animation: min-rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: min-rise 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .min-rise-1 {
   animation-delay: 0.06s;

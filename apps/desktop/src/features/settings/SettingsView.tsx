@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { BadgeCheck, BadgeX, Loader2, ShieldCheck, Upload } from "lucide-react";
-import { backend } from "../bridge";
+import { Loader2 } from "lucide-react";
+import { backend } from "../../bridge";
 import {
   DEFAULT_CONFIG,
   KEYBINDING_ACTIONS,
@@ -9,15 +9,11 @@ import {
   getDotted,
   parseChord,
   type Binding,
-} from "../settingsBindings";
-import { isChatCapableModel, modelRoleLabel } from "../types";
-import type {
-  ConfigDto,
-  ModelDto,
-  PersonaDto,
-  RecipeListDto,
-  ThemePackDto,
-} from "../types";
+} from "../../settingsBindings";
+import { isChatCapableModel as isChatCapable } from "../../types";
+import type { ConfigDto, ModelDto, PersonaDto, RecipeListDto, ThemePackDto } from "../../types";
+import { Btn } from "../../components/ui";
+import { ModelManager } from "../models/ModelManager";
 
 interface Props {
   settings: Record<string, string>;
@@ -72,15 +68,8 @@ const RELOAD_LABEL: Record<Binding["reload"], string> = {
   restart: "Next launch",
 };
 
-function mb(bytes: number | null): string {
-  return bytes === null ? "—" : `${(bytes / 1_000_000).toFixed(0)} MB`;
-}
-
 function slugify(name: string): string {
-  const s = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  const s = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return s || "persona";
 }
 
@@ -89,6 +78,8 @@ function fmtVal(v: unknown): string {
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);
 }
+
+type Option = { value: string; label: string; disabled?: boolean };
 
 export function SettingsView({
   config,
@@ -153,19 +144,11 @@ export function SettingsView({
   useEffect(() => {
     void refreshModels();
     void refreshPersonas();
-    backend
-      .listThemePacks()
-      .then((dto) => {
-        setPacks(dto.packs);
-        setPackWarnings(dto.warnings);
-      })
-      .catch(() => {
-        /* theme rows still work with built-ins */
-      });
-    backend
-      .listRecipes()
-      .then(setRecipes)
-      .catch((e) => setRecipeError(String(e)));
+    backend.listThemePacks().then((dto) => {
+      setPacks(dto.packs);
+      setPackWarnings(dto.warnings);
+    }).catch(() => {});
+    backend.listRecipes().then(setRecipes).catch((e) => setRecipeError(String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -234,11 +217,20 @@ export function SettingsView({
     }
   }
 
+  function download(filename: string, text: string, type: string) {
+    const blob = new Blob([text], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   async function exportSettings() {
     setError(null);
     try {
-      const text = await backend.exportConfig();
-      download("minerva-config.toml", text, "text/toml");
+      download("minerva-config.toml", await backend.exportConfig(), "text/toml");
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     }
@@ -247,8 +239,7 @@ export function SettingsView({
   async function importSettingsFile(file: File) {
     setError(null);
     try {
-      const text = await file.text();
-      const dto = await backend.importConfig(text, mergeImport);
+      const dto = await backend.importConfig(await file.text(), mergeImport);
       onConfigChange(dto);
     } catch (e) {
       setError(
@@ -263,11 +254,7 @@ export function SettingsView({
     if (redacted.server.auth_token && redacted.server.auth_token !== "***") {
       redacted.server.auth_token = "***";
     }
-    const bundle = {
-      config: redacted,
-      models: models ?? [],
-      exportedAt: new Date().toISOString(),
-    };
+    const bundle = { config: redacted, models: models ?? [], exportedAt: new Date().toISOString() };
     try {
       await navigator.clipboard.writeText(JSON.stringify(bundle, null, 2));
       setCopiedDebug(true);
@@ -277,28 +264,16 @@ export function SettingsView({
     }
   }
 
-  function download(filename: string, text: string, type: string) {
-    const blob = new Blob([text], { type });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  const dynamicOptions = (b: Binding): { value: string; label: string; disabled?: boolean }[] | undefined => {
+  const dynamicOptions = (b: Binding): Option[] | undefined => {
     if (b.key === "models.default" && models) {
-      const opts: { value: string; label: string; disabled?: boolean }[] = models.filter(isChatCapableModel).map((m) => ({
+      const opts: Option[] = models.filter(isChatCapable).map((m) => ({
         value: m.id,
         label: m.imported ? `${m.id} · your GGUF` : m.id,
       }));
       const cur = String(getDotted(cfg, b.key) ?? "");
       if (cur && !opts.some((o) => o.value === cur)) {
-        // Legacy/current default that is not a chat model: shown for context
-        // but DISABLED — never selectable through the generic commit (R1).
         const curModel = models.find((m) => m.id === cur);
-        const chatCapable = curModel ? isChatCapableModel(curModel) : false;
+        const chatCapable = curModel ? isChatCapable(curModel) : false;
         opts.unshift({
           value: cur,
           label: chatCapable ? cur : `${cur} (not a chat model)`,
@@ -314,7 +289,7 @@ export function SettingsView({
       return opts;
     }
     if (b.key === "ui.theme") {
-      const opts = [...(b.options ?? [])];
+      const opts: Option[] = [...(b.options ?? [])];
       for (const p of packs) {
         if (!opts.some((o) => o.value === p.id)) opts.push({ value: p.id, label: `${p.name} (pack)` });
       }
@@ -331,16 +306,15 @@ export function SettingsView({
           b.key.toLowerCase().includes(search.trim().toLowerCase()),
       )
     : [];
-
   const sectionBindings = SETTINGS_BINDINGS.filter((b) => b.section === section);
 
   function renderBinding(b: Binding) {
     if (!cfg) return null;
     if (b.key === "ui.keybindings") {
       return (
-        <div key={b.key} className="settings-row rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+        <div key={b.key} className="settings-row min-card p-3.5">
           <BindingHead b={b} cfg={cfg} />
-          <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">
+          <p className="mt-1 text-sm" style={{ color: "var(--min-text-2)" }}>
             Shortcuts are managed in the Keybindings section.
           </p>
         </div>
@@ -348,9 +322,9 @@ export function SettingsView({
     }
     if (b.key === "models.overrides") {
       return (
-        <div key={b.key} className="settings-row rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+        <div key={b.key} className="settings-row min-card p-3.5">
           <BindingHead b={b} cfg={cfg} />
-          <p className="mt-1 rounded bg-zinc-50 px-2 py-1 text-xs text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-300">
+          <p className="mt-1 rounded-lg px-2 py-1 text-xs" style={{ background: "var(--min-surface)", color: "var(--min-text-2)" }}>
             Per-model overrides are stored in the settings file (models.overrides) in config.toml.
             Stored in the settings file; not applied yet.
           </p>
@@ -359,71 +333,58 @@ export function SettingsView({
     }
     if (b.key === "schema_version") {
       return (
-        <div key={b.key} className="settings-row flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+        <div key={b.key} className="settings-row min-card flex flex-wrap items-center gap-2 p-3.5">
           <BindingHead b={b} cfg={cfg} />
           <span className="ml-auto font-mono text-sm">{fmtVal(getDotted(cfg, b.key))}</span>
         </div>
       );
     }
-    return (
-      <BindingRow
-        key={b.key}
-        b={b}
-        cfg={cfg}
-        options={dynamicOptions(b)}
-        onSet={onSet}
-      />
-    );
+    return <BindingRow key={b.key} b={b} cfg={cfg} options={dynamicOptions(b)} onSet={onSet} />;
   }
 
   function footer(sectionId: Section) {
     const resets = SECTION_RESETS[sectionId] ?? [];
     if (resets.length === 0) return null;
     return (
-      <div className="mt-4 flex flex-wrap gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+      <div className="mt-4 flex flex-wrap gap-2 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
         {resets.map((r) => (
-          <button
-            key={r.backend}
-            onClick={() => void onResetSection(r.backend)}
-            className="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700"
-          >
+          <Btn key={r.backend} onClick={() => void onResetSection(r.backend)} className="px-3 py-1.5 text-xs">
             {r.label}
-          </button>
+          </Btn>
         ))}
       </div>
     );
   }
 
   const pendingPack = packs.find((p) => p.id === pendingPackId) ?? null;
+  const inputCls = "min-input px-2.5 py-1.5 text-sm";
 
   return (
-    <div className="mx-auto w-full max-w-6xl p-5">
-      <h2 className="font-display text-2xl font-bold tracking-tight">Settings</h2>
-      <div className="mt-2 h-1 w-16 rounded-full" style={{ background: "linear-gradient(90deg,#22d3ee,#0891b2)" }} />
-      <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+    <div className="mx-auto w-full max-w-6xl p-6">
+      <h2 className="font-display text-2xl font-bold">Settings</h2>
+      <div className="mt-2 h-px w-16" style={{ background: "var(--min-text)" }} />
+      <p className="mt-2 text-xs" style={{ color: "var(--min-text-3)" }}>
         Backend:{" "}
-        {backend.kind === "tauri"
-          ? "desktop core (engine in-process)"
-          : "browser preview (mock bridge — for UI review and screenshots only)"}
-        . “Saved” / “Not yet” badges mean the value is stored but not yet effective — see each row.
+        {backend.kind === "tauri" ? "desktop core (engine in-process)" : "browser preview (mock bridge — for UI review and screenshots only)"}.{" "}
+        “Saved” / “Not yet” badges mean the value is stored but not yet effective — see each row.
       </p>
 
       {error && (
-        <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
+        <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
           <span>{error}</span>
-          <button onClick={() => setError(null)} className="shrink-0 rounded px-1.5 py-0.5 font-medium hover:bg-red-100 dark:hover:bg-red-900">Dismiss</button>
+          <button onClick={() => setError(null)} className="shrink-0 rounded-full px-2 py-0.5 font-medium hover:bg-red-100 dark:hover:bg-red-900">Dismiss</button>
         </div>
       )}
       {config?.diagnostics && diagDismissedGen !== config.generation && (
-        <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
+        <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
           <span>Settings file diagnostic: {config.diagnostics}</span>
-          <button onClick={() => setDiagDismissedGen(config.generation)} className="shrink-0 rounded px-1.5 py-0.5 font-medium hover:bg-amber-100 dark:hover:bg-amber-900">Dismiss</button>
+          <button onClick={() => setDiagDismissedGen(config.generation)} className="shrink-0 rounded-full px-2 py-0.5 font-medium hover:bg-amber-100 dark:hover:bg-amber-900">Dismiss</button>
         </div>
       )}
 
-      <div className="mt-4 flex flex-col gap-4 md:flex-row">
+      <div className="mt-5 flex flex-col gap-5 md:flex-row">
         <div className="shrink-0 self-start md:sticky md:top-4 md:w-52">
-          <label className="block text-xs font-medium text-zinc-500 uppercase dark:text-zinc-400">
+          <label className="block text-xs font-semibold uppercase" style={{ color: "var(--min-text-3)" }}>
             Search settings
             <input
               value={search}
@@ -432,132 +393,75 @@ export function SettingsView({
               className="min-input mt-1 w-full px-3 py-2 text-sm normal-case"
             />
           </label>
-          <nav className="mt-3 flex flex-row flex-wrap gap-1 md:flex-col" aria-label="Settings sections">
-            {SECTIONS.map((s) => (
-              <button
-                key={s}
-                onClick={() => setSection(s)}
-                aria-current={!searching && section === s ? "page" : undefined}
-                className={`rounded-lg px-2.5 py-1.5 text-left text-sm ${
-                  !searching && section === s
-                    ? "bg-cyan-400 text-slate-950 font-semibold shadow-lg shadow-cyan-500/20"
-                    : "min-btn-ghost font-medium"
-                }`}
-              >
-                {s}
-              </button>
-            ))}
+          <nav className="mt-3 flex flex-row flex-wrap gap-1.5 md:flex-col" aria-label="Settings sections">
+            {SECTIONS.map((s) => {
+              const active = !searching && section === s;
+              return (
+                <button
+                  key={s}
+                  onClick={() => setSection(s)}
+                  aria-current={active ? "page" : undefined}
+                  className="rounded-full px-3 py-1.5 text-left text-sm font-medium transition-colors"
+                  style={
+                    active
+                      ? { background: "var(--min-text)", color: "var(--min-bg)", fontWeight: 600 }
+                      : { background: "var(--min-panel)", border: "1px solid var(--min-border)", color: "var(--min-text-2)" }
+                  }
+                >
+                  {s}
+                </button>
+              );
+            })}
           </nav>
         </div>
 
         <div className="min-w-0 flex-1">
           {!cfg ? (
-            <p className="flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
+            <p className="flex items-center gap-2 text-sm" style={{ color: "var(--min-text-3)" }}>
               <Loader2 size={15} className="animate-spin" /> Loading settings…
             </p>
           ) : searching ? (
             <section className="min-card p-5">
-              <h3 className="text-sm font-semibold">Search results</h3>
+              <h3 className="font-display text-sm font-bold">Search results</h3>
               <div className="mt-3 space-y-3">
-                {searchBindings.length === 0 && <p className="text-sm text-zinc-500 dark:text-zinc-400">No settings match “{search}”.</p>}
+                {searchBindings.length === 0 && <p className="text-sm" style={{ color: "var(--min-text-3)" }}>No settings match “{search}”.</p>}
                 {searchBindings.map(renderBinding)}
               </div>
             </section>
           ) : section === "Engine & models" ? (
             <section className="min-card p-5">
-              <h3 className="text-sm font-semibold">Model &amp; engine</h3>
+              <h3 className="font-display text-sm font-bold">Model &amp; engine</h3>
               <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
               {footer(section)}
-              <div className="mt-6 border-t border-zinc-100 pt-4 dark:border-zinc-800">
-                <div
-                  className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl p-4"
-                  style={{
-                    background: "linear-gradient(135deg, rgb(34 211 238 / 0.16), rgb(8 145 178 / 0.06))",
-                    border: "1px solid var(--min-accent-bright)",
-                  }}
-                >
-                  <div className="min-w-56 flex-1">
-                    <div className="font-display text-sm font-bold">Use your own GGUF</div>
-                    <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--min-text-2)" }}>
-                      Bring any GGUF model file — it appears below with a “your GGUF” badge
-                      and in the chat model picker.
-                    </p>
-                  </div>
-                  <button onClick={() => void importModel()} disabled={importingModel} className="min-btn-primary flex items-center gap-1.5 px-4 py-2.5 text-sm disabled:opacity-50">
-                    <Upload size={15} /> {importingModel ? "Importing…" : "Import GGUF…"}
-                  </button>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold">Models on this machine</h4>
-                  <span className="flex gap-2">
-                    <button onClick={verify} disabled={verifying} className="flex items-center gap-1.5 rounded-lg bg-cyan-400 px-3 py-1.5 text-sm font-semibold text-slate-950 disabled:opacity-50">
-                      {verifying ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />} Verify all (SHA-256)
-                    </button>
-                  </span>
-                </div>
-                {modelsError && (
-                  <p className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
-                    Could not read the model manifest: {modelsError}
-                  </p>
-                )}
-                {models === null ? (
-                  <p className="mt-3 flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400"><Loader2 size={15} className="animate-spin" /> Checking models…</p>
-                ) : (
-                  <table className="mt-3 w-full text-left text-sm">
-                    <tbody>
-                      {models.map((m) => (
-                        <tr key={m.id} className="border-t border-zinc-100 dark:border-zinc-800">
-                          <td className="py-2 pr-3">
-                            <div className="font-medium">
-                              {m.id}{" "}
-                              {m.imported && <span className="rounded-full bg-cyan-100 px-1.5 py-0.5 text-[10px] font-medium text-cyan-800 dark:bg-cyan-950 dark:text-cyan-300">your GGUF</span>}
-                              {!isChatCapableModel(m) && (
-                                <span className="rounded-full bg-zinc-200 px-1.5 py-0.5 text-[10px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                                  {modelRoleLabel(m) ?? "not a chat model"} · not for chat
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-xs text-zinc-600 dark:text-zinc-400">{m.file_name} · {mb(m.size_bytes)}</div>
-                          </td>
-                          <td className="py-2 text-right">
-                            {!m.present ? (
-                              <span className="text-amber-700 dark:text-amber-400">missing</span>
-                            ) : m.verified === true ? (
-                              <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400"><BadgeCheck size={15} /> verified</span>
-                            ) : m.verified === false ? (
-                              <span className="inline-flex items-center gap-1 text-red-700 dark:text-red-300"><BadgeX size={15} /> mismatch</span>
-                            ) : (
-                              <span className="text-zinc-500 dark:text-zinc-400">present · not checked</span>
-                            )}
-                            {cfg.models.default !== m.id && isChatCapableModel(m) && (
-                              <button onClick={() => void onSet("models.default", m.id)} className="ml-2 rounded border border-zinc-300 px-2 py-0.5 text-xs dark:border-zinc-700">Use</button>
-                            )}
-                            {cfg.models.default === m.id && <span className="ml-2 text-xs text-zinc-500 dark:text-zinc-400">current</span>}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
+              <ModelManager
+                models={models}
+                modelsError={modelsError}
+                verifying={verifying}
+                importing={importingModel}
+                currentDefault={cfg.models.default}
+                onVerify={() => void verify()}
+                onImport={() => void importModel()}
+                onUseDefault={(id) => void onSet("models.default", id)}
+                onModelsRepaired={() => void verify()}
+              />
             </section>
           ) : section === "Personas" ? (
             <section className="min-card p-5">
-              <h3 className="text-sm font-semibold">Personas</h3>
+              <h3 className="font-display text-sm font-bold">Personas</h3>
               <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
-              <div className="mt-6 border-t border-zinc-100 pt-4 dark:border-zinc-800">
+              <div className="mt-6 pt-4" style={{ borderTop: "1px solid var(--min-border)" }}>
                 <div className="flex items-center justify-between">
-                  <h4 className="text-sm font-semibold">Manage personas</h4>
-                  <button
+                  <h4 className="font-display text-sm font-bold">Manage personas</h4>
+                  <Btn
                     onClick={() => {
                       setPersonaIsNew(true);
                       setPersonaSel(null);
                       setPersonaForm({ id: "", name: "", system_prompt: "" });
                     }}
-                    className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700"
+                    className="px-3 py-1.5 text-sm"
                   >
                     New persona
-                  </button>
+                  </Btn>
                 </div>
                 {personaWarnings.map((w) => (
                   <p key={w} className="mt-2 text-xs text-amber-700 dark:text-amber-400">{w}</p>
@@ -571,17 +475,18 @@ export function SettingsView({
                           setPersonaIsNew(false);
                           setPersonaForm({ ...p });
                         }}
-                        className={`w-full rounded-lg px-3 py-1.5 text-left text-sm ${personaSel === p.id ? "bg-cyan-50 dark:bg-cyan-950" : "hover:bg-zinc-50 dark:hover:bg-zinc-800"}`}
+                        className="w-full rounded-xl px-3 py-1.5 text-left text-sm transition-colors hover:bg-[var(--min-elevated)]"
+                        style={personaSel === p.id ? { background: "var(--min-accent-soft)" } : undefined}
                       >
-                        <span className="font-medium">{p.name}</span>{" "}
-                        <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">({p.id})</span>
-                        {cfg.personas.default === p.id && <span className="ml-2 text-xs text-zinc-500 dark:text-zinc-400">default</span>}
+                        <span className="font-semibold">{p.name}</span>{" "}
+                        <span className="font-mono text-xs" style={{ color: "var(--min-text-3)" }}>({p.id})</span>
+                        {cfg.personas.default === p.id && <span className="ml-2 text-xs" style={{ color: "var(--min-text-3)" }}>default</span>}
                       </button>
                     </li>
                   ))}
                 </ul>
                 <div className="mt-4 space-y-3">
-                  <label className="block text-xs font-medium text-zinc-500 uppercase dark:text-zinc-400">
+                  <label className="block text-xs font-semibold uppercase" style={{ color: "var(--min-text-3)" }}>
                     Name
                     <input
                       value={personaForm.name}
@@ -592,17 +497,17 @@ export function SettingsView({
                       className="min-input mt-1 w-full px-3 py-2 text-sm normal-case"
                     />
                   </label>
-                  <label className="block text-xs font-medium text-zinc-500 uppercase dark:text-zinc-400">
+                  <label className="block text-xs font-semibold uppercase" style={{ color: "var(--min-text-3)" }}>
                     Persona id
                     <input
                       value={personaForm.id}
                       disabled={!personaIsNew}
                       onChange={(e) => setPersonaForm((f) => ({ ...f, id: e.target.value }))}
-                      className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-sm normal-case disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-900"
+                      className="min-input mt-1 w-full px-3 py-2 font-mono text-sm normal-case disabled:opacity-60"
                     />
                   </label>
                   <details>
-                    <summary className="cursor-pointer text-sm font-medium">Instructions this persona gives the model (system prompt)</summary>
+                    <summary className="cursor-pointer text-sm font-semibold">Instructions this persona gives the model (system prompt)</summary>
                     <textarea
                       value={personaForm.system_prompt}
                       onChange={(e) => setPersonaForm((f) => ({ ...f, system_prompt: e.target.value }))}
@@ -610,72 +515,72 @@ export function SettingsView({
                       className="min-input mt-2 w-full px-3 py-2 text-sm"
                     />
                   </details>
-                  <button onClick={() => void savePersonaForm()} className="rounded-lg bg-cyan-400 px-3 py-1.5 text-sm font-semibold text-slate-950">
+                  <Btn variant="primary" onClick={() => void savePersonaForm()} className="px-3 py-1.5 text-sm">
                     Save persona
-                  </button>
+                  </Btn>
                 </div>
               </div>
               {footer(section)}
             </section>
           ) : section === "Retrieval" ? (
             <section className="min-card p-5">
-              <h3 className="text-sm font-semibold">Documents &amp; retrieval</h3>
-              <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+              <h3 className="font-display text-sm font-bold">Documents &amp; retrieval</h3>
+              <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>
                 Plain labels first; exact terms and keys are kept in each row’s “Explain this”. The
                 reranker model needs a reload; chunk knobs below are not yet effective (see badges).
               </p>
               <details className="mt-3">
-                <summary className="cursor-pointer text-sm font-medium">Advanced retrieval</summary>
+                <summary className="cursor-pointer text-sm font-semibold">Advanced retrieval</summary>
                 <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
               </details>
               {footer(section)}
             </section>
           ) : section === "Appearance" ? (
             <section className="min-card p-5">
-              <h3 className="text-sm font-semibold">Appearance</h3>
+              <h3 className="font-display text-sm font-bold">Appearance</h3>
               <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
-              <div className="mt-6 border-t border-zinc-100 pt-4 dark:border-zinc-800">
-                <h4 className="text-sm font-semibold">Theme packs</h4>
+              <div className="mt-6 pt-4" style={{ borderTop: "1px solid var(--min-border)" }}>
+                <h4 className="font-display text-sm font-bold">Theme packs</h4>
                 {packWarnings.map((w) => (
                   <p key={w} className="mt-2 text-xs text-amber-700 dark:text-amber-400">{w}</p>
                 ))}
-                {packs.length === 0 && <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">No theme packs found.</p>}
+                {packs.length === 0 && <p className="mt-2 text-sm" style={{ color: "var(--min-text-3)" }}>No theme packs found.</p>}
                 <ul className="mt-3 space-y-2">
                   {packs.map((p) => (
-                    <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
-                      <span className="text-sm font-medium">{p.name}</span>
-                      <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">{p.id}</span>
-                      {cfg.ui.theme === p.id && <span className="text-xs text-zinc-500 dark:text-zinc-400">in use</span>}
-                      <button onClick={() => setPendingPackId(p.id)} className="ml-auto rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700">Preview</button>
+                    <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-xl p-2.5" style={{ border: "1px solid var(--min-border)" }}>
+                      <span className="text-sm font-semibold">{p.name}</span>
+                      <span className="font-mono text-xs" style={{ color: "var(--min-text-3)" }}>{p.id}</span>
+                      {cfg.ui.theme === p.id && <span className="text-xs" style={{ color: "var(--min-text-3)" }}>in use</span>}
+                      <Btn onClick={() => setPendingPackId(p.id)} className="ml-auto px-2 py-1 text-xs">Preview</Btn>
                     </li>
                   ))}
                 </ul>
                 {pendingPack ? (
-                  <div className="mt-4 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+                  <div className="min-card mt-4 p-3.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold">Preview: {pendingPack.name}</span>
+                      <span className="text-sm font-bold">Preview: {pendingPack.name}</span>
                       {pendingPack.id === cfg.ui.theme ? (
-                        <span className="text-xs text-zinc-500 dark:text-zinc-400">in use</span>
+                        <span className="text-xs" style={{ color: "var(--min-text-3)" }}>in use</span>
                       ) : (
-                        <button onClick={() => void onSet("ui.theme", pendingPack.id)} className="rounded-lg bg-cyan-400 px-3 py-1.5 text-sm font-semibold text-slate-950">Use this pack</button>
+                        <Btn variant="primary" onClick={() => void onSet("ui.theme", pendingPack.id)} className="px-3 py-1.5 text-sm">Use this pack</Btn>
                       )}
-                      <button onClick={() => setPendingPackId(null)} className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700">Cancel preview</button>
+                      <Btn onClick={() => setPendingPackId(null)} className="px-2 py-1 text-xs">Cancel preview</Btn>
                     </div>
-                    <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Preview only — “Use this pack” applies it by setting ui.theme.</p>
+                    <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>Preview only — “Use this pack” applies it by setting ui.theme.</p>
                     <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
                       {Object.entries(pendingPack.tokens).map(([name, value]) => (
-                        <div key={name} className="flex items-center gap-2 rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
-                          <span className="h-6 w-6 shrink-0 rounded border border-zinc-300" style={{ background: value }} />
+                        <div key={name} className="flex items-center gap-2 rounded-xl p-2" style={{ border: "1px solid var(--min-border)" }}>
+                          <span className="h-6 w-6 shrink-0 rounded border" style={{ background: value, borderColor: "var(--min-border-strong)" }} />
                           <span className="min-w-0">
                             <span className="block truncate font-mono text-[11px]">{name}</span>
-                            <span className="block truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">{value}</span>
+                            <span className="block truncate font-mono text-[11px]" style={{ color: "var(--min-text-3)" }}>{value}</span>
                           </span>
                         </div>
                       ))}
                     </div>
                     <details className="mt-3">
-                      <summary className="cursor-pointer text-xs font-medium">Pack CSS</summary>
-                      <pre className="mt-1 overflow-x-auto rounded bg-zinc-50 p-2 text-xs dark:bg-zinc-800/60">{pendingPack.css ?? "(none)"}</pre>
+                      <summary className="cursor-pointer text-xs font-semibold">Pack CSS</summary>
+                      <pre className="mt-1 overflow-x-auto rounded-xl p-2 text-xs" style={{ background: "var(--min-surface)" }}>{pendingPack.css ?? "(none)"}</pre>
                     </details>
                   </div>
                 ) : null}
@@ -684,8 +589,8 @@ export function SettingsView({
             </section>
           ) : section === "Keybindings" ? (
             <section className="min-card p-5">
-              <h3 className="text-sm font-semibold">Keybindings</h3>
-              <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+              <h3 className="font-display text-sm font-bold">Keybindings</h3>
+              <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>
                 Click Capture, then press a combination — or type the exact chord (e.g. Ctrl+N).
                 Conflicts block saving and name both actions.
               </p>
@@ -702,55 +607,55 @@ export function SettingsView({
                   />
                 ))}
               </div>
-              <div className="mt-4 flex flex-wrap gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
-                <button onClick={() => void onResetSection("ui.keybindings")} className="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700">
+              <div className="mt-4 flex flex-wrap gap-2 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
+                <Btn onClick={() => void onResetSection("ui.keybindings")} className="px-3 py-1.5 text-xs">
                   Reset all keybindings
-                </button>
+                </Btn>
               </div>
             </section>
           ) : section === "Dev mode" ? (
             <section className="min-card p-5">
-              <h3 className="text-sm font-semibold">Developer tools</h3>
+              <h3 className="font-display text-sm font-bold">Developer tools</h3>
               <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
-              <div className="mt-6 border-t border-zinc-100 pt-4 dark:border-zinc-800">
-                <h4 className="text-sm font-semibold">Debug bundle</h4>
-                <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">
+              <div className="mt-6 pt-4" style={{ borderTop: "1px solid var(--min-border)" }}>
+                <h4 className="font-display text-sm font-bold">Debug bundle</h4>
+                <p className="mt-1 text-sm" style={{ color: "var(--min-text-2)" }}>
                   Includes: effective config (token redacted), model list, theme/persona selection.
                   Does not include: server.auth_token value, documents, chat text.
                 </p>
-                <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>
                   The server.auth_token value is always redacted and the bundle is never sent anywhere —
                   it is copied only when you press the button.
                 </p>
-                <button onClick={() => void copyDebugBundle()} className="mt-3 rounded-lg bg-cyan-400 px-3 py-1.5 text-sm font-semibold text-slate-950">
+                <Btn variant="primary" onClick={() => void copyDebugBundle()} className="mt-3 px-3 py-1.5 text-sm">
                   {copiedDebug ? "Copied" : "Copy debug bundle"}
-                </button>
+                </Btn>
               </div>
-              <div className="mt-4 border-t border-zinc-100 pt-3 dark:border-zinc-800">
-                <button onClick={() => void onSet("ui.dev_mode", "false")} className="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700">
+              <div className="mt-4 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
+                <Btn onClick={() => void onSet("ui.dev_mode", "false")} className="px-3 py-1.5 text-xs">
                   Reset dev mode off
-                </button>
+                </Btn>
               </div>
             </section>
           ) : section === "Settings file" ? (
             <div className="space-y-4">
               <section className="min-card p-5">
-                <h3 className="text-sm font-semibold">Settings file</h3>
-                <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">
+                <h3 className="font-display text-sm font-bold">Settings file</h3>
+                <p className="mt-2 text-sm" style={{ color: "var(--min-text-2)" }}>
                   {config!.portable
                     ? <>Portable mode: On — using the settings file next to the app: <span className="font-mono text-xs">{config!.path}</span></>
                     : <>Portable mode: Off — using your usual settings folder: <span className="font-mono text-xs">{config!.path}</span></>}
                 </p>
-                <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>
                   Put <span className="font-mono">config.toml</span> in the same folder as the app. The
                   app reads that file instead of your usual settings folder, and looks for models
                   beside it. Settings file loaded from: <span className="font-mono">{config!.path}</span>{" "}
                   <button onClick={() => void navigator.clipboard?.writeText(config!.path)} className="underline">Copy path</button>
                 </p>
                 <div className="mt-3">{sectionBindings.map(renderBinding)}</div>
-                <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
-                  <button onClick={() => void exportSettings()} className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700">Export settings (.toml)</button>
-                  <button onClick={() => importFileRef.current?.click()} className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700">Import settings…</button>
+                <div className="mt-4 flex flex-wrap items-center gap-2 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
+                  <Btn onClick={() => void exportSettings()} className="px-3 py-1.5 text-sm">Export settings (.toml)</Btn>
+                  <Btn onClick={() => importFileRef.current?.click()} className="px-3 py-1.5 text-sm">Import settings…</Btn>
                   <label className="flex items-center gap-1.5 text-sm">
                     <input type="checkbox" checked={mergeImport} onChange={(e) => setMergeImport(e.target.checked)} /> Merge with current settings
                   </label>
@@ -766,7 +671,7 @@ export function SettingsView({
                     }}
                   />
                 </div>
-                <div className="mt-4 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+                <div className="mt-4 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
                   {confirmResetAll ? (
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm">Reset all settings to defaults? This replaces your settings file (a backup is kept).</span>
@@ -775,26 +680,26 @@ export function SettingsView({
                           setConfirmResetAll(false);
                           void onResetConfig(null).then(onConfigChange).catch((e) => setError(String(e)));
                         }}
-                        className="rounded-lg bg-red-600 px-3 py-1.5 text-sm font-medium text-white"
+                        className="rounded-full bg-red-600 px-3 py-1.5 text-sm font-semibold text-white"
                       >
                         Confirm reset all
                       </button>
-                      <button onClick={() => setConfirmResetAll(false)} className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700">Cancel</button>
+                      <Btn onClick={() => setConfirmResetAll(false)} className="px-3 py-1.5 text-sm">Cancel</Btn>
                     </div>
                   ) : (
-                    <button onClick={() => setConfirmResetAll(true)} className="rounded-lg border border-red-300 px-3 py-1.5 text-sm text-red-700 dark:border-red-800 dark:text-red-300">
+                    <button onClick={() => setConfirmResetAll(true)} className="rounded-full px-3 py-1.5 text-sm font-semibold text-red-700 dark:text-red-300" style={{ border: "1px solid var(--min-border-strong)" }}>
                       Reset all settings
                     </button>
                   )}
-                  <button onClick={onRunFirstRun} className="ml-2 rounded-lg border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700">
+                  <Btn onClick={onRunFirstRun} className="ml-2 px-3 py-1.5 text-sm">
                     Run the welcome tutorial again
-                  </button>
+                  </Btn>
                 </div>
               </section>
 
               <section className="min-card p-5">
-                <h3 className="text-sm font-semibold">Shareable setup (recipe)</h3>
-                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                <h3 className="font-display text-sm font-bold">Shareable setup (recipe)</h3>
+                <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>
                   A recipe is a subset bundle (persona + theme + retrieval preset + model preferences),
                   not a settings backup. Preview before applying.
                 </p>
@@ -806,53 +711,54 @@ export function SettingsView({
                   {(recipes?.recipes ?? []).map((r, i) => {
                     const name = typeof r.name === "string" ? r.name : `recipe-${i + 1}`;
                     return (
-                      <li key={name} className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                      <li key={name} className="rounded-xl p-3" style={{ border: "1px solid var(--min-border)" }}>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-medium">{name}</span>
-                          <button
+                          <span className="text-sm font-semibold">{name}</span>
+                          <Btn
+                            variant="primary"
                             onClick={() => {
                               void backend
                                 .applyRecipe(JSON.stringify(r))
                                 .then(onConfigChange)
                                 .catch((e) => setError(String(e instanceof Error ? e.message : e)));
                             }}
-                            className="ml-auto rounded-lg bg-cyan-400 px-3 py-1.5 text-sm font-semibold text-slate-950"
+                            className="ml-auto px-3 py-1.5 text-sm"
                           >
                             Apply recipe
-                          </button>
+                          </Btn>
                         </div>
                         <details className="mt-2">
-                          <summary className="cursor-pointer text-xs font-medium">Preview recipe values</summary>
-                          <pre className="mt-1 max-h-48 overflow-auto rounded bg-zinc-50 p-2 text-xs dark:bg-zinc-800/60">{JSON.stringify(r, null, 2)}</pre>
+                          <summary className="cursor-pointer text-xs font-semibold">Preview recipe values</summary>
+                          <pre className="mt-1 max-h-48 overflow-auto rounded-xl p-2 text-xs" style={{ background: "var(--min-surface)" }}>{JSON.stringify(r, null, 2)}</pre>
                         </details>
                       </li>
                     );
                   })}
-                  {recipes && recipes.recipes.length === 0 && <li className="text-sm text-zinc-500 dark:text-zinc-400">No recipes found.</li>}
+                  {recipes && recipes.recipes.length === 0 && <li className="text-sm" style={{ color: "var(--min-text-3)" }}>No recipes found.</li>}
                 </ul>
-                <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+                <div className="mt-4 flex flex-wrap items-center gap-2 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
                   <label className="text-sm">
                     Recipe name{" "}
-                    <input value={recipeName} onChange={(e) => setRecipeName(e.target.value)} className="rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900" />
+                    <input value={recipeName} onChange={(e) => setRecipeName(e.target.value)} className={`${inputCls} ml-1`} />
                   </label>
-                  <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">Suggested filename: {slugify(recipeName)}.json</span>
-                  <button
+                  <span className="font-mono text-xs" style={{ color: "var(--min-text-3)" }}>Suggested filename: {slugify(recipeName)}.json</span>
+                  <Btn
                     onClick={() => {
                       void backend
                         .exportRecipe(recipeName.trim() || "my-recipe")
                         .then((text) => download(`${slugify(recipeName.trim() || "my-recipe")}.json`, text, "application/json"))
                         .catch((e) => setError(String(e instanceof Error ? e.message : e)));
                     }}
-                    className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700"
+                    className="px-3 py-1.5 text-sm"
                   >
                     Export current setup as recipe
-                  </button>
+                  </Btn>
                 </div>
               </section>
 
-              <section className="min-card p-5">
-                <h3 className="text-sm font-semibold text-red-800 dark:text-red-300">Danger zone</h3>
-                <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">
+              <section className="min-card p-5" style={{ borderColor: "var(--min-border-strong)" }}>
+                <h3 className="font-display text-sm font-bold text-red-800 dark:text-red-300">Danger zone</h3>
+                <p className="mt-1 text-sm" style={{ color: "var(--min-text-2)" }}>
                   Delete all conversations, messages and settings stored by the app.
                   Documents in the library are not touched here.
                 </p>
@@ -863,15 +769,12 @@ export function SettingsView({
                       setConfirmDelete(false);
                       onDeletedAll();
                     }}
-                    className="mt-2 rounded-lg bg-red-600 px-3 py-1.5 text-sm font-medium text-white"
+                    className="mt-2 rounded-full bg-red-600 px-3 py-1.5 text-sm font-semibold text-white"
                   >
                     Confirm — delete all app data
                   </button>
                 ) : (
-                  <button
-                    onClick={() => setConfirmDelete(true)}
-                    className="mt-2 rounded-lg border border-red-300 px-3 py-1.5 text-sm text-red-700 dark:border-red-800 dark:text-red-300"
-                  >
+                  <button onClick={() => setConfirmDelete(true)} className="mt-2 rounded-full border border-red-300 px-3 py-1.5 text-sm font-semibold text-red-700 dark:border-red-800 dark:text-red-300">
                     Delete all app data
                   </button>
                 )}
@@ -879,7 +782,7 @@ export function SettingsView({
             </div>
           ) : (
             <section className="min-card p-5">
-              <h3 className="text-sm font-semibold">{section}</h3>
+              <h3 className="font-display text-sm font-bold">{section}</h3>
               <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
               {footer(section)}
             </section>
@@ -893,39 +796,50 @@ export function SettingsView({
 function BindingHead({ b, cfg }: { b: Binding; cfg: ConfigDto["config"] }) {
   const tierBadge =
     b.tier === "stored" ? (
-      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300">Saved</span>
+      <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ background: "var(--min-accent-soft)", color: "var(--min-accent-soft-ink)" }}>Saved</span>
     ) : b.tier === "not-effective" ? (
-      <span className="rounded-full bg-zinc-200 px-2 py-0.5 text-[11px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">Not yet</span>
+      <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ border: "1px solid var(--min-border)", color: "var(--min-text-3)" }}>Not yet</span>
     ) : b.tier === "headless" ? (
-      <span className="rounded-full bg-zinc-200 px-2 py-0.5 text-[11px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">Read-only</span>
+      <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ border: "1px solid var(--min-border)", color: "var(--min-text-3)" }}>Read-only</span>
     ) : null;
   return (
     <div>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-medium">{b.label}</span>
+        <span className="text-sm font-semibold">{b.label}</span>
         {tierBadge}
-        <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{RELOAD_LABEL[b.reload]}</span>
+        <span
+          className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+          style={
+            b.reload === "reload"
+              ? { border: "1px solid var(--min-text)", color: "var(--min-text)" }
+              : { border: "1px solid var(--min-border)", color: "var(--min-text-3)" }
+          }
+        >
+          {RELOAD_LABEL[b.reload]}
+        </span>
       </div>
-      <div className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">{b.key}</div>
+      <div className="font-mono text-[11px]" style={{ color: "var(--min-text-3)" }}>{b.key}</div>
       <details>
-        <summary className="mt-0.5 cursor-pointer text-xs text-zinc-500" title={b.help}>
+        <summary className="mt-0.5 cursor-pointer text-xs" style={{ color: "var(--min-text-3)" }} title={b.help}>
           Explain this
         </summary>
-        <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-300">
+        <p className="mt-0.5 text-xs" style={{ color: "var(--min-text-2)" }}>
           {b.help}
-          {b.tier !== "effective" && b.reason ? <> {b.reason}</> : null}
-          {b.tier === "effective" && b.reason ? <> {b.reason}</> : null}
+          {b.reason ? <> {b.reason}</> : null}
         </p>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400">Default: {fmtVal(getDotted(DEFAULT_CONFIG, b.key))}</p>
+        <p className="text-xs" style={{ color: "var(--min-text-3)" }}>Default: {fmtVal(getDotted(DEFAULT_CONFIG, b.key))}</p>
       </details>
       {b.tier !== "effective" && b.reason && (
-        <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">{b.reason}</p>
+        <p className="mt-0.5 text-xs" style={{ color: "var(--min-text-3)" }}>{b.reason}</p>
       )}
       <span className="sr-only">{cfg ? "" : ""}</span>
     </div>
   );
 }
 
+/** Data-driven binding row: one renderer per Binding.kind; multiline spans
+ *  the full row width under the label. Tier/reload honesty comes from the
+ *  binding record itself, never re-derived here. */
 function BindingRow({
   b,
   cfg,
@@ -934,7 +848,7 @@ function BindingRow({
 }: {
   b: Binding;
   cfg: ConfigDto["config"];
-  options?: { value: string; label: string; disabled?: boolean }[];
+  options?: Option[];
   onSet: (key: string, value: string) => Promise<void>;
 }) {
   const value = getDotted(cfg, b.key);
@@ -944,13 +858,10 @@ function BindingRow({
   const valueStr = value === undefined ? "" : String(value);
 
   const commit = (v: string) => {
-    void onSet(b.key, v).catch(() => {
-      /* banner shown by SettingsView; value reverts via config round-trip */
-    });
+    void onSet(b.key, v).catch(() => {});
   };
 
-  const inputCls =
-    "min-input px-2.5 py-1.5 text-sm";
+  const inputCls = "min-input px-2.5 py-1.5 text-sm";
 
   let control: React.ReactNode;
   if (b.kind === "toggle") {
@@ -962,14 +873,15 @@ function BindingRow({
         checked={Boolean(value)}
         disabled={disabled}
         onChange={(e) => commit(String(e.target.checked))}
-        className="h-4 w-4"
       />
     );
   } else if (b.kind === "select") {
     control = (
       <select value={valueStr} disabled={disabled} onChange={(e) => commit(e.target.value)} className={inputCls}>
         {(options ?? b.options ?? []).map((o) => (
-          <option key={o.value} value={o.value} disabled={Boolean((o as { disabled?: boolean }).disabled)}>{o.label}</option>
+          <option key={o.value} value={o.value} disabled={Boolean((o as { disabled?: boolean }).disabled)}>
+            {o.label}
+          </option>
         ))}
         {valueStr && !(options ?? b.options ?? []).some((o) => o.value === valueStr) && (
           <option value={valueStr}>{valueStr}</option>
@@ -1045,7 +957,7 @@ function BindingRow({
   }
 
   return (
-    <div className="settings-row flex flex-wrap items-start gap-3 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+    <div className="settings-row min-card flex flex-wrap items-start gap-3 p-3.5">
       <div className={b.kind === "multiline" ? "min-w-48 basis-full" : "min-w-48 flex-1"}>
         <BindingHead b={b} cfg={cfg} />
       </div>
@@ -1053,17 +965,17 @@ function BindingRow({
         {control}
         {b.kind === "slider" && <span className="sr-only">value</span>}
         {changed && !disabled && (
-          <button
+          <Btn
             onClick={() => commit(String(def ?? ""))}
             title={`Reset ${b.key} to default ${fmtVal(def)}`}
-            className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700"
+            className="px-2 py-1 text-xs"
           >
             Reset
-          </button>
+          </Btn>
         )}
       </div>
       {(b.min !== undefined || b.max !== undefined) && (
-        <div className="w-full text-[11px] text-zinc-500 dark:text-zinc-400">
+        <div className="w-full text-[11px]" style={{ color: "var(--min-text-3)" }}>
           Range: {b.min ?? "—"}…{b.max ?? "—"} · Default: {fmtVal(def)}
         </div>
       )}
@@ -1094,9 +1006,6 @@ function KeybindingRow({
       e.preventDefault();
       e.stopPropagation();
       if (e.key === "Escape") {
-        // For chat.stop, Esc is a legitimate chord to bind; for other
-        // actions Escape still cancels the capture (the Capture/Cancel
-        // button also cancels).
         if (action.id === "chat.stop") {
           setDraft("Esc");
           setConflict(null);
@@ -1113,7 +1022,7 @@ function KeybindingRow({
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [capturing]);
+  }, [capturing, action.id]);
 
   function save() {
     const chord = parseChord(draft);
@@ -1135,11 +1044,11 @@ function KeybindingRow({
   }
 
   return (
-    <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+    <div className="min-card p-3.5">
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-44 flex-1">
-          <div className="text-sm font-medium">{action.label}</div>
-          <div className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">ui.keybindings.{action.id}</div>
+          <div className="text-sm font-semibold">{action.label}</div>
+          <div className="font-mono text-[11px]" style={{ color: "var(--min-text-3)" }}>ui.keybindings.{action.id}</div>
         </div>
         <input
           value={capturing ? "Press a key combination…" : draft}
@@ -1149,43 +1058,33 @@ function KeybindingRow({
             setConflict(null);
           }}
           aria-label={`Chord for ${action.label}`}
-          className="w-40 rounded-lg border border-zinc-300 bg-white px-2 py-1.5 font-mono text-sm dark:border-zinc-700 dark:bg-zinc-900"
+          className="min-input w-44 px-2.5 py-1.5 font-mono text-sm"
         />
-        <button
+        <Btn
           onClick={() => setCapturing((c) => !c)}
-          className={`rounded border px-2 py-1 text-xs ${capturing ? "bg-cyan-400 text-slate-950 font-semibold shadow-lg shadow-cyan-500/20" : "border-zinc-300 dark:border-zinc-700"}`}
+          className="px-2.5 py-1 text-xs"
+          style={capturing ? { background: "var(--min-text)", color: "var(--min-bg)" } : undefined}
         >
           {capturing ? "Cancel" : "Capture"}
-        </button>
-        <button
-          onClick={save}
-          disabled={!dirty}
-          className={
-            dirty
-              ? "rounded bg-cyan-400 px-2 py-1 text-xs font-medium text-white"
-              : "rounded border border-zinc-300 px-2 py-1 text-xs text-zinc-500 disabled:opacity-60 dark:border-zinc-700 dark:text-zinc-400"
-          }
-        >
+        </Btn>
+        <Btn variant="primary" onClick={save} disabled={!dirty} className="px-2.5 py-1 text-xs">
           Save
-        </button>
-        <button
+        </Btn>
+        <Btn
           onClick={() => {
             setConflict(null);
             void onSet(`ui.keybindings.${action.id}`, action.def).catch(() => {});
           }}
-          className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700"
+          className="px-2.5 py-1 text-xs"
         >
           Reset
-        </button>
-        <span className="text-[11px] text-zinc-500 dark:text-zinc-400">default {action.def}</span>
+        </Btn>
+        <span className="text-[11px]" style={{ color: "var(--min-text-3)" }}>default {action.def}</span>
       </div>
       {conflict && (
         <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-300">
           {conflict}{" "}
-          <button
-            className="underline"
-            onClick={() => document.getElementById(`kb-${action.id}`)?.scrollIntoView()}
-          >
+          <button className="underline" onClick={() => document.getElementById(`kb-${action.id}`)?.scrollIntoView()}>
             Jump to the other action
           </button>
         </p>
