@@ -52,8 +52,9 @@ Draft alpha releases are published to this repository's Releases (alpha
 artifacts, unsigned — expect an OS SmartScreen-style warning). The target
 flow is a small app-only installer plus explicit, SHA-256-verified model
 download on first launch, with an optional offline model bundle; that
-decoupling has landed in code and ships with the next alpha — current alphas pair
-model-bundled offline installers with an app-only Windows web installer.
+decoupling shipped in draft alpha.5 (2026-12-12): app-only installers
+(11 MB Windows setup, 30 MB deb) + separate model-bundle asset; earlier
+alphas bundled models on the offline installers.
 Artifact list, checksums, smoke-gate status and the pending Windows install
 verification: [`docs/PACKAGING.md`](docs/PACKAGING.md). Start with the
 [TUTORIAL](docs/TUTORIAL.md).

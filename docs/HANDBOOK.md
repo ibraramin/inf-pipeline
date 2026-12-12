@@ -7,9 +7,8 @@ product/display names, window title and docs say Minerva; crate names
 (`com.inf-pipeline.desktop`) deliberately keep the old names so existing
 user data/config locations survive the rename. The cyan redesign has
 landed (Session 24 wrap-out); screenshots in `docs/assets/` show it.
-Packaging decoupling has landed in code (app-only installers + separate
-model-bundle asset in `release.yml`); the first app-only published alpha
-is the next tag after this handbook — see [`PACKAGING.md`](PACKAGING.md)
+Packaging decoupling has landed and shipped in draft alpha.5
+(app-only installers + separate model-bundle asset) — see [`PACKAGING.md`](PACKAGING.md)
 for the as-implemented pipeline and verification status.
 
 ## The idea in one paragraph
@@ -191,7 +190,7 @@ and fixed), but install verification on a real Windows machine is still
 **pending-founder** — not verified. Builds are unsigned unless signing
 secrets are set; Windows SmartScreen warnings are documented behaviour.
 
-**Decoupled (landed in code, shipping with the next alpha):** installers are app-only on
+**Decoupled (shipped in alpha.5):** installers are app-only on
 both platforms; on first launch the user explicitly downloads the pinned
 models (`.part` file, HTTP Range resume, SHA-256 verified before atomic
 rename — the flow the in-app repair already uses), and an optional
@@ -284,8 +283,8 @@ recorded there as not met).
 - Windows installer installation end-to-end (CI-built; founder checklist
   pending) and the signed auto-updater path (hooks secret-gated, no signed
   release cut yet).
-- The first published app-only alpha (code + `release.yml` landed; the
-  published alphas so far still bundle models on the offline installers).
+- Real-Windows install verification (alpha.5 Wine-tested gracefully;
+  Windows-proper checklist pending-founder).
 - The redesigned UI beyond the shipped screenshots (locations by name may
   shift again).
 - Anything about real-world user testing: research notes in `docs/research/`

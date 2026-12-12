@@ -16,9 +16,9 @@ installers were alpha.1/alpha.2 only (see Not yet verified).
 
 | Artifact | Built by | Models bundled | Status |
 |---|---|---|---|
-| Linux `.deb` (app-only) | `ubuntu-22.04` CI runner, or locally in an `ubuntu:22.04` container (`scripts/build-ubuntu2204.sh`) | No — download on first launch | App-only Minerva deb built locally 2026-12-12 (29 MB); bundled-model predecessor smoke-PASSED 2026-12-11 (run 3) |
+| Linux `.deb` (app-only) | `ubuntu-22.04` CI runner, or locally in an `ubuntu:22.04` container (`scripts/build-ubuntu2204.sh`) | No — download on first launch | App-only Minerva deb published in draft alpha.5 (29.9 MB, run 48948872774) + local container build; bundled-model predecessor smoke-PASSED 2026-12-11 (run 3) |
 | Linux AppImage (app-only) | Same as above | No | Fallback artifact only (see Release process) |
-| Windows NSIS (app-only) | CI only (`windows-latest` in `release.yml`) | No | Alpha.2 (bundled offline + 9.7 MB web) CI-published; app-only successor ships with the next alpha. Install under Wine verified for binaries (see below); real-Windows install pending-founder |
+| Windows NSIS (app-only) | CI only (`windows-latest` in `release.yml`) | No | Alpha.5 app-only published (11.4 MB setup, run 48948872774); Wine retest: install OK, manifest discovered, desktop selftest graceful post-fix. Real-Windows install pending-founder |
 | Model bundle `.tar.zst` | `ubuntu-22.04` deb leg in `release.yml` | — (the models) | Separate optional asset for offline/USB installs; extract into the platform data dir's models folder or a custom `models_dir` |
 
 Checksums for the local Linux build are recorded in
@@ -160,10 +160,11 @@ host-built copy in `target/` (`build-ubuntu2204.sh:62-67`).
 
 ## Not yet verified (needs review before first published release)
 
-- Windows installers: alpha.2 (bundled offline + web) CI-published and
-  Wine-tested 2026-12-12 (offline install + `inf.exe` selftest/chat PASS;
-  desktop `--selftest` stack overflow found and fixed in `ffba1d5`,
-  retest on the next alpha). Real-Windows install checklist still
+- Windows installers: alpha.5 (app-only) CI-published and Wine-retested
+  2026-12-12 (install OK; `inf.exe` manifest-found/missing-weights exit 1;
+  desktop `--selftest` graceful exit 1 post stack-fix). Alpha.2's bundled
+  offline installer previously passed Wine install + `inf.exe`
+  selftest/chat. Real-Windows install checklist still
   pending-founder — Wine binaries running is not install proof on
   Windows proper, and WebView2 GUI rendering under Wine was only
   observed alive, not screenshot-verified.
