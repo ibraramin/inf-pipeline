@@ -6,6 +6,16 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Changed (Session 24 cont. 2026-12-13: layout follow-up — full height, slim header, header removal)
+
+- Native height chain fixed (percentage heights replacing `100dvh`, which
+  the Tauri webview didn't track on resize — Settings void), chat header
+  collapsed to one 36px toolbar row, then founder-ordered removal of the
+  header title/subtitle/Chat|Ask items (mode toggle relocated into the
+  composer row). README hero refreshed to the current Broom UI and copy
+  aligned (main carries unreleased Broom UI; alpha.7 remains the
+  Hallmark-era draft).
+
 ### Changed (Session 24 cont. 2026-12-13: Broom ground-up UI rebuild + fix rounds)
 
 - Founder pivot: Broom bake-off variant (sibling `design-bakeoff/broom`)

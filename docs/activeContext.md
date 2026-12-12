@@ -1,6 +1,6 @@
 # Active context
 
-Updated: 2026-12-13 (Session 24 cont.: Broom rebuild + fix rounds committed)
+Updated: 2026-12-13 (Session 24 cont.: Broom rebuild + layout/removal rounds committed & pushed)
 
 ## Current task
 

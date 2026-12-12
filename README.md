@@ -5,14 +5,14 @@
 Minerva runs small Qwen3/Qwen3.5 models entirely on your machine — chat,
 embedding and reranking through its own GGUF inference engine, plus
 citation-grounded answers over your own documents. No telemetry, no account,
-no cloud round-trip. (Product renamed from Inf-Pipeline to Minerva in
-Session 24; repository, crate and binary names keep the old identifiers
-for data continuity.) Every performance, quality and parity claim in this
+no cloud round-trip. (Product renamed from Inf-Pipeline to Minerva;
+repository, crate and binary names keep the old identifiers for data
+continuity.) Every performance, quality and parity claim in this
 repository is backed by a reproducible gate, including the ones that failed.
 
 ![Minerva chat](docs/assets/hero-chat.png)
 
-🎬 [Watch the 32-second tour](docs/assets/minerva-intro.mp4)
+🎬 [Watch the 32-second tour](docs/assets/minerva-intro.mp4) (tour of the previous UI)
 
 ## Features
 
@@ -54,7 +54,9 @@ flow is a small app-only installer plus explicit, SHA-256-verified model
 download on first launch, with an optional offline model bundle; that
 decoupling shipped in draft alpha.7 (2026-12-12, Hallmark build): app-only installers
 (11 MB Windows setup, 30 MB deb) + separate model-bundle asset; earlier
-alphas bundled models on the offline installers.
+alphas bundled models on the offline installers. The current `main`
+branch carries the Broom UI rebuild and is unreleased — the next alpha
+is pending, so the alpha.7 download still shows the previous UI.
 Artifact list, checksums, smoke-gate status and the pending Windows install
 verification: [`docs/PACKAGING.md`](docs/PACKAGING.md). Start with the
 [TUTORIAL](docs/TUTORIAL.md).

@@ -24,6 +24,17 @@ data fields — documented, nothing fabricated). Next: P10 (fresh session,
 approval gate); founder-pending alpha.7 real-Windows test + updater
 deferral + GPU bite-bullet unchanged.
 
+**Addendum 2 (same day, founder 9/10 follow-up — committed+pushed this
+commit):** native Settings void fixed via percentage height chain
+(unlayered `.page{height:100dvh}`→`height:100%`, body overflow hidden;
+preview gap 0 @900/1200/800 — native visual recheck founder-gated);
+chat header collapsed 180px→36px slim row, then founder-ordered removal
+of header title/subtitle/Chat|Ask items (mode toggle relocated into
+composer row, Ask preserved). README polished + hero swapped (cropped
+Broom dark shot, sidebar excluded). Panel broom3+broom4: R1/R2/Q1/Q2
+APPROVED (Q2 native recheck pending founder eyes). Evidence appended in
+`/var/tmp/opencode/retest2-evidence.txt` (broom3/broom4 sections).
+
 ## Objective
 
 Start P9 Packaging from the founder-approved Option A plan: packaged
