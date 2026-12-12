@@ -1,14 +1,24 @@
 #version 450
 #extension GL_KHR_shader_subgroup_arithmetic : enable
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
-// Stage-1c tiling (see gemv_q4k.comp). Q6_K 210B: ql[128]@0, qh[64]@128,
-// sc i8[16]@192, f16 super-scale@208 (quant.rs dequant_q6_k). Per elem:
-// half=e/128, l=(e%128)%32, quarter=(e%128)/32; 2 bits of qh by quarter;
-// sub-scale index = half*8 + quarter*2 + l/16.
+// Stage-0 tiling (see gemv_q4k.comp). Q6_K 210B: ql[128]@0, qh[64]@128,
+// sc i8[16]@192, f16 super-scale@208. Shared words/row-block = 53
+// (212B storage, last word padding); global loads assemble the 4
+// block bytes from one or two global words (210 is 4-unaligned).
+const int RROWS = 64;
+const int RPW = RROWS / 8;
+const uint WPR = 53u;
 layout(set = 0, binding = 0) readonly buffer WB { uint w[]; } wb;
 layout(set = 0, binding = 1) readonly buffer AB { uint a[]; } ab;
 layout(set = 0, binding = 2) buffer OB { float o[]; } ob;
 layout(push_constant) uniform PC { uint rows; uint cols; uint n_sb; uint stride; uint grid_x; uint _p0; uint _p1; uint _p2; } pc;
+
+uint abyte(uint idx) { return (ab.a[idx >> 2] >> ((idx & 3u) * 8u)) & 0xFFu; }
+int i8_of(uint b) { int v = int(b); return v >= 128 ? v - 256 : v; }
+
+shared uint sh_w[3392]; // R64 max: 64*53
+shared int sh_a[256];
+shared float sh_da;
 
 float f16_to_f32(uint h) {
     uint sign = (h >> 15u) & 1u;
@@ -21,54 +31,73 @@ float f16_to_f32(uint h) {
     else v = (1.0 + float(frac) / 1024.0) * exp2(float(int(exp)) - 15.0);
     return sign == 1u ? -v : v;
 }
-uint wbyte(uint idx) { return (wb.w[idx >> 2] >> ((idx & 3u) * 8u)) & 0xFFu; }
-uint abyte(uint idx) { return (ab.a[idx >> 2] >> ((idx & 3u) * 8u)) & 0xFFu; }
-int i8_of(uint b) { int v = int(b); return v >= 128 ? v - 256 : v; }
-uint whalf(uint idx) { return wbyte(idx) | (wbyte(idx + 1u) << 8); }
+uint sbyte(uint rl, uint byte_idx) {
+    return (sh_w[rl * WPR + (byte_idx >> 2)] >> ((byte_idx & 3u) * 8u)) & 0xFFu;
+}
+uint shalf(uint rl, uint byte_idx) { return sbyte(rl, byte_idx) | (sbyte(rl, byte_idx + 1u) << 8); }
 
 void main() {
     uint tid = gl_LocalInvocationID.x;
     uint lane = tid & 31u;
     uint warp = tid >> 5;
-    uint row = gl_WorkGroupID.x * 8u + warp;
-    bool valid = row < pc.rows;
-    float acc = 0.0;
-    if (valid) {
-        uint wrow = row * pc.stride;
-        for (uint sb = 0u; sb < pc.n_sb; sb++) {
-            uint woff = wrow + sb * 210u;
-            uint aoff = sb * 292u;
-            float da = uintBitsToFloat(ab.a[aoff >> 2]);
-            float dsup = f16_to_f32(whalf(woff + 208u));
-            for (uint s = 0u; s < 8u; s++) {
-                uint e = lane * 8u + s;
-                uint h = e >> 7;
-                uint eh = e & 127u;
-                uint l = eh & 31u;
-                uint quarter = eh >> 5;
-                uint hb = wbyte(woff + 128u + h * 32u + l);
-                uint qv;
-                uint ql_idx;
-                if (quarter == 0u) {
-                    ql_idx = h * 64u + l;
-                    qv = (wbyte(woff + ql_idx) & 0x0Fu) | ((hb & 3u) << 4);
-                } else if (quarter == 1u) {
-                    ql_idx = h * 64u + l + 32u;
-                    qv = (wbyte(woff + ql_idx) & 0x0Fu) | (((hb >> 2) & 3u) << 4);
-                } else if (quarter == 2u) {
-                    ql_idx = h * 64u + l;
-                    qv = (wbyte(woff + ql_idx) >> 4) | (((hb >> 4) & 3u) << 4);
-                } else {
-                    ql_idx = h * 64u + l + 32u;
-                    qv = (wbyte(woff + ql_idx) >> 4) | (((hb >> 6) & 3u) << 4);
-                }
-                uint sc_idx = h * 8u + quarter * 2u + (l >> 4);
-                float wv = dsup * float(i8_of(wbyte(woff + 192u + sc_idx))) * (float(int(qv)) - 32.0);
-                float av = da * float(i8_of(abyte(aoff + 4u + e)));
-                acc += wv * av;
+    uint tile_base = gl_WorkGroupID.x * uint(RROWS);
+    float accs[8];
+    for (int r = 0; r < RPW; r++) accs[r] = 0.0;
+    uint e0 = lane * 8u;
+    uint sub = ((e0 >> 7) * 8u) + (((e0 & 127u) >> 5) * 2u) + ((e0 & 31u) >> 4);
+    for (uint sb = 0u; sb < pc.n_sb; sb++) {
+        for (uint f = tid; f < uint(RROWS) * WPR; f += 256u) {
+            uint rl = f / WPR;
+            uint grow = tile_base + rl;
+            if (grow < pc.rows) {
+                uint gbyte = grow * pc.stride + sb * 210u + (f % WPR) * 4u;
+                uint gw = gbyte >> 2;
+                uint sh = (gbyte & 3u) * 8u;
+                uint word = wb.w[gw] >> sh;
+                if (sh != 0u) word |= wb.w[gw + 1u] << (32u - sh);
+                sh_w[f] = word;
             }
         }
+        uint aoff = sb * 292u;
+        sh_a[tid] = i8_of(abyte(aoff + 4u + tid));
+        if (tid == 0u) sh_da = uintBitsToFloat(ab.a[aoff >> 2]);
+        barrier();
+        float da = sh_da;
+        for (int r = 0; r < RPW; r++) {
+            uint rl = warp + uint(r) * 8u;
+            uint grow = tile_base + rl;
+            if (grow < pc.rows) {
+                float dsup = f16_to_f32(shalf(rl, 208u));
+                float scv = dsup * float(i8_of(sbyte(rl, 192u + sub)));
+                int dot = 0;
+                for (uint s2 = 0u; s2 < 8u; s2++) {
+                    uint e = e0 + s2;
+                    uint h = e >> 7;
+                    uint eh = e & 127u;
+                    uint l = eh & 31u;
+                    uint quarter = eh >> 5;
+                    uint hb = sbyte(rl, 128u + h * 32u + l);
+                    uint qv;
+                    if (quarter == 0u) {
+                        qv = (sbyte(rl, h * 64u + l) & 0x0Fu) | ((hb & 3u) << 4);
+                    } else if (quarter == 1u) {
+                        qv = (sbyte(rl, h * 64u + l + 32u) & 0x0Fu) | (((hb >> 2) & 3u) << 4);
+                    } else if (quarter == 2u) {
+                        qv = (sbyte(rl, h * 64u + l) >> 4) | (((hb >> 4) & 3u) << 4);
+                    } else {
+                        qv = (sbyte(rl, h * 64u + l + 32u) >> 4) | (((hb >> 6) & 3u) << 4);
+                    }
+                    dot += (int(qv) - 32) * sh_a[e];
+                }
+                accs[r] += da * scv * float(dot);
+            }
+        }
+        barrier();
     }
-    float total = subgroupAdd(acc);
-    if (valid && lane == 0u) ob.o[row] = total;
+    for (int r = 0; r < RPW; r++) {
+        float total = subgroupAdd(accs[r]);
+        uint rl = warp + uint(r) * 8u;
+        uint grow = tile_base + rl;
+        if (lane == 0u && grow < pc.rows) ob.o[grow] = total;
+    }
 }

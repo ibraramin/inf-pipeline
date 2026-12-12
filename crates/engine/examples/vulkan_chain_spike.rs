@@ -718,7 +718,7 @@ fn run() -> Result<(), String> {
                 holdings[out_idx].buf,
             ],
         )?;
-        let grid_x = p.rows.div_ceil(8) as u32;
+        let grid_x = p.rows.div_ceil(64) as u32;
         let grid_y = 1u32;
         items.push(ChainItem {
             quant_set,
@@ -870,7 +870,7 @@ fn run() -> Result<(), String> {
             ctx.device.cmd_dispatch(cb, (p.cols / 256) as u32, 1, 1);
         }
         barrier(&ctx, cb);
-        let grid_x = p.rows.div_ceil(8) as u32;
+        let grid_x = p.rows.div_ceil(64) as u32;
         let grid_y = 1u32;
         // SAFETY: as above.
         unsafe {
