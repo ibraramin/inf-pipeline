@@ -286,6 +286,11 @@ export interface UiMessage {
   thinking?: string;
   stats?: string;
   streaming?: boolean;
+  /** Frontend-only persistence tracking for truncate counts: explicit
+   *  `false` = this UI bubble has no persisted backend row (error/streaming
+   *  placeholder, or an append that failed). Undefined counts as persisted
+   *  (loaded/legacy messages). Never sent to the backend. */
+  persisted?: boolean;
 }
 
 export const ABSTAIN_REASON_LABELS: Record<string, string> = {

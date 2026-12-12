@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { backend } from "../../bridge";
+import { saveTextExport } from "../../exportFile";
 import {
   DEFAULT_CONFIG,
   KEYBINDING_ACTIONS,
@@ -12,7 +13,6 @@ import {
 } from "../../settingsBindings";
 import { isChatCapableModel as isChatCapable } from "../../types";
 import type { ConfigDto, ModelDto, PersonaDto, RecipeListDto, ThemePackDto } from "../../types";
-import { Btn } from "../../components/ui";
 import { ModelManager } from "../models/ModelManager";
 
 interface Props {
@@ -106,6 +106,9 @@ export function SettingsView({
   const [personaForm, setPersonaForm] = useState<PersonaDto>({ id: "", name: "", system_prompt: "" });
   const [personaIsNew, setPersonaIsNew] = useState(false);
   const [personaSel, setPersonaSel] = useState<string | null>(null);
+  const [personaFormError, setPersonaFormError] = useState<string | null>(null);
+  const personaNameRef = useRef<HTMLInputElement>(null);
+  const personaInstructionsRef = useRef<HTMLTextAreaElement>(null);
 
   const [packs, setPacks] = useState<ThemePackDto[]>([]);
   const [packWarnings, setPackWarnings] = useState<string[]>([]);
@@ -201,13 +204,17 @@ export function SettingsView({
 
   async function savePersonaForm() {
     setError(null);
-    const id = personaForm.id.trim();
-    if (!id || !personaForm.system_prompt.trim()) {
-      setError("A persona needs an id and instructions (system prompt) before it can be saved.");
+    const name = personaForm.name.trim();
+    const id = personaForm.id.trim() || slugify(name);
+    if (!name || !personaForm.system_prompt.trim()) {
+      setPersonaFormError("Name and instructions are required.");
+      if (!name) personaNameRef.current?.focus();
+      else personaInstructionsRef.current?.focus();
       return;
     }
+    setPersonaFormError(null);
     try {
-      await backend.savePersona({ ...personaForm, id });
+      await backend.savePersona({ ...personaForm, name, id });
       await refreshPersonas();
       setPersonaIsNew(false);
       setPersonaSel(id);
@@ -217,20 +224,16 @@ export function SettingsView({
     }
   }
 
-  function download(filename: string, text: string, type: string) {
-    const blob = new Blob([text], { type });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+  async function download(filename: string, text: string) {
+    const result = await saveTextExport(filename, text);
+    if (result.status === "copied") setError("Export copied to clipboard (file save unavailable)");
+    return result;
   }
 
   async function exportSettings() {
     setError(null);
     try {
-      download("minerva-config.toml", await backend.exportConfig(), "text/toml");
+      await download("minerva-config.toml", await backend.exportConfig());
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     }
@@ -312,9 +315,9 @@ export function SettingsView({
     if (!cfg) return null;
     if (b.key === "ui.keybindings") {
       return (
-        <div key={b.key} className="settings-row min-card p-3.5">
+        <div key={b.key} className="settings-row" style={{ background: "var(--sunken)", borderRadius: 12, padding: 16 }}>
           <BindingHead b={b} cfg={cfg} />
-          <p className="mt-1 text-sm" style={{ color: "var(--min-text-2)" }}>
+          <p className="mt-1 text-sm" style={{ color: "var(--muted-strong)" }}>
             Shortcuts are managed in the Keybindings section.
           </p>
         </div>
@@ -322,9 +325,9 @@ export function SettingsView({
     }
     if (b.key === "models.overrides") {
       return (
-        <div key={b.key} className="settings-row min-card p-3.5">
+        <div key={b.key} className="settings-row" style={{ background: "var(--sunken)", borderRadius: 12, padding: 16 }}>
           <BindingHead b={b} cfg={cfg} />
-          <p className="mt-1 rounded-lg px-2 py-1 text-xs" style={{ background: "var(--min-surface)", color: "var(--min-text-2)" }}>
+          <p className="mt-1 text-xs" style={{ background: "var(--surface)", color: "var(--muted-strong)", borderRadius: 6, padding: "4px 8px" }}>
             Per-model overrides are stored in the settings file (models.overrides) in config.toml.
             Stored in the settings file; not applied yet.
           </p>
@@ -333,9 +336,9 @@ export function SettingsView({
     }
     if (b.key === "schema_version") {
       return (
-        <div key={b.key} className="settings-row min-card flex flex-wrap items-center gap-2 p-3.5">
+        <div key={b.key} className="settings-row flex flex-wrap items-center gap-2" style={{ background: "var(--sunken)", borderRadius: 12, padding: 16 }}>
           <BindingHead b={b} cfg={cfg} />
-          <span className="ml-auto font-mono text-sm">{fmtVal(getDotted(cfg, b.key))}</span>
+          <span className="num ml-auto" style={{ fontSize: 14 }}>{fmtVal(getDotted(cfg, b.key))}</span>
         </div>
       );
     }
@@ -346,92 +349,97 @@ export function SettingsView({
     const resets = SECTION_RESETS[sectionId] ?? [];
     if (resets.length === 0) return null;
     return (
-      <div className="mt-4 flex flex-wrap gap-2 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
+      <div className="mt-4 flex flex-wrap gap-2 pt-3" style={{ borderTop: "1px solid var(--line)" }}>
         {resets.map((r) => (
-          <Btn key={r.backend} onClick={() => void onResetSection(r.backend)} className="px-3 py-1.5 text-xs">
+          <button type="button" key={r.backend} onClick={() => void onResetSection(r.backend)} className="btn btn-soft px-3 text-xs">
             {r.label}
-          </Btn>
+          </button>
         ))}
       </div>
     );
   }
 
   const pendingPack = packs.find((p) => p.id === pendingPackId) ?? null;
-  const inputCls = "min-input px-2.5 py-1.5 text-sm";
+  const inputCls = "control-input";
+  const cardStyle: React.CSSProperties = { background: "var(--surface)", borderRadius: 12, padding: 16, display: "grid", gap: 12 };
+  const headStyle: React.CSSProperties = { fontSize: 14, fontWeight: 600 };
+  const rowsStyle: React.CSSProperties = { display: "grid", gap: 12 };
 
   return (
-    <div className="mx-auto w-full max-w-6xl p-6">
-      <h2 className="font-display text-2xl font-bold">Settings</h2>
-      <div className="mt-2 h-px w-16" style={{ background: "var(--min-text)" }} />
-      <p className="mt-2 text-xs" style={{ color: "var(--min-text-3)" }}>
-        Backend:{" "}
-        {backend.kind === "tauri" ? "desktop core (engine in-process)" : "browser preview (mock bridge — for UI review and screenshots only)"}.{" "}
-        “Saved” / “Not yet” badges mean the value is stored but not yet effective — see each row.
-      </p>
+    <div className="min-h-0 w-full flex-1 overflow-y-auto max-[700px]:flex-none max-[700px]:overflow-visible" style={{ padding: 24, display: "grid", gap: 24, alignContent: "start" }}>
+      <div>
+        <h2 className="font-mono" style={{ fontSize: 20, fontWeight: 600 }}>Settings</h2>
+        <p className="mt-1 text-sm" style={{ color: "var(--muted)" }}>
+          Stored in config.toml on this machine. Backend:{" "}
+          {backend.kind === "tauri" ? "desktop core (engine in-process)" : "browser preview (mock bridge — for UI review and screenshots only)"}.{" "}
+          “Saved” / “Not yet” badges mean the value is stored but not yet effective — see each row.
+        </p>
+      </div>
 
       {error && (
-        <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
+        <div role="alert" className="alert alert-error" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
           <span>{error}</span>
-          <button onClick={() => setError(null)} className="shrink-0 rounded-full px-2 py-0.5 font-medium hover:bg-red-100 dark:hover:bg-red-900">Dismiss</button>
+          <button type="button" onClick={() => setError(null)} className="btn btn-ghost shrink-0 text-sm">Dismiss</button>
         </div>
       )}
       {config?.diagnostics && diagDismissedGen !== config.generation && (
-        <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
+        <div role="alert" className="alert" style={{ background: "var(--warn-subtle)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
           <span>Settings file diagnostic: {config.diagnostics}</span>
-          <button onClick={() => setDiagDismissedGen(config.generation)} className="shrink-0 rounded-full px-2 py-0.5 font-medium hover:bg-amber-100 dark:hover:bg-amber-900">Dismiss</button>
+          <button type="button" onClick={() => setDiagDismissedGen(config.generation)} className="btn btn-ghost shrink-0 text-sm">Dismiss</button>
         </div>
       )}
 
-      <div className="mt-5 flex flex-col gap-5 md:flex-row">
-        <div className="shrink-0 self-start md:sticky md:top-4 md:w-52">
-          <label className="block text-xs font-semibold uppercase" style={{ color: "var(--min-text-3)" }}>
+      <div className="flex flex-col gap-6 md:flex-row">
+        <div className="shrink-0 self-start md:sticky md:top-4 md:w-52" style={{ display: "grid", gap: 12 }}>
+          <label className="block text-sm font-semibold" style={{ color: "var(--muted-strong)" }}>
             Search settings
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Label or key, e.g. rag.rrf_k"
-              className="min-input mt-1 w-full px-3 py-2 text-sm normal-case"
+              className="control-input mt-1 w-full"
             />
           </label>
-          <nav className="mt-3 flex flex-row flex-wrap gap-1.5 md:flex-col" aria-label="Settings sections">
-            {SECTIONS.map((s) => {
-              const active = !searching && section === s;
-              return (
-                <button
-                  key={s}
-                  onClick={() => setSection(s)}
-                  aria-current={active ? "page" : undefined}
-                  className="rounded-full px-3 py-1.5 text-left text-sm font-medium transition-colors"
-                  style={
-                    active
-                      ? { background: "var(--min-text)", color: "var(--min-bg)", fontWeight: 600 }
-                      : { background: "var(--min-panel)", border: "1px solid var(--min-border)", color: "var(--min-text-2)" }
-                  }
-                >
-                  {s}
-                </button>
-              );
-            })}
+          <nav className="shell-nav" aria-label="Settings sections">
+            <ul>
+              {SECTIONS.map((s) => {
+                const active = !searching && section === s;
+                return (
+                  <li key={s}>
+                    <a
+                      href={`#settings-${s.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setSection(s);
+                      }}
+                      aria-current={active ? "page" : undefined}
+                    >
+                      {s}
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
           </nav>
         </div>
 
         <div className="min-w-0 flex-1">
           {!cfg ? (
-            <p className="flex items-center gap-2 text-sm" style={{ color: "var(--min-text-3)" }}>
+            <p className="flex items-center gap-2 text-sm" style={{ color: "var(--muted)" }}>
               <Loader2 size={15} className="animate-spin" /> Loading settings…
             </p>
           ) : searching ? (
-            <section className="min-card p-5">
-              <h3 className="font-display text-sm font-bold">Search results</h3>
-              <div className="mt-3 space-y-3">
-                {searchBindings.length === 0 && <p className="text-sm" style={{ color: "var(--min-text-3)" }}>No settings match “{search}”.</p>}
+            <section style={cardStyle}>
+              <h3 style={headStyle}>Search results</h3>
+              <div style={rowsStyle}>
+                {searchBindings.length === 0 && <p className="text-sm" style={{ color: "var(--muted)" }}>No settings match “{search}”.</p>}
                 {searchBindings.map(renderBinding)}
               </div>
             </section>
           ) : section === "Engine & models" ? (
-            <section className="min-card p-5">
-              <h3 className="font-display text-sm font-bold">Model &amp; engine</h3>
-              <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
+            <section style={cardStyle}>
+              <h3 style={headStyle}>Model &amp; engine</h3>
+              <div style={rowsStyle}>{sectionBindings.map(renderBinding)}</div>
               {footer(section)}
               <ModelManager
                 models={models}
@@ -446,141 +454,158 @@ export function SettingsView({
               />
             </section>
           ) : section === "Personas" ? (
-            <section className="min-card p-5">
-              <h3 className="font-display text-sm font-bold">Personas</h3>
-              <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
-              <div className="mt-6 pt-4" style={{ borderTop: "1px solid var(--min-border)" }}>
+            <section style={cardStyle}>
+              <h3 style={headStyle}>Personas</h3>
+              <div style={rowsStyle}>{sectionBindings.map(renderBinding)}</div>
+              <div className="mt-6 pt-4" style={{ borderTop: "1px solid var(--line)", display: "grid", gap: 12 }}>
                 <div className="flex items-center justify-between">
-                  <h4 className="font-display text-sm font-bold">Manage personas</h4>
-                  <Btn
+                  <h4 style={headStyle}>Manage personas</h4>
+                  <button
+                    type="button"
                     onClick={() => {
                       setPersonaIsNew(true);
                       setPersonaSel(null);
+                      setPersonaFormError(null);
                       setPersonaForm({ id: "", name: "", system_prompt: "" });
                     }}
-                    className="px-3 py-1.5 text-sm"
+                    className="btn btn-soft text-sm"
                   >
                     New persona
-                  </Btn>
+                  </button>
                 </div>
                 {personaWarnings.map((w) => (
-                  <p key={w} className="mt-2 text-xs text-amber-700 dark:text-amber-400">{w}</p>
+                  <p key={w} className="text-xs" style={{ background: "var(--warn-subtle)", color: "var(--ink)", borderRadius: 6, padding: "4px 8px" }}>{w}</p>
                 ))}
-                <ul className="mt-3 space-y-1">
+                <ul style={{ display: "grid", gap: 4 }}>
                   {personas.map((p) => (
                     <li key={p.id}>
                       <button
+                        type="button"
                         onClick={() => {
                           setPersonaSel(p.id);
                           setPersonaIsNew(false);
+                          setPersonaFormError(null);
                           setPersonaForm({ ...p });
                         }}
-                        className="w-full rounded-xl px-3 py-1.5 text-left text-sm transition-colors hover:bg-[var(--min-elevated)]"
-                        style={personaSel === p.id ? { background: "var(--min-accent-soft)" } : undefined}
+                        className="w-full text-left text-sm"
+                        style={{ background: personaSel === p.id ? "var(--soft)" : "var(--sunken)", borderRadius: 10, padding: "8px 12px", minHeight: 36, fontWeight: 600 }}
                       >
                         <span className="font-semibold">{p.name}</span>{" "}
-                        <span className="font-mono text-xs" style={{ color: "var(--min-text-3)" }}>({p.id})</span>
-                        {cfg.personas.default === p.id && <span className="ml-2 text-xs" style={{ color: "var(--min-text-3)" }}>default</span>}
+                        <span className="font-mono text-xs" style={{ color: "var(--muted)" }}>({p.id})</span>
+                        {cfg.personas.default === p.id && <span className="ml-2 text-xs" style={{ color: "var(--muted)" }}>default</span>}
                       </button>
                     </li>
                   ))}
                 </ul>
-                <div className="mt-4 space-y-3">
-                  <label className="block text-xs font-semibold uppercase" style={{ color: "var(--min-text-3)" }}>
+                <div style={{ display: "grid", gap: 12 }}>
+                  <label className="block text-sm font-semibold" style={{ color: "var(--muted-strong)" }}>
                     Name
                     <input
+                      ref={personaNameRef}
                       value={personaForm.name}
                       onChange={(e) => {
                         const name = e.target.value;
+                        setPersonaFormError(null);
                         setPersonaForm((f) => ({ ...f, name, id: personaIsNew ? slugify(name) : f.id }));
                       }}
-                      className="min-input mt-1 w-full px-3 py-2 text-sm normal-case"
+                      className="control-input mt-1 w-full"
                     />
                   </label>
-                  <label className="block text-xs font-semibold uppercase" style={{ color: "var(--min-text-3)" }}>
+                  <label className="block text-sm font-semibold" style={{ color: "var(--muted-strong)" }}>
                     Persona id
                     <input
                       value={personaForm.id}
                       disabled={!personaIsNew}
                       onChange={(e) => setPersonaForm((f) => ({ ...f, id: e.target.value }))}
-                      className="min-input mt-1 w-full px-3 py-2 font-mono text-sm normal-case disabled:opacity-60"
+                      className="control-input mt-1 w-full font-mono"
                     />
                   </label>
-                  <details>
-                    <summary className="cursor-pointer text-sm font-semibold">Instructions this persona gives the model (system prompt)</summary>
+                  <label className="block text-sm font-semibold" style={{ color: "var(--muted-strong)" }}>
+                    Instructions this persona gives the model (system prompt)
                     <textarea
+                      ref={personaInstructionsRef}
                       value={personaForm.system_prompt}
-                      onChange={(e) => setPersonaForm((f) => ({ ...f, system_prompt: e.target.value }))}
+                      onChange={(e) => {
+                        setPersonaFormError(null);
+                        setPersonaForm((f) => ({ ...f, system_prompt: e.target.value }));
+                      }}
                       rows={4}
-                      className="min-input mt-2 w-full px-3 py-2 text-sm"
+                      className="control-textarea mt-1 w-full"
                     />
-                  </details>
-                  <Btn variant="primary" onClick={() => void savePersonaForm()} className="px-3 py-1.5 text-sm">
-                    Save persona
-                  </Btn>
+                  </label>
+                  {personaFormError && (
+                    <p role="alert" className="text-sm" style={{ color: "var(--danger-text)" }}>
+                      {personaFormError}
+                    </p>
+                  )}
+                  <div>
+                    <button type="button" onClick={() => void savePersonaForm()} className="btn btn-primary text-sm">
+                      Save persona
+                    </button>
+                  </div>
                 </div>
               </div>
               {footer(section)}
             </section>
           ) : section === "Retrieval" ? (
-            <section className="min-card p-5">
-              <h3 className="font-display text-sm font-bold">Documents &amp; retrieval</h3>
-              <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>
+            <section style={cardStyle}>
+              <h3 style={headStyle}>Documents &amp; retrieval</h3>
+              <p className="caption">
                 Plain labels first; exact terms and keys are kept in each row’s “Explain this”. The
                 reranker model needs a reload; chunk knobs below are not yet effective (see badges).
               </p>
-              <details className="mt-3">
+              <details>
                 <summary className="cursor-pointer text-sm font-semibold">Advanced retrieval</summary>
-                <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
+                <div className="mt-3" style={rowsStyle}>{sectionBindings.map(renderBinding)}</div>
               </details>
               {footer(section)}
             </section>
           ) : section === "Appearance" ? (
-            <section className="min-card p-5">
-              <h3 className="font-display text-sm font-bold">Appearance</h3>
-              <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
-              <div className="mt-6 pt-4" style={{ borderTop: "1px solid var(--min-border)" }}>
-                <h4 className="font-display text-sm font-bold">Theme packs</h4>
+            <section style={cardStyle}>
+              <h3 style={headStyle}>Appearance</h3>
+              <div style={rowsStyle}>{sectionBindings.map(renderBinding)}</div>
+              <div className="mt-6 pt-4" style={{ borderTop: "1px solid var(--line)", display: "grid", gap: 12 }}>
+                <h4 style={headStyle}>Theme packs</h4>
                 {packWarnings.map((w) => (
-                  <p key={w} className="mt-2 text-xs text-amber-700 dark:text-amber-400">{w}</p>
+                  <p key={w} className="text-xs" style={{ background: "var(--warn-subtle)", color: "var(--ink)", borderRadius: 6, padding: "4px 8px" }}>{w}</p>
                 ))}
-                {packs.length === 0 && <p className="mt-2 text-sm" style={{ color: "var(--min-text-3)" }}>No theme packs found.</p>}
-                <ul className="mt-3 space-y-2">
+                {packs.length === 0 && <p className="text-sm" style={{ color: "var(--muted)" }}>No theme packs found.</p>}
+                <ul style={{ display: "grid", gap: 8 }}>
                   {packs.map((p) => (
-                    <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-xl p-2.5" style={{ border: "1px solid var(--min-border)" }}>
+                    <li key={p.id} className="flex flex-wrap items-center gap-2" style={{ background: "var(--sunken)", borderRadius: 12, padding: 12 }}>
                       <span className="text-sm font-semibold">{p.name}</span>
-                      <span className="font-mono text-xs" style={{ color: "var(--min-text-3)" }}>{p.id}</span>
-                      {cfg.ui.theme === p.id && <span className="text-xs" style={{ color: "var(--min-text-3)" }}>in use</span>}
-                      <Btn onClick={() => setPendingPackId(p.id)} className="ml-auto px-2 py-1 text-xs">Preview</Btn>
+                      <span className="font-mono text-xs" style={{ color: "var(--muted)" }}>{p.id}</span>
+                      {cfg.ui.theme === p.id && <span className="text-xs" style={{ color: "var(--muted)" }}>in use</span>}
+                      <button type="button" onClick={() => setPendingPackId(p.id)} className="btn btn-soft ml-auto text-xs">Preview</button>
                     </li>
                   ))}
                 </ul>
                 {pendingPack ? (
-                  <div className="min-card mt-4 p-3.5">
+                  <div style={{ background: "var(--sunken)", borderRadius: 12, padding: 16, display: "grid", gap: 12 }}>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-bold">Preview: {pendingPack.name}</span>
                       {pendingPack.id === cfg.ui.theme ? (
-                        <span className="text-xs" style={{ color: "var(--min-text-3)" }}>in use</span>
+                        <span className="text-xs" style={{ color: "var(--muted)" }}>in use</span>
                       ) : (
-                        <Btn variant="primary" onClick={() => void onSet("ui.theme", pendingPack.id)} className="px-3 py-1.5 text-sm">Use this pack</Btn>
+                        <button type="button" onClick={() => void onSet("ui.theme", pendingPack.id)} className="btn btn-primary text-sm">Use this pack</button>
                       )}
-                      <Btn onClick={() => setPendingPackId(null)} className="px-2 py-1 text-xs">Cancel preview</Btn>
+                      <button type="button" onClick={() => setPendingPackId(null)} className="btn btn-soft text-xs">Cancel preview</button>
                     </div>
-                    <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>Preview only — “Use this pack” applies it by setting ui.theme.</p>
-                    <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    <p className="caption">Preview only — “Use this pack” applies it by setting ui.theme.</p>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                       {Object.entries(pendingPack.tokens).map(([name, value]) => (
-                        <div key={name} className="flex items-center gap-2 rounded-xl p-2" style={{ border: "1px solid var(--min-border)" }}>
-                          <span className="h-6 w-6 shrink-0 rounded border" style={{ background: value, borderColor: "var(--min-border-strong)" }} />
+                        <div key={name} className="flex items-center gap-2" style={{ background: "var(--surface)", borderRadius: 10, padding: 8 }}>
+                          <span className="h-6 w-6 shrink-0" style={{ background: value, borderRadius: 6, border: "1px solid var(--line)" }} />
                           <span className="min-w-0">
                             <span className="block truncate font-mono text-[11px]">{name}</span>
-                            <span className="block truncate font-mono text-[11px]" style={{ color: "var(--min-text-3)" }}>{value}</span>
+                            <span className="block truncate font-mono text-[11px]" style={{ color: "var(--muted)" }}>{value}</span>
                           </span>
                         </div>
                       ))}
                     </div>
-                    <details className="mt-3">
+                    <details>
                       <summary className="cursor-pointer text-xs font-semibold">Pack CSS</summary>
-                      <pre className="mt-1 overflow-x-auto rounded-xl p-2 text-xs" style={{ background: "var(--min-surface)" }}>{pendingPack.css ?? "(none)"}</pre>
+                      <pre className="mt-1 overflow-x-auto text-xs" style={{ background: "var(--surface)", borderRadius: 10, padding: 8 }}>{pendingPack.css ?? "(none)"}</pre>
                     </details>
                   </div>
                 ) : null}
@@ -588,13 +613,13 @@ export function SettingsView({
               {footer(section)}
             </section>
           ) : section === "Keybindings" ? (
-            <section className="min-card p-5">
-              <h3 className="font-display text-sm font-bold">Keybindings</h3>
-              <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>
+            <section style={cardStyle}>
+              <h3 style={headStyle}>Keybindings</h3>
+              <p className="caption">
                 Click Capture, then press a combination — or type the exact chord (e.g. Ctrl+N).
                 Conflicts block saving and name both actions.
               </p>
-              <div className="mt-3 space-y-2">
+              <div style={{ display: "grid", gap: 8 }}>
                 {KEYBINDING_ACTIONS.map((a) => (
                   <KeybindingRow
                     key={`${a.id}:${cfg.ui.keybindings[a.id] ?? a.def}`}
@@ -607,57 +632,59 @@ export function SettingsView({
                   />
                 ))}
               </div>
-              <div className="mt-4 flex flex-wrap gap-2 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
-                <Btn onClick={() => void onResetSection("ui.keybindings")} className="px-3 py-1.5 text-xs">
+              <div className="mt-4 flex flex-wrap gap-2 pt-3" style={{ borderTop: "1px solid var(--line)" }}>
+                <button type="button" onClick={() => void onResetSection("ui.keybindings")} className="btn btn-soft text-xs">
                   Reset all keybindings
-                </Btn>
+                </button>
               </div>
             </section>
           ) : section === "Dev mode" ? (
-            <section className="min-card p-5">
-              <h3 className="font-display text-sm font-bold">Developer tools</h3>
-              <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
+            <section style={cardStyle}>
+              <h3 style={headStyle}>Developer tools</h3>
+              <div style={rowsStyle}>{sectionBindings.map(renderBinding)}</div>
               {cfg.ui.dev_mode && (
-              <div className="mt-6 pt-4" style={{ borderTop: "1px solid var(--min-border)" }}>
-                <h4 className="font-display text-sm font-bold">Debug bundle</h4>
-                <p className="mt-1 text-sm" style={{ color: "var(--min-text-2)" }}>
+              <div className="mt-6 pt-4" style={{ borderTop: "1px solid var(--line)", display: "grid", gap: 8 }}>
+                <h4 style={headStyle}>Debug bundle</h4>
+                <p className="text-sm" style={{ color: "var(--muted-strong)" }}>
                   Includes: effective config (token redacted), model list, theme/persona selection.
                   Does not include: server.auth_token value, documents, chat text.
                 </p>
-                <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>
+                <p className="caption">
                   The server.auth_token value is always redacted and the bundle is never sent anywhere —
                   it is copied only when you press the button.
                 </p>
-                <Btn variant="primary" onClick={() => void copyDebugBundle()} className="mt-3 px-3 py-1.5 text-sm">
-                  {copiedDebug ? "Copied" : "Copy debug bundle"}
-                </Btn>
+                <div>
+                  <button type="button" onClick={() => void copyDebugBundle()} className="btn btn-primary text-sm">
+                    {copiedDebug ? "Copied" : "Copy debug bundle"}
+                  </button>
+                </div>
               </div>
               )}
-              <div className="mt-4 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
-                <Btn onClick={() => void onSet("ui.dev_mode", "false")} className="px-3 py-1.5 text-xs">
+              <div className="mt-4 pt-3" style={{ borderTop: "1px solid var(--line)" }}>
+                <button type="button" onClick={() => void onSet("ui.dev_mode", "false")} className="btn btn-soft text-xs">
                   Reset dev mode off
-                </Btn>
+                </button>
               </div>
             </section>
           ) : section === "Settings file" ? (
-            <div className="space-y-4">
-              <section className="min-card p-5">
-                <h3 className="font-display text-sm font-bold">Settings file</h3>
-                <p className="mt-2 text-sm" style={{ color: "var(--min-text-2)" }}>
+            <div style={{ display: "grid", gap: 24 }}>
+              <section style={cardStyle}>
+                <h3 style={headStyle}>Settings file</h3>
+                <p className="text-sm" style={{ color: "var(--muted-strong)" }}>
                   {config!.portable
                     ? <>Portable mode: On — using the settings file next to the app: <span className="font-mono text-xs">{config!.path}</span></>
                     : <>Portable mode: Off — using your usual settings folder: <span className="font-mono text-xs">{config!.path}</span></>}
                 </p>
-                <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>
+                <p className="caption">
                   Put <span className="font-mono">config.toml</span> in the same folder as the app. The
                   app reads that file instead of your usual settings folder, and looks for models
                   beside it. Settings file loaded from: <span className="font-mono">{config!.path}</span>{" "}
-                  <button onClick={() => void navigator.clipboard?.writeText(config!.path)} className="underline">Copy path</button>
+                  <button type="button" onClick={() => void navigator.clipboard?.writeText(config!.path)} className="text-btn" style={{ minHeight: 0 }}>Copy path</button>
                 </p>
-                <div className="mt-3">{sectionBindings.map(renderBinding)}</div>
-                <div className="mt-4 flex flex-wrap items-center gap-2 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
-                  <Btn onClick={() => void exportSettings()} className="px-3 py-1.5 text-sm">Export settings (.toml)</Btn>
-                  <Btn onClick={() => importFileRef.current?.click()} className="px-3 py-1.5 text-sm">Import settings…</Btn>
+                <div>{sectionBindings.map(renderBinding)}</div>
+                <div className="mt-4 flex flex-wrap items-center gap-2 pt-3" style={{ borderTop: "1px solid var(--line)" }}>
+                  <button type="button" onClick={() => void exportSettings()} className="btn btn-soft text-sm">Export settings (.toml)</button>
+                  <button type="button" onClick={() => importFileRef.current?.click()} className="btn btn-soft text-sm">Import settings…</button>
                   <label className="flex items-center gap-1.5 text-sm">
                     <input type="checkbox" checked={mergeImport} onChange={(e) => setMergeImport(e.target.checked)} /> Merge with current settings
                   </label>
@@ -673,119 +700,126 @@ export function SettingsView({
                     }}
                   />
                 </div>
-                <div className="mt-4 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
+                <div className="mt-4 pt-3" style={{ borderTop: "1px solid var(--line)" }}>
                   {confirmResetAll ? (
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm">Reset all settings to defaults? This replaces your settings file (a backup is kept).</span>
                       <button
+                        type="button"
                         onClick={() => {
                           setConfirmResetAll(false);
                           void onResetConfig(null).then(onConfigChange).catch((e) => setError(String(e)));
                         }}
-                        className="rounded-full bg-red-600 px-3 py-1.5 text-sm font-semibold text-white"
+                        className="btn text-sm"
+                        style={{ background: "var(--danger-text)", color: "var(--danger-subtle)" }}
                       >
                         Confirm reset all
                       </button>
-                      <Btn onClick={() => setConfirmResetAll(false)} className="px-3 py-1.5 text-sm">Cancel</Btn>
+                      <button type="button" onClick={() => setConfirmResetAll(false)} className="btn btn-soft text-sm">Cancel</button>
                     </div>
                   ) : (
-                    <button onClick={() => setConfirmResetAll(true)} className="rounded-full px-3 py-1.5 text-sm font-semibold text-red-700 dark:text-red-300" style={{ border: "1px solid var(--min-border-strong)" }}>
+                    <button type="button" onClick={() => setConfirmResetAll(true)} className="btn btn-danger-soft text-sm">
                       Reset all settings
                     </button>
                   )}
-                  <Btn onClick={onRunFirstRun} className="ml-2 px-3 py-1.5 text-sm">
+                  <button type="button" onClick={onRunFirstRun} className="btn btn-soft ml-2 text-sm">
                     Run the welcome tutorial again
-                  </Btn>
+                  </button>
                 </div>
               </section>
 
-              <section className="min-card p-5">
-                <h3 className="font-display text-sm font-bold">Shareable setup (recipe)</h3>
-                <p className="mt-1 text-xs" style={{ color: "var(--min-text-3)" }}>
+              <section style={cardStyle}>
+                <h3 style={headStyle}>Shareable setup (recipe)</h3>
+                <p className="caption">
                   A recipe is a subset bundle (persona + theme + retrieval preset + model preferences),
                   not a settings backup. Preview before applying.
                 </p>
-                {recipeError && <p className="mt-2 text-sm text-red-700 dark:text-red-300">{recipeError}</p>}
+                {recipeError && <p role="alert" className="text-sm" style={{ color: "var(--danger-text)" }}>{recipeError}</p>}
                 {recipes?.warnings.map((w) => (
-                  <p key={w} className="mt-1 text-xs text-amber-700 dark:text-amber-400">{w}</p>
+                  <p key={w} className="text-xs" style={{ background: "var(--warn-subtle)", color: "var(--ink)", borderRadius: 6, padding: "4px 8px" }}>{w}</p>
                 ))}
-                <ul className="mt-3 space-y-2">
+                <ul style={{ display: "grid", gap: 8 }}>
                   {(recipes?.recipes ?? []).map((r, i) => {
                     const name = typeof r.name === "string" ? r.name : `recipe-${i + 1}`;
                     return (
-                      <li key={name} className="rounded-xl p-3" style={{ border: "1px solid var(--min-border)" }}>
+                      <li key={name} style={{ background: "var(--sunken)", borderRadius: 12, padding: 12 }}>
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold">{name}</span>
-                          <Btn
-                            variant="primary"
+                          <button
+                            type="button"
                             onClick={() => {
                               void backend
                                 .applyRecipe(JSON.stringify(r))
                                 .then(onConfigChange)
                                 .catch((e) => setError(String(e instanceof Error ? e.message : e)));
                             }}
-                            className="ml-auto px-3 py-1.5 text-sm"
+                            className="btn btn-primary ml-auto text-sm"
                           >
                             Apply recipe
-                          </Btn>
+                          </button>
                         </div>
                         <details className="mt-2">
                           <summary className="cursor-pointer text-xs font-semibold">Preview recipe values</summary>
-                          <pre className="mt-1 max-h-48 overflow-auto rounded-xl p-2 text-xs" style={{ background: "var(--min-surface)" }}>{JSON.stringify(r, null, 2)}</pre>
+                          <pre className="mt-1 max-h-48 overflow-auto text-xs" style={{ background: "var(--surface)", borderRadius: 10, padding: 8 }}>{JSON.stringify(r, null, 2)}</pre>
                         </details>
                       </li>
                     );
                   })}
-                  {recipes && recipes.recipes.length === 0 && <li className="text-sm" style={{ color: "var(--min-text-3)" }}>No recipes found.</li>}
+                  {recipes && recipes.recipes.length === 0 && <li className="text-sm" style={{ color: "var(--muted)" }}>No recipes found.</li>}
                 </ul>
-                <div className="mt-4 flex flex-wrap items-center gap-2 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
+                <div className="mt-4 flex flex-wrap items-center gap-2 pt-3" style={{ borderTop: "1px solid var(--line)" }}>
                   <label className="text-sm">
                     Recipe name{" "}
-                    <input value={recipeName} onChange={(e) => setRecipeName(e.target.value)} className={`${inputCls} ml-1`} />
+                    <span style={{ display: "inline-block", width: 180, verticalAlign: "middle" }}>
+                      <input value={recipeName} onChange={(e) => setRecipeName(e.target.value)} className={`${inputCls} ml-1`} />
+                    </span>
                   </label>
-                  <span className="font-mono text-xs" style={{ color: "var(--min-text-3)" }}>Suggested filename: {slugify(recipeName)}.json</span>
-                  <Btn
+                  <span className="font-mono text-xs" style={{ color: "var(--muted)" }}>Suggested filename: {slugify(recipeName)}.json</span>
+                  <button
+                    type="button"
                     onClick={() => {
                       void backend
                         .exportRecipe(recipeName.trim() || "my-recipe")
-                        .then((text) => download(`${slugify(recipeName.trim() || "my-recipe")}.json`, text, "application/json"))
+                        .then((text) => download(`${slugify(recipeName.trim() || "my-recipe")}.json`, text))
                         .catch((e) => setError(String(e instanceof Error ? e.message : e)));
                     }}
-                    className="px-3 py-1.5 text-sm"
+                    className="btn btn-soft text-sm"
                   >
                     Export current setup as recipe
-                  </Btn>
+                  </button>
                 </div>
               </section>
 
-              <section className="min-card p-5" style={{ borderColor: "var(--min-border-strong)" }}>
-                <h3 className="font-display text-sm font-bold text-red-800 dark:text-red-300">Danger zone</h3>
-                <p className="mt-1 text-sm" style={{ color: "var(--min-text-2)" }}>
+              <section className="alert alert-error">
+                <h3 style={{ fontSize: 14 }}>Danger zone</h3>
+                <p>
                   Delete all conversations, messages and settings stored by the app.
                   Documents in the library are not touched here.
                 </p>
                 {confirmDelete ? (
                   <button
+                    type="button"
                     onClick={async () => {
                       await backend.deleteAllData();
                       setConfirmDelete(false);
                       onDeletedAll();
                     }}
-                    className="mt-2 rounded-full bg-red-600 px-3 py-1.5 text-sm font-semibold text-white"
+                    className="btn text-sm"
+                    style={{ background: "var(--danger-text)", color: "var(--danger-subtle)" }}
                   >
                     Confirm — delete all app data
                   </button>
                 ) : (
-                  <button onClick={() => setConfirmDelete(true)} className="mt-2 rounded-full border border-red-300 px-3 py-1.5 text-sm font-semibold text-red-700 dark:border-red-800 dark:text-red-300">
+                  <button type="button" onClick={() => setConfirmDelete(true)} className="btn btn-soft text-sm">
                     Delete all app data
                   </button>
                 )}
               </section>
             </div>
           ) : (
-            <section className="min-card p-5">
-              <h3 className="font-display text-sm font-bold">{section}</h3>
-              <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
+            <section style={cardStyle}>
+              <h3 style={headStyle}>{section}</h3>
+              <div style={rowsStyle}>{sectionBindings.map(renderBinding)}</div>
               {footer(section)}
             </section>
           )}
@@ -797,42 +831,37 @@ export function SettingsView({
 
 function BindingHead({ b, cfg }: { b: Binding; cfg: ConfigDto["config"] }) {
   const tierBadge =
-    b.tier === "stored" ? (
-      <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ background: "var(--min-accent-soft)", color: "var(--min-accent-soft-ink)" }}>Saved</span>
+    b.tier === "effective" ? (
+      <span className="tag-chip"><span className="dot dot-ok" />Effective</span>
+    ) : b.tier === "stored" ? (
+      <span className="tag-chip">Saved</span>
     ) : b.tier === "not-effective" ? (
-      <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ border: "1px solid var(--min-border)", color: "var(--min-text-3)" }}>Not yet</span>
-    ) : b.tier === "headless" ? (
-      <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ border: "1px solid var(--min-border)", color: "var(--min-text-3)" }}>Read-only</span>
-    ) : null;
+      <span className="tag-chip" style={{ background: "var(--warn-subtle)" }}>Not yet</span>
+    ) : (
+      <span className="tag-chip">Read-only</span>
+    );
   return (
     <div>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-semibold">{b.label}</span>
         {tierBadge}
-        <span
-          className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-          style={
-            b.reload === "reload"
-              ? { border: "1px solid var(--min-text)", color: "var(--min-text)" }
-              : { border: "1px solid var(--min-border)", color: "var(--min-text-3)" }
-          }
-        >
+        <span className="caption font-mono" style={{ fontSize: 11 }}>
           {RELOAD_LABEL[b.reload]}
         </span>
       </div>
-      <div className="font-mono text-[11px]" style={{ color: "var(--min-text-3)" }}>{b.key}</div>
+      <div className="font-mono" style={{ fontSize: 11, color: "var(--muted)" }}>{b.key}</div>
       <details>
-        <summary className="mt-0.5 cursor-pointer text-xs" style={{ color: "var(--min-text-3)" }} title={b.help}>
+        <summary className="caption mt-0.5 cursor-pointer" title={b.help}>
           Explain this
         </summary>
-        <p className="mt-0.5 text-xs" style={{ color: "var(--min-text-2)" }}>
+        <p className="caption mt-0.5">
           {b.help}
           {b.reason ? <> {b.reason}</> : null}
         </p>
-        <p className="text-xs" style={{ color: "var(--min-text-3)" }}>Default: {fmtVal(getDotted(DEFAULT_CONFIG, b.key))}</p>
+        <p className="caption">Default: {fmtVal(getDotted(DEFAULT_CONFIG, b.key))}</p>
       </details>
       {b.tier !== "effective" && b.reason && (
-        <p className="mt-0.5 text-xs" style={{ color: "var(--min-text-3)" }}>{b.reason}</p>
+        <p className="mt-0.5 text-xs" style={{ color: b.tier === "not-effective" ? "var(--danger-text)" : "var(--muted)" }}>{b.reason}</p>
       )}
       <span className="sr-only">{cfg ? "" : ""}</span>
     </div>
@@ -858,37 +887,42 @@ function BindingRow({
   const changed = JSON.stringify(value) !== JSON.stringify(def);
   const disabled = b.key === "privacy.telemetry";
   const valueStr = value === undefined ? "" : String(value);
+  const [rowError, setRowError] = useState<string | null>(null);
+  const [resetNonce, setResetNonce] = useState(0);
 
   const commit = (v: string) => {
     void onSet(b.key, v).catch(() => {});
   };
 
-  const inputCls = "min-input px-2.5 py-1.5 text-sm";
-
   let control: React.ReactNode;
   if (b.kind === "toggle") {
     control = (
-      <input
-        type="checkbox"
-        role="switch"
-        aria-checked={Boolean(value)}
-        checked={Boolean(value)}
-        disabled={disabled}
-        onChange={(e) => commit(String(e.target.checked))}
-      />
+      <label className="switch-row">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-checked={Boolean(value)}
+          checked={Boolean(value)}
+          disabled={disabled}
+          onChange={(e) => commit(String(e.target.checked))}
+        />
+        <span className="switch"><span className="thumb" /></span>
+      </label>
     );
   } else if (b.kind === "select") {
     control = (
-      <select value={valueStr} disabled={disabled} onChange={(e) => commit(e.target.value)} className={inputCls}>
-        {(options ?? b.options ?? []).map((o) => (
-          <option key={o.value} value={o.value} disabled={Boolean((o as { disabled?: boolean }).disabled)}>
-            {o.label}
-          </option>
-        ))}
-        {valueStr && !(options ?? b.options ?? []).some((o) => o.value === valueStr) && (
-          <option value={valueStr}>{valueStr}</option>
-        )}
-      </select>
+      <span style={{ display: "inline-block", width: 224, flex: "none" }}>
+        <select value={valueStr} disabled={disabled} onChange={(e) => commit(e.target.value)} className="control-select">
+          {(options ?? b.options ?? []).map((o) => (
+            <option key={o.value} value={o.value} disabled={Boolean((o as { disabled?: boolean }).disabled)}>
+              {o.label}
+            </option>
+          ))}
+          {valueStr && !(options ?? b.options ?? []).some((o) => o.value === valueStr) && (
+            <option value={valueStr}>{valueStr}</option>
+          )}
+        </select>
+      </span>
     );
   } else if (b.kind === "slider") {
     control = (
@@ -903,27 +937,50 @@ function BindingRow({
           onChange={(e) => commit(e.target.value)}
           aria-label={b.label}
         />
-        <span className="w-14 font-mono text-sm">{valueStr}</span>
+        <span className="num" style={{ minWidth: 56 }}>{valueStr}</span>
       </span>
     );
   } else if (b.kind === "number") {
     control = (
-      <input
-        key={valueStr}
-        type="number"
-        defaultValue={valueStr}
-        min={b.min}
-        max={b.max}
-        step={b.step}
-        disabled={disabled}
-        onBlur={(e) => {
-          if (e.target.value !== valueStr) commit(e.target.value);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-        }}
-        className={`${inputCls} w-36 font-mono`}
-      />
+      <span style={{ display: "inline-block", width: 144, flex: "none" }}>
+        <input
+          key={`${valueStr}:${resetNonce}`}
+          type="number"
+          defaultValue={valueStr}
+          min={b.min}
+          max={b.max}
+          step={b.step}
+          disabled={disabled}
+          onFocus={() => setRowError(null)}
+          onChange={() => setRowError(null)}
+          onBlur={(e) => {
+            if (e.target.value === valueStr) return;
+            const raw = e.target.value.trim();
+            const parsed = raw === "" ? NaN : Number(raw);
+            const outOfRange =
+              Number.isNaN(parsed) ||
+              (b.min !== undefined && parsed < b.min) ||
+              (b.max !== undefined && parsed > b.max);
+            if (outOfRange) {
+              setRowError(
+                b.min !== undefined && b.max !== undefined
+                  ? `Enter a value between ${b.min} and ${b.max}.`
+                  : b.min !== undefined
+                    ? `Enter a value of at least ${b.min}.`
+                    : `Enter a value of at most ${b.max}.`,
+              );
+              e.target.value = valueStr;
+              setResetNonce((n) => n + 1);
+              return;
+            }
+            commit(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          }}
+          className="control-input font-mono"
+        />
+      </span>
     );
   } else if (b.kind === "multiline") {
     control = (
@@ -935,7 +992,7 @@ function BindingRow({
         onBlur={(e) => {
           if (e.target.value !== valueStr) commit(e.target.value);
         }}
-        className={`${inputCls} min-h-36 w-full flex-1 resize-y`}
+        className="control-textarea min-h-36 w-full flex-1"
       />
     );
   } else {
@@ -953,13 +1010,13 @@ function BindingRow({
         onKeyDown={(e) => {
           if (e.key === "Enter") (e.target as HTMLInputElement).blur();
         }}
-        className={`${inputCls} w-full max-w-xs font-mono`}
+        className="control-input w-full max-w-xs font-mono"
       />
     );
   }
 
   return (
-    <div className="settings-row min-card flex flex-wrap items-start gap-3 p-3.5">
+    <div className="settings-row flex flex-wrap items-start gap-3" style={{ background: "var(--sunken)", borderRadius: 12, padding: 16 }}>
       <div className={b.kind === "multiline" ? "min-w-48 basis-full" : "min-w-48 flex-1"}>
         <BindingHead b={b} cfg={cfg} />
       </div>
@@ -967,17 +1024,23 @@ function BindingRow({
         {control}
         {b.kind === "slider" && <span className="sr-only">value</span>}
         {changed && !disabled && (
-          <Btn
+          <button
+            type="button"
             onClick={() => commit(String(def ?? ""))}
             title={`Reset ${b.key} to default ${fmtVal(def)}`}
-            className="px-2 py-1 text-xs"
+            className="btn btn-ghost text-xs"
           >
             Reset
-          </Btn>
+          </button>
         )}
       </div>
+      {rowError && (
+        <p role="alert" className="caption w-full" style={{ color: "var(--danger-text)" }}>
+          {rowError}
+        </p>
+      )}
       {(b.min !== undefined || b.max !== undefined) && (
-        <div className="w-full text-[11px]" style={{ color: "var(--min-text-3)" }}>
+        <div className="caption w-full font-mono" style={{ fontSize: 11 }}>
           Range: {b.min ?? "—"}…{b.max ?? "—"} · Default: {fmtVal(def)}
         </div>
       )}
@@ -1046,47 +1109,50 @@ function KeybindingRow({
   }
 
   return (
-    <div className="min-card p-3.5">
+    <div style={{ background: "var(--sunken)", borderRadius: 12, padding: 16 }}>
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-44 flex-1">
           <div className="text-sm font-semibold">{action.label}</div>
-          <div className="font-mono text-[11px]" style={{ color: "var(--min-text-3)" }}>ui.keybindings.{action.id}</div>
+          <div className="font-mono" style={{ fontSize: 11, color: "var(--muted)" }}>ui.keybindings.{action.id}</div>
         </div>
-        <input
-          value={capturing ? "Press a key combination…" : draft}
-          readOnly={capturing}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            setConflict(null);
-          }}
-          aria-label={`Chord for ${action.label}`}
-          className="min-input w-44 px-2.5 py-1.5 font-mono text-sm"
-        />
-        <Btn
+        <span style={{ display: "inline-block", width: 176, flex: "none" }}>
+          <input
+            value={capturing ? "Press a key combination…" : draft}
+            readOnly={capturing}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setConflict(null);
+            }}
+            aria-label={`Chord for ${action.label}`}
+            className="control-input font-mono text-sm"
+          />
+        </span>
+        <button
+          type="button"
           onClick={() => setCapturing((c) => !c)}
-          className="px-2.5 py-1 text-xs"
-          style={capturing ? { background: "var(--min-text)", color: "var(--min-bg)" } : undefined}
+          className={`btn ${capturing ? "btn-primary" : "btn-ghost"} text-xs`}
         >
           {capturing ? "Cancel" : "Capture"}
-        </Btn>
-        <Btn variant="primary" onClick={save} disabled={!dirty} className="px-2.5 py-1 text-xs">
+        </button>
+        <button type="button" onClick={save} disabled={!dirty} className="btn btn-primary text-xs">
           Save
-        </Btn>
-        <Btn
+        </button>
+        <button
+          type="button"
           onClick={() => {
             setConflict(null);
             void onSet(`ui.keybindings.${action.id}`, action.def).catch(() => {});
           }}
-          className="px-2.5 py-1 text-xs"
+          className="btn btn-ghost text-xs"
         >
           Reset
-        </Btn>
-        <span className="text-[11px]" style={{ color: "var(--min-text-3)" }}>default {action.def}</span>
+        </button>
+        <span className="caption font-mono" style={{ fontSize: 11 }}>default {action.def}</span>
       </div>
       {conflict && (
-        <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-300">
+        <p role="alert" className="mt-2 text-xs" style={{ color: "var(--danger-text)" }}>
           {conflict}{" "}
-          <button className="underline" onClick={() => document.getElementById(`kb-${action.id}`)?.scrollIntoView()}>
+          <button type="button" className="text-btn" style={{ minHeight: 0 }} onClick={() => document.getElementById(`kb-${action.id}`)?.scrollIntoView()}>
             Jump to the other action
           </button>
         </p>

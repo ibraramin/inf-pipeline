@@ -323,6 +323,47 @@ function ensureMockConversation(id: string): MockStoredMsg[] {
   return rows;
 }
 
+/** Seeded inspector chunks (the former fixed inspect() hits, verbatim;
+ *  rerank_score here is the rerank-on value). inspect() filters/sorts them. */
+const MOCK_INSPECT_CHUNKS = [
+  {
+    chunk_id: 2,
+    document_id: 2,
+    breadcrumb: "Rust language notes > Overview",
+    heading_path: "Rust language notes > Overview",
+    text: RUST_CHUNK,
+    rrf_score: 0.0325,
+    fts_rank: 1,
+    vector_rank: 1,
+    vector_score: 0.891,
+    rerank_score: 0.987,
+  },
+  {
+    chunk_id: 1,
+    document_id: 1,
+    breadcrumb: "Install and toolchain guide > Install",
+    heading_path: "Install and toolchain guide > Install",
+    text: "Cargo builds Rust projects quickly and manages their dependencies.",
+    rrf_score: 0.0164,
+    fts_rank: 2,
+    vector_rank: 3,
+    vector_score: 0.612,
+    rerank_score: 0.743,
+  },
+  {
+    chunk_id: 5,
+    document_id: 3,
+    breadcrumb: "Sourdough field notes",
+    heading_path: "Sourdough field notes",
+    text: "Feed the starter with equal parts flour and water the night before you bake.",
+    rrf_score: 0.0081,
+    fts_rank: null,
+    vector_rank: 2,
+    vector_score: 0.498,
+    rerank_score: 0.021,
+  },
+] as const;
+
 export const mockBackend: Backend = {
   kind: "mock",
   async chatStream(requestId, messages, _maxTokens, onEvent) {
@@ -397,46 +438,22 @@ export const mockBackend: Backend = {
       abstain_reason: null,
     };
   },
-  async inspect(_query, _limit, rerank) {
+  async inspect(query, limit, rerank) {
     await delay(200);
-    return [
-      {
-        chunk_id: 2,
-        document_id: 2,
-        breadcrumb: "Rust language notes > Overview",
-        heading_path: "Rust language notes > Overview",
-        text: RUST_CHUNK,
-        rrf_score: 0.0325,
-        fts_rank: 1,
-        vector_rank: 1,
-        vector_score: 0.891,
-        rerank_score: rerank ? 0.987 : null,
-      },
-      {
-        chunk_id: 1,
-        document_id: 1,
-        breadcrumb: "Install and toolchain guide > Install",
-        heading_path: "Install and toolchain guide > Install",
-        text: "Cargo builds Rust projects quickly and manages their dependencies.",
-        rrf_score: 0.0164,
-        fts_rank: 2,
-        vector_rank: 3,
-        vector_score: 0.612,
-        rerank_score: rerank ? 0.743 : null,
-      },
-      {
-        chunk_id: 5,
-        document_id: 3,
-        breadcrumb: "Sourdough field notes",
-        heading_path: "Sourdough field notes",
-        text: "Feed the starter with equal parts flour and water the night before you bake.",
-        rrf_score: 0.0081,
-        fts_rank: null,
-        vector_rank: 2,
-        vector_score: 0.498,
-        rerank_score: rerank ? 0.021 : null,
-      },
-    ];
+    // Query-aware (minimal honesty): tokenize [a-z0-9]{3,}, score seeded
+    // chunks by distinct-token overlap in breadcrumb/heading/text, keep
+    // overlap>0 sorted desc (rrf breaks ties). Empty/no-overlap -> [].
+    const tokens = [...new Set(query.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [])];
+    if (tokens.length === 0) return [];
+    const cap = typeof limit === "number" && limit > 0 ? limit : Number.POSITIVE_INFINITY;
+    return MOCK_INSPECT_CHUNKS.map((hit) => {
+      const haystack = `${hit.breadcrumb} ${hit.heading_path} ${hit.text}`.toLowerCase();
+      return { hit, overlap: tokens.filter((t) => haystack.includes(t)).length };
+    })
+      .filter(({ overlap }) => overlap > 0)
+      .sort((a, b) => b.overlap - a.overlap || b.hit.rrf_score - a.hit.rrf_score)
+      .slice(0, cap)
+      .map(({ hit }) => ({ ...hit, rerank_score: rerank ? hit.rerank_score : null }));
   },
   async listDocuments() {
     return mockDocs;

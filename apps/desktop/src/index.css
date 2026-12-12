@@ -1,505 +1,556 @@
-/* Hallmark "Ink" port (design-bakeoff/hallmark): paper + ink hairlines,
-   one teal signal, Epilogue-first type. Offline-first: NO remote fonts —
-   "Epilogue"/"IBM Plex Mono" apply only when locally installed, else the
-   ui-sans-serif/system stack takes over. The prototype's dark remap is
-   bound to the app's html.dark class (App.tsx theme toggle) instead of
-   prefers-color-scheme; the light paper theme is the hallmark-native
-   presentation. Token NAMES stay --min-* so existing components and the
-   theme-pack / ui.accent override layer keep working unchanged. */
 @import "tailwindcss";
-
 @custom-variant dark (&:where(.dark, .dark *));
+
+/* Broom ("Sweep Line") port — design-bakeoff/broom/style.css.
+   One separation technique (fill only), two type families (IBM Plex Sans +
+   IBM Plex Mono, self-hosted), soft radii by height, 36px control row,
+   spacing on the 4px scale. No shadows anywhere; surfaces separate by fill.
+   --inf-accent is kept only as a legacy signal variable (other lanes may set
+   it inline). It is deliberately NOT referenced by .btn-primary (or any
+   button fill): primary buttons always stay ink — the violet-accent bug
+   lesson. Do not add a theme-pack/accent rule that repaints .btn-primary. */
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/IBMPlexSans-400.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/IBMPlexSans-600.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/IBMPlexSans-700.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/IBMPlexMono-400.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/IBMPlexMono-500.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/IBMPlexMono-600.woff2") format("woff2");
+}
 
 :root {
   color-scheme: light;
-  --min-bg: oklch(99.5% 0.003 100);        /* paper */
-  --min-panel: oklch(99.5% 0.003 100);     /* paper */
-  --min-surface: oklch(97% 0.004 100);     /* paper-2 */
-  --min-elevated: oklch(94% 0.006 100);    /* paper-3 */
-  --min-border: oklch(89% 0.004 100);      /* rule */
-  --min-border-strong: oklch(72% 0.002 100);
-  --min-text: oklch(16% 0 0);              /* ink */
-  --min-text-2: oklch(28% 0 0);            /* ink-2 */
-  --min-text-3: oklch(44% 0 0);            /* muted */
-  --min-accent: oklch(50% 0.095 188);      /* teal signal */
-  --min-accent-bright: oklch(50% 0.095 188);
-  --min-accent-soft: oklch(93% 0.05 190);
-  --min-accent-soft-ink: oklch(27% 0.045 190);
-  --min-accent-ink: oklch(99.5% 0.003 100);
-  --min-shadow: 0 20px 40px oklch(20% 0 0 / 0.16);
+  --page: #f6f7f9;
+  --page-subtle: #eef0f3;
+  --surface: #ffffff;
+  --sunken: #f6f7f9;
+  --sunken-hover: #e7e9ed;
+  --soft: #dbdddf;
+  --soft-hover: #cacbce;
+  --ink: #191c21;
+  --ink-hover: #31343a;
+  --on-ink: #f6f7f9;
+  --muted: #59616a;
+  --muted-strong: #59616a;
+  --line: #d8dade;
+  --danger-subtle: #f7e0e2;
+  --danger-text: #9c0016;
+  /* Aliases for legacy call sites: solid danger fill (= danger-text hex,
+     white text stays readable) and --border = the Broom hairline. */
+  --danger: #9c0016;
+  --border: var(--line);
+  --success: var(--success-text);
+  --alert-bg: var(--danger-subtle);
+  --alert-text: var(--danger-text);
+  --warning-bg: var(--warn-subtle);
+  --warning-text: #92400e;
+  --warning: var(--warning-text);
+  --warn: var(--warning-text);
+  --success-subtle: #dff1e6;
+  --success-text: #00682a;
+  --warn-subtle: #f7eae0;
+  --mark: #f9d976;
+  --radius-control: 10px;
+  --radius-item: 6px;
+  --radius-surface: 12px;
+  --radius-overlay: 16px;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --font-body: "IBM Plex Sans", "Source Sans 3", Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", "IBM Plex Sans", monospace;
+  --inf-accent: #191c21;
 }
 
-:root.dark {
+/* Dark remap — NET-NEW (Broom ships no dark theme; this inverse ramp is
+   invented here, bound to html.dark like the rest of the app theme). */
+html.dark {
   color-scheme: dark;
-  --min-bg: oklch(21% 0.004 100);
-  --min-panel: oklch(21% 0.004 100);
-  --min-surface: oklch(25% 0.005 100);
-  --min-elevated: oklch(30% 0.006 100);
-  --min-border: oklch(38% 0.005 100);
-  --min-border-strong: oklch(52% 0.005 100);
-  --min-text: oklch(93% 0.003 100);
-  --min-text-2: oklch(82% 0.004 100);
-  --min-text-3: oklch(70% 0.005 100);
-  --min-accent: oklch(72% 0.11 188);
-  --min-accent-bright: oklch(78% 0.12 188);
-  --min-accent-soft: oklch(32% 0.06 190);
-  --min-accent-soft-ink: oklch(88% 0.05 190);
-  --min-accent-ink: oklch(20% 0.03 190);
-  --min-shadow: 0 20px 40px oklch(12% 0.003 100 / 0.55);
+  --page: #141619;
+  --page-subtle: #1a1d20;
+  --surface: #1d2024;
+  --sunken: #262a2f;
+  --sunken-hover: #32373e;
+  --soft: #2e333a;
+  --soft-hover: #3a4048;
+  --ink: #f2f3f5;
+  --ink-hover: #dcdfe3;
+  --on-ink: #141619;
+  --muted: #9aa3ad;
+  --muted-strong: #9aa3ad;
+  --line: #343a41;
+  --danger-subtle: #3d2226;
+  --danger-text: #ffabb3;
+  /* Dark danger solid: readable on the dark subtle fill, white text ok. */
+  --danger: #e5534b;
+  --border: var(--line);
+  --success: var(--success-text);
+  --alert-bg: var(--danger-subtle);
+  --alert-text: var(--danger-text);
+  --warning-bg: var(--warn-subtle);
+  --warning-text: #f5c07f;
+  --warning: var(--warning-text);
+  --warn: var(--warning-text);
+  --success-subtle: #1e3529;
+  --success-text: #7ee0a3;
+  --warn-subtle: #38291a;
+  --mark: #8a6d1f;
+  --inf-accent: #f2f3f5;
 }
 
-html,
-body,
-#root {
-  height: 100%;
-}
-
+* { box-sizing: border-box; }
+html { scroll-padding-top: 16px; }
+html, body, #root { height: 100%; }
 body {
-  @apply antialiased;
-  background: var(--min-bg);
-  color: var(--min-text);
-  font-family: "Epilogue", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  line-height: 1.55;
-  caret-color: var(--min-accent);
-}
-
-.font-display {
-  font-family: "Epilogue", ui-sans-serif, system-ui, sans-serif;
-  font-weight: 700;
-  letter-spacing: -0.04em;
-}
-
-h1,
-h2,
-h3 {
-  font-family: "Epilogue", ui-sans-serif, system-ui, sans-serif;
-  font-weight: 700;
-  letter-spacing: -0.04em;
-  line-height: 1.1;
-}
-
-code,
-pre,
-kbd,
-.font-mono {
-  font-family: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
-}
-
-::selection {
-  background: var(--min-accent-soft);
-  color: var(--min-accent-soft-ink);
-}
-
-/* Hallmark bordered app frame: the prototype .app carries a 1px ink border;
-   in the full-window app the frame sits around the shell (16px paper margin
-   outside it) rather than at the literal window edge. */
-.app-root {
-  height: calc(100vh - 32px);
-  margin: 16px;
-  border: 1px solid var(--min-text);
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--min-panel);
-}
-
-/* Visible keyboard focus everywhere — accent outline (hallmark focus). */
-:focus-visible {
-  outline: 2px solid var(--min-accent-bright);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-
-/* ── Shared primitives, hallmark shapes ──
-   Primary = flat ink pill (prototype .btn); squircle (12px) is reserved
-   for the sidebar New chat button only (App.tsx inline style). */
-.min-card {
-  background: var(--min-panel);
-  border: 1px solid var(--min-border);
-  border-radius: 12px;
-}
-.min-input {
-  background: var(--min-panel);
-  border: 1px solid var(--min-border-strong);
-  border-radius: 12px;
-  color: var(--min-text);
-  caret-color: var(--min-accent);
-}
-.min-input::placeholder {
-  color: var(--min-text-3);
-}
-.min-input:hover {
-  background: var(--min-surface);
-}
-.min-input:focus {
-  border-color: var(--min-accent);
-  outline: 2px solid var(--min-accent);
-  outline-offset: -1px;
-}
-.min-btn-primary {
-  background: var(--min-text);
-  border: 1px solid var(--min-text);
-  color: var(--min-bg);
-  font-weight: 600;
-  border-radius: 9999px;
-  transition: background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.min-btn-primary:hover:not(:disabled) {
-  background: var(--min-text-2);
-}
-.min-btn-primary:active:not(:disabled) {
-  transform: translateY(1px);
-}
-.min-btn-primary:disabled {
-  opacity: 0.55;
-}
-.min-btn-ghost {
-  background: var(--min-panel);
-  border: 1px solid var(--min-border);
-  color: var(--min-text);
-  border-radius: 9999px;
-  transition: background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.min-btn-ghost:hover:not(:disabled) {
-  background: var(--min-surface);
-}
-.min-btn-ghost:disabled {
-  opacity: 0.55;
-}
-.min-chip {
-  background: var(--min-elevated);
-  color: var(--min-text-2);
-  border-radius: 9999px;
-  font-weight: 600;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-.min-chip:hover {
-  background: var(--min-accent-soft);
-  color: var(--min-accent-soft-ink);
-}
-
-/* Hallmark citation affordance (.cite): quiet underlined reference whose
-   text deepens to the accent-soft ink; opening it shows the drawer. */
-.cite-btn {
-  background: transparent;
-  border: 0;
-  color: var(--min-accent-soft-ink);
-  border-radius: 9999px;
-  font-weight: 700;
-  text-decoration: underline;
-  text-decoration-color: var(--min-accent);
-  text-underline-offset: 3px;
-  cursor: pointer;
-  transition: background-color 0.12s ease;
-}
-.cite-btn:hover {
-  background: var(--min-elevated);
-}
-
-/* Ruled conversation rows (prototype .ruled/.convo). */
-.hm-convo {
-  border-bottom: 1px solid var(--min-border);
-  border-radius: 0;
-  transition: background-color 0.12s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.hm-convo:hover {
-  background: var(--min-elevated);
-}
-.hm-nav-item:hover {
-  background: var(--min-elevated);
-}
-
-/* Markdown code/links settle on hallmark tokens. */
-.markdown-body code {
-  background: var(--min-elevated);
-  color: var(--min-text);
-}
-.markdown-body pre {
-  background: var(--min-surface);
-  border: 1px solid var(--min-border);
-}
-.markdown-body pre code {
-  background: transparent;
-  color: var(--min-text);
-}
-.markdown-body a {
-  color: var(--min-accent-soft-ink);
-  text-decoration-color: var(--min-accent);
-}
-
-/* ── Utility remap: the long tail of zinc/cyan utilities settles onto the
-   Ink ramp. Unlayered CSS wins over Tailwind's utility layer. ── */
-.dark .app-root .dark\:bg-zinc-900 {
-  background-color: var(--min-surface);
-}
-.dark .app-root .dark\:bg-zinc-800 {
-  background-color: var(--min-elevated);
-}
-.dark .app-root .dark\:bg-zinc-950 {
-  background-color: var(--min-panel);
-}
-.dark .app-root .dark\:border-zinc-800,
-.dark .app-root .dark\:border-zinc-800\/70 {
-  border-color: var(--min-border);
-}
-.dark .app-root .dark\:border-zinc-700 {
-  border-color: var(--min-border-strong);
-}
-.dark .app-root .dark\:text-zinc-300 {
-  color: var(--min-text-2);
-}
-.dark .app-root .dark\:text-zinc-400 {
-  color: var(--min-text-3);
-}
-.dark .app-root .dark\:text-cyan-300 {
-  color: var(--min-accent-bright);
-}
-.app-root .bg-white {
-  background-color: var(--min-panel);
-}
-.app-root .border-zinc-200 {
-  border-color: var(--min-border);
-}
-.app-root .border-zinc-300 {
-  border-color: var(--min-border-strong);
-}
-.app-root .text-zinc-600 {
-  color: var(--min-text-2);
-}
-.app-root .text-zinc-500 {
-  color: var(--min-text-3);
-}
-/* Remaining raw cyan utilities become ink/teal hallmark roles; the
-   !important pack/accent rules below still win while active. */
-.app-root .bg-cyan-400 {
-  background-color: var(--min-text);
-  color: var(--min-bg);
-}
-.app-root .bg-cyan-50 {
-  background-color: var(--min-accent-soft);
-}
-.dark .app-root .dark\:bg-cyan-950 {
-  background-color: var(--min-accent-soft);
-}
-.app-root .text-cyan-600 {
-  color: var(--min-accent);
-}
-
-/* ── Scrollbars: thin, muted thumb, accent on hover ── */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--min-border-strong) transparent;
-}
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background-color: var(--min-border-strong);
-  border-radius: 9999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
-}
-::-webkit-scrollbar-thumb:hover {
-  background-color: var(--min-accent);
-}
-
-/* ── Native controls ──
-   Custom checkbox/radio appearance kept from the cyan round, restyled to
-   hallmark tokens: paper field, hairline-strong border, flat accent fill
-   with accent-ink tick when checked. */
-input[type="range"] {
-  accent-color: var(--min-accent);
-}
-.app-root input[type="checkbox"],
-.app-root input[type="radio"] {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 16px;
-  height: 16px;
   margin: 0;
-  flex: none;
-  border: 1px solid var(--min-border-strong, #334155);
-  border-radius: 4px;
-  background: var(--min-panel, #fff);
-  display: inline-grid;
-  place-content: center;
-  vertical-align: middle;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
 }
-.app-root input[type="radio"] {
-  border-radius: 9999px;
-}
-.app-root input[type="checkbox"]:checked,
-.app-root input[type="radio"]:checked {
-  background: var(--min-accent, #0f766e);
-  border-color: var(--min-accent, #0f766e);
-}
-.app-root input[type="checkbox"]:checked::after {
-  content: "";
-  width: 5px;
-  height: 9px;
-  margin-bottom: 2px;
-  border-right: 2px solid var(--min-accent-ink, #fff);
-  border-bottom: 2px solid var(--min-accent-ink, #fff);
-  transform: rotate(45deg);
-}
-.app-root input[type="radio"]:checked::after {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 9999px;
-  background: var(--min-accent-ink, #fff);
-}
-.app-root input[type="checkbox"]:disabled,
-.app-root input[type="radio"]:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-  background: var(--min-elevated, #e5e5e5);
-}
-.app-root input[type="checkbox"]:disabled:checked,
-.app-root input[type="radio"]:disabled:checked {
-  background: var(--min-border-strong, #737373);
-}
-input[type="range"]::-webkit-slider-runnable-track {
-  height: 6px;
-  border-radius: 9999px;
-  background-color: var(--min-border);
-}
-input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 16px;
-  height: 16px;
-  margin-top: -5px;
-  border-radius: 9999px;
-  border: 2px solid var(--min-panel);
-  background-color: var(--min-accent);
-}
-input[type="range"]::-moz-range-track {
-  height: 6px;
-  border-radius: 9999px;
-  background-color: var(--min-border);
-}
-input[type="range"]::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
-  border-radius: 9999px;
-  border: 2px solid var(--min-panel);
-  background-color: var(--min-accent);
-}
-select {
-  appearance: none;
-  padding-right: 2rem !important;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23737373' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.5rem center;
-  background-size: 12px;
+h1, h2, h3, h4 { font-family: var(--font-mono); font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; margin: 0; }
+p { margin: 0; text-wrap: pretty; }
+ul, dl, dd { margin: 0; padding: 0; }
+ul { list-style: none; }
+a { color: var(--ink); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+::selection { background: var(--soft); color: var(--ink); }
+
+.mono { font-family: var(--font-mono); font-size: 12px; }
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+.caption { color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
+.field-note { color: var(--success-text); font-size: 14px; min-height: 1.45em; }
+.field-hint { color: var(--muted-strong); font-size: 14px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 4px; flex: none; }
+.dot-ok { background: var(--success-text); }
+.dot-live { background: var(--ink); }
+.tag-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: var(--font-mono); font-size: 12px; font-weight: 600;
+  background: var(--sunken); color: var(--ink);
+  border-radius: var(--radius-item); padding: 2px 10px; white-space: nowrap;
 }
 
-/* ── Theme packs (P8): validated --inf-* tokens still recolor the shell ── */
+/* Buttons: one row, one height (36px md step). Fills are ink/soft only —
+   --inf-accent never repaints .btn-primary (see header note). */
+.btn {
+  font-family: var(--font-body); font-size: 14px; font-weight: 600; line-height: 1.2;
+  min-height: 36px; padding: 0 16px; border: 0; border-radius: var(--radius-control);
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  cursor: pointer; white-space: nowrap; text-decoration: none;
+  transition: background-color 120ms var(--ease), transform 120ms var(--ease);
+}
+.btn-primary { background: var(--ink); color: var(--on-ink); }
+.btn-primary:hover { background: var(--ink-hover); }
+.btn-soft { background: var(--soft); color: var(--ink); }
+.btn-soft:hover { background: var(--soft-hover); }
+.btn-ghost { background: transparent; color: var(--ink); padding: 0 12px; }
+.btn-ghost:hover { background: var(--sunken-hover); }
+.btn-danger-soft { background: var(--danger-subtle); color: var(--danger-text); }
+.btn-danger-soft:hover { background: color-mix(in srgb, var(--danger-subtle) 82%, var(--danger-text)); }
+.btn:active { transform: scale(0.97); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+.text-btn {
+  font: inherit; font-weight: 600; color: var(--ink); background: none; border: 0; padding: 0;
+  cursor: pointer; text-decoration: underline; text-underline-offset: 3px; min-height: 36px;
+}
+
+/* Form fields & controls: sunken fill, borderless, focus = ink outline. */
+.field { display: grid; gap: 4px; text-align: left; }
+.field label, .field-label { font-size: 14px; font-weight: 600; color: var(--muted-strong); text-align: left; }
+.control-input, .control-textarea, .control-select,
+.field input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.field textarea, .field select {
+  font-family: var(--font-body); font-size: 14px; line-height: 1.45; color: var(--ink);
+  background: var(--sunken); border: 0; border-radius: var(--radius-control);
+  width: 100%;
+}
+.control-input, .control-select,
+.field input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.field select { min-height: 36px; padding: 0 12px; }
+.control-textarea, .field textarea { padding: 12px 16px; resize: vertical; min-height: 64px; }
+.control-input:hover, .control-textarea:hover, .control-select:hover,
+.field input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):hover,
+.field textarea:hover, .field select:hover { background: var(--sunken-hover); }
+.control-input:focus, .control-textarea:focus, .control-select:focus,
+.field input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+.field textarea:focus, .field select:focus { outline: 2px solid var(--ink); outline-offset: 2px; }
+.control-input::placeholder, .control-textarea::placeholder,
+.field input::placeholder, .field textarea::placeholder { color: var(--muted-strong); }
+.control-textarea::placeholder, .control-input::placeholder { color: var(--muted); opacity: 1; }
+.control-input:disabled, .control-textarea:disabled, .control-select:disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* Switch: 44x28 track on --soft-hover, 20px thumb, checked = ink + 16px. */
+.switch-row { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; font-weight: 600; }
+.switch-row input { position: absolute; opacity: 0; width: 36px; height: 36px; margin: 0; }
+.switch { width: 44px; height: 28px; border-radius: 14px; background: var(--soft-hover); display: inline-flex; align-items: center; padding: 0 4px; flex: none; transition: background-color 120ms var(--ease); }
+.switch .thumb { width: 20px; height: 20px; border-radius: 10px; background: var(--surface); transition: transform 120ms var(--ease); }
+.switch-row input:checked + .switch { background: var(--ink); }
+.switch-row input:checked + .switch .thumb { transform: translateX(16px); }
+.switch-row input:focus-visible + .switch { outline: 2px solid var(--ink); outline-offset: 2px; }
+.switch-row input:disabled ~ * { opacity: 0.5; }
+
+/* Citations */
+.cite {
+  font-family: var(--font-mono); font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px;
+  background: var(--sunken-hover); color: var(--ink); border-radius: var(--radius-item);
+  padding: 2px 6px; margin: 0 2px; white-space: nowrap; border: 0; cursor: pointer;
+}
+.cite:hover { background: var(--sunken); }
+.cite-current { background: var(--ink); color: var(--on-ink); }
+
+/* Alerts & badges */
+.alert { border-radius: var(--radius-surface); padding: 16px; display: grid; gap: 8px; justify-items: start; }
+.alert-error { background: var(--danger-subtle); color: var(--danger-text); }
+.alert h3 { font-size: 17px; color: var(--danger-text); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.alert-tag {
+  font-family: var(--font-mono); font-size: 12px; font-weight: 600; background: var(--surface);
+  color: var(--danger-text); border-radius: var(--radius-item); padding: 2px 8px;
+}
+.alert p { color: var(--danger-text); max-width: 42rem; }
+.valid-badge {
+  display: inline-flex; align-items: center; gap: 8px; background: var(--success-subtle); color: var(--success-text);
+  font-weight: 600; font-size: 14px; border-radius: var(--radius-item); padding: 4px 10px;
+}
+
+/* Tables, score bars, stats */
+.table-wrap { overflow-x: auto; }
+.table-wrap:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: var(--radius-item); }
+.table-wrap table { border-collapse: collapse; width: 100%; min-width: 520px; }
+.table-wrap th, .table-wrap td { padding: 12px 16px 12px 0; vertical-align: middle; }
+.table-wrap thead th { font-family: var(--font-body); font-size: 14px; font-weight: 600; color: var(--muted-strong); text-align: left; border-bottom: 1px solid var(--line); }
+.table-wrap thead th.num { text-align: right; }
+.table-wrap tbody th { font-family: var(--font-body); font-size: 14px; font-weight: 600; text-align: left; border-bottom: 1px solid var(--line); }
+.table-wrap tbody td { border-bottom: 1px solid var(--line); }
+.table-wrap tr:hover td, .table-wrap tr:hover th { background: var(--sunken); }
+.score-bar { display: inline-block; width: 56px; height: 8px; border-radius: 4px; background: var(--sunken-hover); margin-right: 8px; vertical-align: middle; position: relative; }
+.score-bar::after { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--w, 0%); border-radius: 4px; background: var(--ink); }
+.stat-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; background: var(--sunken); border-radius: var(--radius-surface); padding: 16px; }
+.stat-list dt { color: var(--muted-strong); font-size: 14px; }
+.stat-list dd { font-size: 20px; font-weight: 600; margin-top: 4px; }
+
+/* Broom layout pieces (verbatim structure, for lanes copying broom markup) */
+.page { max-width: none; width: 100%; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0; height: 100dvh; overflow: hidden; }
+.page-note { font-size: 14px; color: var(--muted-strong); max-width: 70rem; }
+.note-tag {
+  display: inline-block; font-family: var(--font-mono); font-size: 12px; font-weight: 600;
+  background: var(--soft); color: var(--ink); border-radius: var(--radius-item); padding: 2px 8px; margin-right: 8px;
+}
+.frame-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; }
+.frame-label h1 { font-size: 24px; line-height: 1.2; }
+.frame-label h2 { font-size: 20px; line-height: 1.3; }
+.frame-label p { color: var(--muted-strong); font-size: 14px; }
+.page-foot { color: var(--muted-strong); font-size: 14px; }
+
+.app {
+  background: var(--surface); border-radius: 0; border: none;
+  /* Two columns by default: the unlayered 320px third column here used to
+     beat App's layered 2-col utility, leaving an empty drawer slot and
+     squeezing the chat pane to ~73% width when no drawer is open. */
+  display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 0;
+  align-items: stretch; overflow: hidden; width: 100%; flex: 1 1 auto; min-height: 0;
+}
+.app:has(.drawer) { grid-template-columns: 264px minmax(0, 1fr) 320px; }
+.app-sidebar-collapsed { grid-template-columns: 72px minmax(0, 1fr); }
+.app-sidebar-collapsed:has(.drawer) { grid-template-columns: 72px minmax(0, 1fr) 320px; }
+.shell { background: var(--page-subtle); padding: 24px 16px; display: grid; gap: 12px; align-content: start; }
+.shell-title { font-family: var(--font-mono); font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+.shell-sub { color: var(--muted-strong); font-size: 14px; }
+.offline-line { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; color: var(--ink); }
+.shell-nav ul { display: grid; gap: 4px; }
+.shell-nav a {
+  display: flex; align-items: center; min-height: 36px; padding: 0 12px;
+  border-radius: var(--radius-control); text-decoration: none; font-weight: 600; color: var(--ink);
+}
+.shell-nav a:hover { background: var(--sunken-hover); }
+.shell-nav a[aria-current="page"] { background: var(--surface); }
+.shell .btn { justify-self: start; }
+.list-heading { font-size: 14px; margin-top: 8px; }
+.conv-list { display: grid; gap: 4px; }
+.conv {
+  display: block; padding: 8px 12px; border-radius: var(--radius-control); text-decoration: none; color: var(--ink);
+}
+.conv:hover { background: var(--sunken-hover); }
+.conv-current { background: var(--surface); }
+.conv-name { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.conv-meta { display: block; color: var(--muted-strong); font-size: 12px; margin-top: 2px; }
+
+/* Full-height flex column (unlayered CSS beats Tailwind's layered flex
+   utilities, so display must be declared here): header + scrolling
+   messages (flex-1, min-h-0) + composer pinned at the bottom. */
+.chat { padding: 24px; display: flex; flex-direction: column; width: 100%; max-width: none; gap: 24px; min-width: 0; min-height: 0; height: 100%; }
+.chat-scroll { flex: 1 1 auto; min-height: 0; min-width: 0; overflow-y: auto; width: 100%; max-width: none; }
+.chat-head { display: grid; gap: 4px; }
+.chat-head h2 { font-size: 20px; line-height: 1.3; }
+.chat-head-note { color: var(--muted-strong); font-size: 14px; }
+.msg { display: grid; gap: 12px; min-width: 0; width: 100%; max-width: none; }
+.msg-who { font-weight: 700; font-size: 14px; }
+.who-note { font-weight: 400; color: var(--muted-strong); font-size: 14px; }
+.msg-user { background: var(--sunken); border-radius: var(--radius-surface); padding: 16px; width: 100%; max-width: none; }
+.msg-text { font-size: 17px; line-height: 1.5; overflow-wrap: anywhere; }
+.thinking { background: var(--sunken); border-radius: var(--radius-surface); }
+.thinking-summary {
+  min-height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 0 16px; cursor: pointer; font-weight: 600; list-style: none;
+}
+.thinking-summary::-webkit-details-marker { display: none; }
+.thinking-state { font-family: var(--font-mono); font-size: 12px; font-weight: 500; color: var(--muted-strong); }
+.thinking-body { padding: 0 16px 16px; display: grid; gap: 8px; }
+.thinking-body .mono { overflow-wrap: anywhere; }
+.stream-status { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 12px; color: var(--muted-strong); }
+.answer { max-width: none !important; width: 100%; }
+.answer p { font-size: 17px; line-height: 1.55; overflow-wrap: anywhere; }
+.stream-mark { display: inline-block; width: 9px; height: 1em; margin-left: 4px; vertical-align: text-bottom; background: var(--ink); border-radius: 2px; }
+.msg-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.msg-actions .field-note { flex-basis: 100%; }
+
+/* Pinned to the pane bottom: flex-none + margin-top:auto in the .chat
+   column, sticky so it stays put (opaque surface bg) if the pane scrolls. */
+.composer { display: grid; gap: 8px; width: 100%; max-width: none; min-width: 0; flex: none; margin-top: auto; position: sticky; bottom: 0; z-index: 2; background: var(--surface); }
+.composer-row .field { text-align: left; }
+.composer > label { font-weight: 700; font-size: 14px; }
+.composer-row { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
+.composer-row .btn { margin-left: auto; }
+
+.drawer { background: var(--surface); border-left: 1px solid var(--line); padding: 24px; display: grid; gap: 12px; align-content: start; min-width: 0; }
+.drawer[hidden], .drawer-reopen[hidden] { display: none; }
+.drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.drawer-head h2 { font-size: 17px; }
+.btn-close { flex: none; }
+.source-name { font-family: var(--font-mono); font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.quote-box { margin: 0; background: var(--sunken); border-radius: var(--radius-control); padding: 16px; }
+.quote-box p { font-size: 17px; line-height: 1.55; overflow-wrap: anywhere; }
+.quote-box mark { background: var(--mark); color: var(--ink); font-weight: 600; padding: 0 2px; border-radius: 2px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.drawer-sub { font-size: 14px; margin-top: 8px; }
+.source-alt { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.drawer-reopen { justify-self: start; margin: 16px; }
+
+.secondary { display: grid; gap: 16px; }
+.inspector { background: var(--surface); border-radius: var(--radius-overlay); padding: 24px; display: grid; gap: 16px; min-width: 0; }
+.inspector h3 { font-size: 17px; }
+.meta-line { font-size: 14px; color: var(--ink); }
+.para-list { display: grid; gap: 4px; background: var(--sunken); border-radius: var(--radius-surface); padding: 16px; }
+.para-list .mono { overflow-wrap: anywhere; }
+
+/* Panel R1-4: classes used by ChatView/Inspector/ui/App with no prior
+   rules. All Broom fills only — no shadows, no accent fills. */
+.muted { color: var(--muted); }
+.sunken { background: var(--sunken); }
+.surface { background: var(--surface); }
+.sunken-hover:hover { background: var(--sunken-hover); }
+.mono12 { font-family: var(--font-mono); font-size: 12px; }
+.danger { color: var(--danger-text); }
+.card {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius-surface); padding: 16px;
+}
+.sunken-card { background: var(--sunken); }
+.empty-state {
+  background: var(--sunken); border-radius: var(--radius-surface); padding: 16px;
+}
+.kbd, .key-hint {
+  display: inline-flex; align-items: center;
+  font-family: var(--font-mono); font-size: 11px; font-weight: 500; line-height: 1.4;
+  color: var(--ink); background: var(--sunken); border: 1px solid var(--line);
+  border-radius: var(--radius-item); padding: 1px 5px; white-space: nowrap;
+}
+.segmented {
+  display: inline-flex; align-items: center; gap: 2px;
+  background: var(--sunken); border-radius: var(--radius-control); padding: 2px;
+}
+.segmented-option {
+  font-family: var(--font-body); font-weight: 600; color: var(--muted);
+  background: transparent; border: 0; border-radius: 8px; padding: 6px 12px;
+  cursor: pointer; white-space: nowrap;
+}
+.segmented-option.active, .segmented-option[aria-checked="true"] {
+  background: var(--surface); color: var(--ink);
+}
+
+/* Theme packs (archived P8 semantics, remapped to Broom vars). App sets
+   --inf-* inline on the root div (packStyle) and adds .theme-pack-active
+   to that same div, so remapping the Broom tokens here repaints the shell
+   for every descendant. --inf-accent stays signal-only (range/checkbox/
+   legacy sky-cyan signal classes): it must NEVER repaint .btn-primary. */
 .theme-pack-active {
+  --page: var(--inf-background);
+  --page-subtle: var(--inf-surface);
+  --surface: var(--inf-surface);
+  --sunken: var(--inf-surface-2, var(--inf-background));
+  --ink: var(--inf-text);
+  --muted: var(--inf-text-muted, var(--inf-text));
+  --muted-strong: var(--inf-text-muted, var(--inf-text));
+  --line: var(--inf-border);
+  --danger: var(--inf-danger);
+  --danger-text: var(--inf-danger);
+  --success-text: var(--inf-success);
   background-color: var(--inf-background);
   color: var(--inf-text);
 }
-.theme-pack-active aside {
-  background-color: var(--inf-surface);
+.theme-pack-active aside { background-color: var(--inf-surface); }
+.theme-pack-active .text-sky-600, .theme-pack-active .text-cyan-600,
+.theme-pack-active .dark\:text-sky-300, .theme-pack-active .dark\:text-cyan-300 {
+  color: var(--inf-accent);
 }
-.theme-pack-active .bg-sky-600,
-.theme-pack-active .bg-cyan-400,
-.theme-pack-active .min-btn-primary {
-  background-color: var(--inf-accent) !important;
-  color: var(--inf-accent-text) !important;
-  box-shadow: none;
-}
-.theme-pack-active .dark\:bg-zinc-900 {
-  background-color: var(--inf-surface) !important;
-}
-.theme-pack-active .dark\:bg-sky-950,
-.theme-pack-active .dark\:bg-cyan-950,
-.theme-pack-active .bg-sky-50,
-.theme-pack-active .bg-cyan-50 {
-  background-color: var(--inf-surface) !important;
-}
-.theme-pack-active .dark\:text-sky-300,
-.theme-pack-active .dark\:text-cyan-300,
-.theme-pack-active .text-sky-600,
-.theme-pack-active .text-cyan-600 {
-  color: var(--inf-accent) !important;
-}
-.theme-pack-active input[type="range"] {
-  accent-color: var(--inf-accent);
-}
+.theme-pack-active input[type="range"] { accent-color: var(--inf-accent); }
 .theme-pack-active input[type="checkbox"]:checked,
-.theme-pack-active input[type="radio"]:checked {
-  background: var(--inf-accent);
-}
-.theme-pack-active input[type="checkbox"]:checked::after {
-  border-color: var(--inf-accent-text, #fff);
-}
+.theme-pack-active input[type="radio"]:checked { background: var(--inf-accent); }
 
-/* ui.accent (no pack active): --inf-accent set on the app root by App.tsx. */
-.accent-driven .bg-sky-600,
-.accent-driven .bg-cyan-400,
-.accent-driven .min-btn-primary {
-  background-color: var(--inf-accent) !important;
-  color: #fff !important;
-}
-.accent-driven .text-sky-600,
-.accent-driven .text-cyan-600 {
-  color: var(--inf-accent) !important;
-}
-.accent-driven input[type="range"] {
-  accent-color: var(--inf-accent);
-}
-/* Checked boxes/radios stay on the hallmark teal token even when the
-   accent setting repaints primary buttons (accent-driven above). */
+/* Density: archived semantics (tighter chat scroll + settings rows),
+   modestly extended to pane padding/gaps. */
+.density-compact .chat-scroll { padding-top: 0.5rem; padding-bottom: 0.5rem; }
+.density-compact .settings-row { gap: 0.25rem; }
+.density-compact .page { gap: 0; padding: 0; }
+.density-compact .chat { padding: 16px; gap: 16px; }
+.density-compact .drawer, .density-compact .inspector { padding: 16px; gap: 12px; }
 
-.density-compact .chat-scroll {
-  padding-top: 0.5rem;
-  padding-bottom: 0.5rem;
-}
-.density-compact .settings-row {
-  gap: 0.25rem;
-}
+/* Native controls: accent-colour only (ink), native sizing kept. */
+input[type="range"] { accent-color: var(--inf-accent, var(--ink)); }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); cursor: pointer; flex: none; }
 
-.reduce-motion *,
-.reduce-motion *::before,
-.reduce-motion *::after {
-  animation-duration: 0.01ms !important;
-  transition-duration: 0.01ms !important;
+/* Scrollbars: visible at rest (Tester2 LOW) — muted thumb at 55% via
+   color-mix (var(--line) was near-invisible on both themes). :root carries
+   the Firefox properties (inherited); webkit pseudo-elements are global. */
+:root { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 55%, transparent) transparent; }
+.app aside, .app main, .chat-scroll, .app-drawer-wrap, .drawer, .shell, .inspector, .table-wrap {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 55%, transparent) transparent;
 }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--muted) 55%, transparent);
+  border-radius: 9999px; border: 2px solid transparent; background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--muted) 80%, transparent); }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-  }
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  .btn:active, .switch .thumb { transform: none; }
+}
+.reduce-motion *, .reduce-motion *::before, .reduce-motion *::after {
+  animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important;
+}
+.reduce-motion .btn:active, .reduce-motion .switch .thumb { transform: none; }
+
+@media (max-width: 1100px) {
+  .app, .app:has(.drawer) { grid-template-columns: 240px minmax(0, 1fr); }
+  .app-sidebar-collapsed, .app-sidebar-collapsed:has(.drawer) { grid-template-columns: 72px minmax(0, 1fr); }
+  /* Drawer spans all columns below sidebar+main: row1 must shrink and
+     scroll internally (sidebar/chat), row2 is capped at 42dvh and scrolls
+     inside the drawer wrapper. Without explicit minmax(0,...) rows the
+     implicit auto rows sized to content — row1 collapsed to ~222px and the
+     chat header/composer painted over the drawer (Tester4 BLOCKER). */
+  .app:not(.app-drawer-open) { grid-template-rows: minmax(0, 1fr); }
+  .app.app-drawer-open { grid-template-rows: minmax(0, 1fr) minmax(0, 42dvh); }
+  .app > * { min-height: 0; min-width: 0; }
+  .app-drawer-wrap { min-height: 0; overflow-y: auto; }
+  .app-drawer-wrap .drawer { min-height: 0; }
+  .drawer { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); }
+  .drawer-reopen { grid-column: 1 / -1; }
+}
+@media (max-width: 700px) {
+  html, body, #root { height: auto; min-height: 100%; }
+  .page { padding: 0; gap: 0; display: flex; flex-direction: column; height: auto; min-height: 100dvh; overflow-y: auto; }
+  .app { display: flex; flex-direction: column; grid-template-columns: minmax(0, 1fr); overflow: visible; height: auto; flex: none; }
+  /* Mobile drawer is in-flow below the chat: no capped grid row, no inner scroll. */
+  .app.app-drawer-open { grid-template-rows: none; }
+  .app-drawer-wrap { overflow-y: visible; overflow-x: visible; max-height: none; height: auto; }
+  .app-shell { max-height: none; overflow: visible; flex: none; }
+  .shell { padding: 16px; }
+  .chat, .drawer, .inspector { padding: 16px; }
+  /* Mobile: page scrolls (no fixed pane height / inner scroll); composer
+     stays after the messages and sticky-bottom within the pane. */
+  .chat { height: auto; min-height: 0; }
+  .chat-scroll { overflow-y: visible; flex: none; }
+  .shell-nav ul { grid-template-columns: 1fr 1fr; }
+  .stat-list { grid-template-columns: 1fr 1fr; }
+  .composer-row .btn { margin-left: 0; width: 100%; }
+  .shell .btn, .msg-actions .btn { width: 100%; }
 }
 
-/* One quiet entrance for the tutorial + chat hero. */
-@keyframes min-rise {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+/* Compact chat pane ≤1100px (drawer below the row): the pane is only
+   ~445px tall with the drawer open, so header + composer must shrink or
+   .chat-scroll collapses to 0 and the composer paints over the drawer.
+   All rules are inside max-width:1100px; >1100px layout is unchanged.
+   NOTE: actual markup classes are .chat-note (not .chat-head-note) and
+   .composer-hint, so both names are covered below. Controls are never
+   hidden — only redundant note/hint text is. */
+@media (max-width: 1100px) {
+  .chat { padding: 16px; gap: 12px; overflow: hidden; }
+  .chat-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; column-gap: 8px; }
+  .chat-head h2 { font-size: 17px; line-height: 1.2; }
+  .chat-head-note, .chat-head .chat-note { display: none; }
+  .chat-head-text { flex: 0 1 auto; min-width: 0; }
+  /* Header controls: one tighter wrap (max ~2 rows), all reachable. base
+     .chat-head is display:grid (unlayered, beats Tailwind .flex), which
+     stacked every control on its own row — flex here fixes that. */
+  .chat-head .segmented { flex: none; gap: 2px; padding: 2px; }
+  .chat-head .segmented-option { padding: 4px 8px; min-height: 28px; }
+  .chat-head > label.field { display: flex; align-items: center; gap: 6px; flex: 0 1 186px; min-width: 0; }
+  .chat-head > label.field .control-select { margin-top: 0; max-width: 180px; min-width: 0; flex: 1 1 auto; }
+  .chat-head .control-select, .chat-head .control-input { min-height: 32px; }
+  .chat-head .btn { min-height: 32px; }
+  .chat-head > .btn { padding: 0 10px; flex: none; }
+  .chat-head > span.muted { flex: 1 1 160px; min-width: 0; }
+  .chat-head > span:last-child { flex: none; margin-left: auto; display: flex; gap: 4px; }
+  .chat-head > span:last-child .btn { padding: 0 8px; }
+  /* Overrides panel (when opened): compact + internally scrollable so it
+     can never push the composer out of the pane. */
+  #conversation-overrides { padding: 12px; max-height: min(38dvh, 320px); overflow-y: auto; }
+  #conversation-overrides h3 { font-size: 15px; }
+  #conversation-overrides > div { margin-top: 8px; gap: 8px; }
+  #conversation-overrides .control-input, #conversation-overrides .control-select { min-height: 32px; }
+  /* Composer compact. !important only where Composer.tsx sets inline
+     style (textarea minHeight/fontSize) — inline styles beat sheets. */
+  .composer { gap: 6px; }
+  .field-hint, .composer .composer-hint { display: none; }
+  .composer textarea, .composer .control-textarea { min-height: 52px !important; font-size: 14px !important; line-height: 1.35; padding: 8px 12px; }
+  .composer-row { flex-wrap: nowrap; gap: 10px; align-items: center; }
+  .composer-row .btn { flex: none; }
+  .composer-row .btn:last-child { margin-left: auto; }
+  .composer-row label.field:not(.switch-row) { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
+  .composer-row label.field:not(.switch-row) .control-select { margin-top: 0; max-width: 170px; min-width: 0; flex: 1 1 auto; min-height: 32px; }
+  .composer-row .switch-row { flex: none; min-width: 0; min-height: 32px; gap: 6px; }
 }
-.min-rise {
-  animation: min-rise 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-.min-rise-1 {
-  animation-delay: 0.06s;
-}
-.min-rise-2 {
-  animation-delay: 0.12s;
-}
-.min-rise-3 {
-  animation-delay: 0.18s;
+/* ≤700px is the scrolling mobile layout: restore wrap + visible overflow
+   there (subset of the ≤1100px block above, which still applies). */
+@media (max-width: 700px) {
+  .chat { overflow: visible; }
+  .composer-row { flex-wrap: wrap; }
 }

@@ -9,8 +9,7 @@ function fmt(v: number | null, digits = 3): string {
 }
 
 /** Retrieval inspector: what the model saw, with per-source ranks/scores
- *  behind the fused order. Hallmark ruled table (ink top rule) mirrors the
- *  prototype's secondary screen. */
+ *  behind the fused order. */
 export function InspectorView({
   onAskInChat,
   devMode,
@@ -26,12 +25,23 @@ export function InspectorView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ran, setRan] = useState(false);
+  const [lastRun, setLastRun] = useState<{
+    query: string;
+    limit: number;
+    rerank: boolean;
+    count: number;
+  } | null>(null);
 
   async function run() {
+    const q = query;
+    const r = rerank;
+    const limit = 10;
     setBusy(true);
     setError(null);
     try {
-      setHits(await backend.inspect(query, 10, rerank));
+      const results = await backend.inspect(q, limit, r);
+      setHits(results);
+      setLastRun({ query: q, limit, rerank: r, count: results.length });
       setRan(true);
     } catch (e) {
       setError(String(e));
@@ -46,11 +56,12 @@ export function InspectorView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const maxRrf = hits.length > 0 ? Math.max(...hits.map((h) => h.rrf_score), 0) : 0;
+
   return (
-    <div className="mx-auto w-full max-w-5xl p-6">
-      <h2 className="font-display text-2xl font-bold">Retrieval inspector</h2>
-      <div className="mt-2 h-px w-16" style={{ background: "var(--min-accent)" }} />
-      <p className="mt-2 max-w-2xl text-sm" style={{ color: "var(--min-text-2)" }}>
+    <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col overflow-y-auto p-6 max-[700px]:flex-none max-[700px]:overflow-visible">
+      <h2 className="mono20">Retrieval inspector</h2>
+      <p className="muted mt-2 max-w-2xl text-sm">
         Show what the model saw: the passages retrieved for a query, in fused
         order. <strong>FTS</strong> is the keyword ranking, <strong>dense</strong> is
         vector similarity (cosine), <strong>RRF</strong> fuses both rankings, and{" "}
@@ -58,15 +69,15 @@ export function InspectorView({
       </p>
 
       {devMode && effective && (
-        <section className="min-card mt-5 p-5">
-          <h3 className="font-display text-sm font-bold">Dev mode — effective retrieval</h3>
+        <section className="sunken mt-5 p-5">
+          <h3 className="font-mono text-sm font-bold">Dev mode — effective retrieval</h3>
           <dl className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-            <div><dt className="font-mono text-xs" style={{ color: "var(--min-text-3)" }}>rag.top_k</dt><dd className="font-mono">{effective.top_k}</dd></div>
-            <div><dt className="font-mono text-xs" style={{ color: "var(--min-text-3)" }}>rag.candidates</dt><dd className="font-mono">{effective.candidates}</dd></div>
-            <div><dt className="font-mono text-xs" style={{ color: "var(--min-text-3)" }}>rag.rrf_k</dt><dd className="font-mono">{effective.rrf_k}</dd></div>
-            <div><dt className="font-mono text-xs" style={{ color: "var(--min-text-3)" }}>rerank</dt><dd className="font-mono">{effective.rerank}</dd></div>
+            <div><dt className="mono12 muted">rag.top_k</dt><dd className="font-mono">{effective.top_k}</dd></div>
+            <div><dt className="mono12 muted">rag.candidates</dt><dd className="font-mono">{effective.candidates}</dd></div>
+            <div><dt className="mono12 muted">rag.rrf_k</dt><dd className="font-mono">{effective.rrf_k}</dd></div>
+            <div><dt className="mono12 muted">rerank</dt><dd className="font-mono">{effective.rerank}</dd></div>
           </dl>
-          <p className="mt-2 text-xs" style={{ color: "var(--min-text-3)" }}>
+          <p className="mono12 muted mt-2">
             Token ids are not exposed by the engine, so nothing here claims them.
           </p>
         </section>
@@ -79,75 +90,106 @@ export function InspectorView({
           void run();
         }}
       >
-        <label className="min-w-64 flex-1 text-xs font-semibold uppercase" style={{ color: "var(--min-text-3)" }}>
+        <label className="min-w-64 flex-1 text-xs font-semibold">
           Query
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="min-input mt-1 w-full px-3 py-2 text-sm normal-case"
+            className="control-input mt-1 w-full px-3 py-2 text-sm"
           />
         </label>
-        <label className="flex items-center gap-2 pb-2 text-sm">
-          <input type="checkbox" checked={rerank} onChange={(e) => setRerank(e.target.checked)} />
+        <label className="switch-row pb-2 text-sm">
+          <input
+            type="checkbox"
+            checked={rerank}
+            onChange={(e) => setRerank(e.target.checked)}
+          />
+          <span className="switch"><span className="thumb" /></span>
           Rerank (second pass)
         </label>
         <Btn variant="primary" type="submit" disabled={busy} className="px-4 py-2 text-sm">
           {busy ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
           Inspect
         </Btn>
-        <Btn type="button" onClick={() => onAskInChat(query)} className="px-4 py-2 text-sm">
+        <Btn type="button" onClick={() => onAskInChat(query)} className="btn-soft px-4 py-2 text-sm">
           Ask in chat
         </Btn>
       </form>
 
-      {error && (
-        <p className="mt-5 rounded-xl bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">{error}</p>
-      )}
-
-      {ran && hits.length === 0 && !error && (
-        <p className="mt-5 text-sm" style={{ color: "var(--min-text-2)" }}>
-          No passages matched. With no sources retrieved, document questions
-          abstain instead of answering.
+      {lastRun && (
+        <p className="mono12 muted meta-line mt-3">
+          Query: {lastRun.query} · {lastRun.count} chunks shown · rerank{" "}
+          {lastRun.rerank ? "on" : "off"} · top-k {lastRun.limit}
         </p>
       )}
 
-      {hits.length > 0 && (
-        <div className="mt-5 overflow-x-auto rounded-xl" style={{ border: "1px solid var(--min-border)" }}>
-          <table className="w-full min-w-[42rem] text-left text-sm">
-            <thead>
-              <tr>
-                {["#", "Source", "Passage", "FTS rank", "Dense rank", "Cosine", "RRF", "Rerank"].map((h) => (
-                  <th
-                    key={h}
-                    className="px-3 py-2.5 text-xs font-semibold tracking-wide whitespace-nowrap uppercase"
-                    style={{
-                      color: "var(--min-text)",
-                      borderTop: "1px solid var(--min-text)",
-                      borderBottom: "1px solid var(--min-border)",
-                      background: "var(--min-surface)",
-                    }}
-                  >
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {hits.map((h, i) => (
-                <tr key={h.chunk_id} className="align-top">
-                  <td className="px-3 py-2.5 font-mono" style={{ borderBottom: "1px solid var(--min-border)", color: "var(--min-text-3)" }}>{i + 1}</td>
-                  <td className="max-w-44 px-3 py-2.5 font-semibold" style={{ borderBottom: "1px solid var(--min-border)" }}>{h.breadcrumb}</td>
-                  <td className="max-w-md px-3 py-2.5" style={{ borderBottom: "1px solid var(--min-border)", color: "var(--min-text-2)" }}>{h.text}</td>
-                  <td className="px-3 py-2.5 font-mono" style={{ borderBottom: "1px solid var(--min-border)" }}>{h.fts_rank ?? "—"}</td>
-                  <td className="px-3 py-2.5 font-mono" style={{ borderBottom: "1px solid var(--min-border)" }}>{h.vector_rank ?? "—"}</td>
-                  <td className="px-3 py-2.5 font-mono" style={{ borderBottom: "1px solid var(--min-border)" }}>{fmt(h.vector_score)}</td>
-                  <td className="px-3 py-2.5 font-mono" style={{ borderBottom: "1px solid var(--min-border)" }}>{fmt(h.rrf_score, 4)}</td>
-                  <td className="px-3 py-2.5 font-mono" style={{ borderBottom: "1px solid var(--min-border)" }}>{fmt(h.rerank_score)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {error && (
+        <p className="danger mt-5 text-sm" role="alert">{error}</p>
+      )}
+
+      {ran && hits.length === 0 && !error && (
+        <div className="sunken empty-state mt-5 p-5">
+          <p className="text-sm">
+            No passages matched. With no sources retrieved, document questions
+            abstain instead of answering.
+          </p>
         </div>
+      )}
+
+      {hits.length > 0 && (
+        <>
+          <div className="table-wrap mt-5 overflow-x-auto">
+            <table className="w-full text-left text-sm" style={{ minWidth: 520 }}>
+              <thead>
+                <tr>
+                  <th scope="col">Chunk</th>
+                  <th scope="col">Passage</th>
+                  <th scope="col" className="num">FTS rank</th>
+                  <th scope="col" className="num">Dense rank</th>
+                  <th scope="col" className="num">Cosine</th>
+                  <th scope="col" className="num">Fused (RRF)</th>
+                  <th scope="col" className="num">Rerank</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hits.map((h, i) => {
+                  const pct = maxRrf > 0 ? Math.min(100, Math.max(0, (h.rrf_score / maxRrf) * 100)) : 0;
+                  return (
+                    <tr key={h.chunk_id} className="align-top">
+                      <td>
+                        <span className="font-semibold">{h.breadcrumb}</span>
+                        {h.heading_path && h.heading_path !== h.breadcrumb && (
+                          <span className="mono12 muted block">{h.heading_path}</span>
+                        )}
+                        <span className="mono12 muted block">#{i + 1}</span>
+                      </td>
+                      <td className="muted">{h.text}</td>
+                      <td className="num font-mono">{h.fts_rank ?? "—"}</td>
+                      <td className="num font-mono">{h.vector_rank ?? "—"}</td>
+                      <td className="num font-mono">{fmt(h.vector_score)}</td>
+                      <td className="num font-mono">
+                        <span
+                          className="score-bar"
+                          style={{ width: `${pct}%` }}
+                          aria-hidden="true"
+                        >
+                          <span className="score-bar-fill" style={{ width: "100%" }} />
+                        </span>{" "}
+                        {fmt(h.rrf_score, 4)}
+                      </td>
+                      <td className="num font-mono">{fmt(h.rerank_score)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className="mono12 muted mt-2">
+            Bars are scaled relative to the highest RRF score in these results;
+            the printed number is the actual RRF score, and the bar and the
+            printed number always appear together.
+          </p>
+        </>
       )}
     </div>
   );

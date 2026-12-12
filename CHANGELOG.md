@@ -6,6 +6,25 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Changed (Session 24 cont. 2026-12-13: Broom ground-up UI rebuild + fix rounds)
+
+- Founder pivot: Broom bake-off variant (sibling `design-bakeoff/broom`)
+  supersedes the Hallmark rebuild — old UI deleted from the tree
+  (preserved on branch `archive/ui-pre-broom-2026-12-12`), frontend rebuilt
+  from absolute scratch in Broom language (Plex Sans/Mono self-hosted,
+  flat grey/ink tokens, r10 controls). Backend contracts unchanged
+  (bridge/types/mock, 52-key config format); `ui.accent` now only tints
+  sliders/highlights, never primary buttons.
+- Founder fix round: full-bleed window (no floating card/footer), real
+  72px sidebar collapse, Ctrl+1–4 working from inputs, download/export
+  via `tauri-plugin-fs` save dialog (capability scoped to
+  Desktop/Documents/Downloads; clipboard fallback), Branch feedback with
+  unique titles. Tester hunt (5 lanes) + 3 review-panel rounds fixed:
+  inline edit-resend editor with persisted-index truncate, drawer
+  ≤1100px layout + stick-to-bottom, settings number validation, persona
+  editor, in-flight mutation ownership (send/edit/regenerate/branch
+  races). Evidence: `/var/tmp/opencode/retest2-evidence.txt`.
+
 ### Added (Session 24 wrap-out: rename to Minerva, handbook/tutorial/README)
 
 - Rename/documentation wrap-out: project renamed **Inf-Pipeline → Minerva**

@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { BadgeCheck, BadgeX, Loader2, ShieldCheck, Upload } from "lucide-react";
+import { Loader2, ShieldCheck, Upload } from "lucide-react";
 import { backend } from "../../bridge";
 import { isChatCapableModel, modelRoleLabel, type DownloadEventDto, type ModelDto } from "../../types";
-import { Btn, Tag } from "../../components/ui";
 
 export interface DownloadProgress {
   id: string;
@@ -61,9 +60,20 @@ interface Props {
   onModelsRepaired: () => void;
 }
 
+const badgeBase = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 8,
+  fontWeight: 600,
+  fontSize: 12,
+  borderRadius: 6,
+  padding: "4px 10px",
+  whiteSpace: "nowrap",
+} as const;
+
 /** Model manager (Settings → Engine & models): manifest list with verify
- *  status, prominent “Use your own GGUF” import card, and download/repair
- *  for missing or damaged core files. The table stays unfiltered (it is a
+ *  status, prominent “Use your own GGUF” import, and download/repair for
+ *  missing or damaged core files. The list stays unfiltered (it is a
  *  manager, not a chat selector) but non-chat entries are role-labelled
  *  and cannot be made the chat default. */
 export function ModelManager({
@@ -109,55 +119,81 @@ export function ModelManager({
       : 0;
 
   return (
-    <div className="mt-6 pt-5" style={{ borderTop: "1px solid var(--min-border)" }}>
-      <div
-        className="mb-5 flex flex-wrap items-center gap-3 rounded-xl p-4"
-        style={{ background: "var(--min-accent-soft)", border: "1px solid var(--min-accent)" }}
-      >
-        <div className="min-w-56 flex-1">
-          <div className="font-display text-sm font-bold" style={{ color: "var(--min-accent-soft-ink)" }}>
-            Use your own GGUF
-          </div>
-          <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--min-text-2)" }}>
-            Bring any GGUF model file — it appears below with a “your GGUF” badge
-            and in the chat model picker.
+    <section
+      style={{
+        background: "var(--surface)",
+        borderRadius: "var(--radius-surface)",
+        padding: 16,
+        display: "grid",
+        gap: 12,
+      }}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h4 style={{ fontFamily: "var(--font-mono)", fontSize: 14, fontWeight: 600 }}>Models</h4>
+          <p style={{ color: "var(--muted)", fontSize: 14, marginTop: 2 }}>
+            Model files on this machine — verify their checksums, or repair the missing ones.
           </p>
         </div>
-        <Btn variant="primary" onClick={onImport} disabled={importing} className="px-4 py-2.5 text-sm">
-          <Upload size={15} /> {importing ? "Importing…" : "Import GGUF…"}
-        </Btn>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 className="font-display text-sm font-bold">Models on this machine</h4>
-        <span className="flex gap-2">
+        <span className="flex flex-wrap gap-2">
           {needsDownload.length > 0 && !downloading && (
-            <Btn variant="primary" onClick={() => void downloadNeeded()} className="px-3 py-1.5 text-sm">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void downloadNeeded()}
+              disabled={importing || verifying}
+            >
               Download / repair {needsDownload.length} file{needsDownload.length === 1 ? "" : "s"}
-            </Btn>
+            </button>
           )}
-          <Btn variant="primary" onClick={onVerify} disabled={verifying || downloading} className="px-3 py-1.5 text-sm">
-            {verifying ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />} Verify all (SHA-256)
-          </Btn>
+          <button
+            type="button"
+            className="btn btn-soft"
+            onClick={onVerify}
+            disabled={verifying || downloading || importing}
+          >
+            {verifying ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />} Verify all
+            (SHA-256)
+          </button>
         </span>
       </div>
 
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={onImport}
+          disabled={importing || downloading || verifying}
+        >
+          <Upload size={15} /> {importing ? "Importing…" : "Use your own GGUF"}
+        </button>
+        <p className="min-w-56 flex-1" style={{ color: "var(--muted)", fontSize: 14 }}>
+          Bring any GGUF model file — it appears below with a “your GGUF” badge and in the chat model picker.
+        </p>
+      </div>
+
       {downloadError && (
-        <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">{downloadError}</p>
+        <p role="alert" style={{ color: "var(--danger-text)", fontSize: 14 }}>
+          {downloadError}
+        </p>
       )}
       {downloading && progress && (
-        <div className="mt-3" role="status">
-          <div className="flex items-center justify-between gap-3 text-sm" style={{ color: "var(--min-text-2)" }}>
-            <span className="truncate">
+        <div role="status" style={{ display: "grid", gap: 8 }}>
+          <div className="flex items-center justify-between gap-3">
+            <span
+              className="truncate"
+              style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--muted)" }}
+            >
               Downloading {progress.fileName}
               {progress.total > 0 ? ` — ${percent}%` : "…"}
             </span>
-            <Btn
+            <button
+              type="button"
+              className="btn btn-soft"
               onClick={() => void backend.cancelDownload(progress.id).catch(() => {})}
-              className="shrink-0 px-3 py-1.5 text-sm"
             >
               Cancel download
-            </Btn>
+            </button>
           </div>
           <div
             role="progressbar"
@@ -165,73 +201,112 @@ export function ModelManager({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={percent}
-            className="mt-2 h-2 overflow-hidden rounded-full"
-            style={{ background: "var(--min-elevated)" }}
+            style={{
+              height: 8,
+              borderRadius: 4,
+              background: "var(--sunken-hover)",
+              overflow: "hidden",
+            }}
           >
-            <div className="h-full transition-all" style={{ width: `${percent}%`, background: "var(--min-accent)" }} />
+            <div style={{ height: "100%", width: `${percent}%`, background: "var(--ink)" }} />
           </div>
         </div>
       )}
 
       {modelsError && (
-        <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
+        <p role="alert" style={{ color: "var(--danger-text)", fontSize: 14 }}>
           Could not read the model manifest: {modelsError}
         </p>
       )}
       {models === null ? (
-        <p className="mt-3 flex items-center gap-2 text-sm" style={{ color: "var(--min-text-3)" }}>
+        <p className="flex items-center gap-2" style={{ color: "var(--muted)", fontSize: 14 }}>
           <Loader2 size={15} className="animate-spin" /> Checking models…
         </p>
       ) : (
-        <table className="mt-3 w-full text-left text-sm">
-          <tbody>
-            {models.map((m) => {
-              const chatCapable = isChatCapableModel(m);
-              return (
-                <tr key={m.id} style={{ borderTop: "1px solid var(--min-border)" }}>
-                  <td className="py-2.5 pr-3">
-                    <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-                      {m.id}
-                      {m.imported && <Tag tone="accent">your GGUF</Tag>}
-                      {!chatCapable && (
-                        <Tag>{modelRoleLabel(m) ?? "not a chat model"} · not for chat</Tag>
-                      )}
-                    </div>
-                    <div className="font-mono text-xs" style={{ color: "var(--min-text-3)" }}>
-                      {m.file_name} · {mb(m.size_bytes)}
-                    </div>
-                  </td>
-                  <td className="py-2.5 text-right">
-                    {!m.present ? (
-                      <span className="font-semibold text-amber-700 dark:text-amber-400">missing</span>
-                    ) : m.verified === true ? (
-                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
-                        <BadgeCheck size={15} /> verified
-                      </span>
-                    ) : m.verified === false ? (
-                      <span className="inline-flex items-center gap-1 font-semibold text-red-700 dark:text-red-300">
-                        <BadgeX size={15} /> mismatch
-                      </span>
-                    ) : (
-                      <span style={{ color: "var(--min-text-3)" }}>present · not checked</span>
-                    )}
-                    {currentDefault !== m.id && chatCapable && (
-                      <Btn onClick={() => onUseDefault(m.id)} className="ml-2 px-2 py-0.5 text-xs">
-                        Use
-                      </Btn>
-                    )}
+        <ul style={{ display: "grid" }}>
+          {models.map((m) => {
+            const chatCapable = isChatCapableModel(m);
+            const role = m.imported
+              ? "your GGUF"
+              : chatCapable
+                ? "chat"
+                : (modelRoleLabel(m) ?? "not a chat model");
+            return (
+              <li
+                key={m.id}
+                className="flex flex-wrap items-center gap-3"
+                style={{ borderTop: "1px solid var(--line)", padding: "10px 0" }}
+              >
+                <div className="min-w-56 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      style={{
+                        fontFamily: "var(--font-mono)",
+                        fontSize: 14,
+                        fontWeight: 600,
+                        overflowWrap: "anywhere",
+                      }}
+                    >
+                      {m.file_name}
+                    </span>
+                    <span className="tag-chip">{role}</span>
                     {currentDefault === m.id && (
-                      <span className="ml-2 text-xs" style={{ color: "var(--min-text-3)" }}>
-                        current
+                      <span
+                        className="tag-chip"
+                        style={{ background: "var(--ink)", color: "var(--on-ink)" }}
+                      >
+                        Current
                       </span>
                     )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                  </div>
+                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--muted)" }}>
+                    {m.id} · {mb(m.size_bytes)}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {!m.present ? (
+                    <span
+                      style={{
+                        ...badgeBase,
+                        background: "var(--danger-subtle)",
+                        color: "var(--danger-text)",
+                      }}
+                    >
+                      Missing
+                    </span>
+                  ) : m.verified === true ? (
+                    <span className="valid-badge" style={{ fontSize: 12 }}>
+                      Verified
+                    </span>
+                  ) : m.verified === false ? (
+                    <span
+                      style={{
+                        ...badgeBase,
+                        background: "var(--danger-text)",
+                        color: "var(--surface)",
+                      }}
+                    >
+                      Checksum mismatch
+                    </span>
+                  ) : (
+                    <span className="tag-chip">Not checked</span>
+                  )}
+                  {currentDefault !== m.id && chatCapable && (
+                    <button
+                      type="button"
+                      className="btn btn-soft"
+                      onClick={() => onUseDefault(m.id)}
+                      disabled={downloading || verifying || importing}
+                    >
+                      Use as default
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
       )}
-    </div>
+    </section>
   );
 }

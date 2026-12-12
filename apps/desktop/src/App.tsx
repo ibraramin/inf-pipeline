@@ -12,7 +12,7 @@ import {
   Sun,
 } from "lucide-react";
 import { backend } from "./bridge";
-import { Btn, KeyHint, MinervaMark } from "./components/ui";
+import { KeyHint } from "./components/ui";
 import { ChatView } from "./features/chat/ChatView";
 import { SourceDrawer } from "./features/chat/SourceDrawer";
 import { DocumentsView } from "./features/documents/DocumentsView";
@@ -27,7 +27,7 @@ type View = "chat" | "documents" | "inspector" | "settings";
 const NAV: { id: View; label: string; icon: typeof MessagesSquare; hint: string }[] = [
   { id: "chat", label: "Chat", icon: MessagesSquare, hint: "Ctrl+1" },
   { id: "documents", label: "Documents", icon: FileText, hint: "Ctrl+2" },
-  { id: "inspector", label: "Inspector", icon: ScanSearch, hint: "Ctrl+3" },
+  { id: "inspector", label: "Retrieval inspector", icon: ScanSearch, hint: "Ctrl+3" },
   { id: "settings", label: "Settings", icon: SettingsIcon, hint: "Ctrl+4" },
 ];
 
@@ -38,27 +38,37 @@ const NAV_ACTION: Record<View, string> = {
   settings: "nav.settings",
 };
 
-// ui.accent palette; "cyan" maps to the hallmark teal signal. Names without
-// a palette entry are a no-op in the accent effect below.
-const ACCENT_PALETTE: Record<string, string> = {
-  ink: "#1c1a17",
-  cyan: "#0f766e",
-  violet: "#7c3aed",
-  sky: "#0284c7",
-  amber: "#d97706",
-  emerald: "#059669",
-  rose: "#e11d48",
-};
-
 const PACK_TOKEN_RE = /^[a-z][a-z0-9-]*$/;
 const PACK_VALUE_RE =
   /^(?:#[0-9a-fA-F]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|[a-zA-Z]+)$/;
+
+// Broom surfaces (Broom tokens are canonical now; no legacy fallbacks).
+const PAGE_BG = "var(--page)";
+const PAGE_SUBTLE = "var(--page-subtle)";
+const SURFACE = "var(--surface)";
+const BORDER = "var(--line)";
+const TEXT = "var(--ink)";
+const TEXT_2 = "var(--muted)";
+const TEXT_3 = "var(--muted)";
+
+// ui.accent palette (archived src.pre-broom/App.tsx names, Broom hexes).
+// Drives --inf-accent only; never .btn-primary (see index.css header).
+const ACCENT_PALETTE: Record<string, string> = {
+  ink: "#191c21",
+  cyan: "#0f766e",
+  violet: "#7c5cd6",
+  sky: "#0369a1",
+  amber: "#b45309",
+  emerald: "#047857",
+  rose: "#be123c",
+};
 
 export default function App() {
   const [view, setView] = useState<View>("chat");
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [citation, setCitation] = useState<CitationDto | null>(null);
+  const [citationSiblings, setCitationSiblings] = useState<CitationDto[]>([]);
   const [chatSeed, setChatSeed] = useState<string | null>(null);
   const [configDto, setConfigDto] = useState<ConfigDto | null>(null);
   const [packs, setPacks] = useState<ThemePackDto[]>([]);
@@ -68,7 +78,6 @@ export default function App() {
   const [configError, setConfigError] = useState<string | null>(null);
   const [packWarningDismissed, setPackWarningDismissed] = useState<string | null>(null);
   const sidebarInitRef = useRef(false);
-  const rootRef = useRef<HTMLDivElement>(null);
 
   // Cross-view intents as state, consumed once by ChatView (no window
   // CustomEvents — events fired before ChatView mounts were lost).
@@ -169,11 +178,24 @@ export default function App() {
     packsLoaded && activePackId !== null && activePack === null && cfg !== null;
 
   // Theme: light only for explicit "light"; dark/amoled/packs/unknown are dark.
-  // Hallmark dark tokens bind to this same .dark class on <html>.
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme !== "light");
     document.documentElement.classList.toggle("reduce-motion", Boolean(cfg?.ui.reduce_motion));
   }, [theme, cfg?.ui.reduce_motion]);
+
+  // ui.accent sets --inf-accent on the document root only when no theme
+  // pack is active; pack tokens (packStyle on the app root div + pack CSS)
+  // win while a pack is active. --inf-accent never repaints .btn-primary.
+  useEffect(() => {
+    if (activePack) return;
+    const color = cfg ? ACCENT_PALETTE[cfg.ui.accent] : undefined;
+    if (!color) return;
+    const el = document.documentElement;
+    el.style.setProperty("--inf-accent", color);
+    return () => {
+      el.style.removeProperty("--inf-accent");
+    };
+  }, [activePack, cfg?.ui.accent]);
 
   useEffect(() => {
     if (!cfg) return;
@@ -217,19 +239,6 @@ export default function App() {
       document.body.style.backgroundColor = prev;
     };
   }, [activePack]);
-
-  // ui.accent drives --inf-accent only when no theme pack is active.
-  const accentColor = !activePack && cfg ? ACCENT_PALETTE[cfg.ui.accent] : undefined;
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el || !accentColor) return;
-    el.style.setProperty("--inf-accent", accentColor);
-    el.classList.add("accent-driven");
-    return () => {
-      el.style.removeProperty("--inf-accent");
-      el.classList.remove("accent-driven");
-    };
-  }, [accentColor]);
 
   const packStyle = useMemo((): CSSProperties => {
     if (!activePack) return {};
@@ -295,20 +304,12 @@ export default function App() {
   }, [refreshConversations]);
 
   // Config-driven keybindings. Cross-view actions ride intent state below.
+  // Match every action first, regardless of typing target, so Ctrl+1..4 etc.
+  // work from inputs/textareas too (Esc/chat.stop included). No guard for
+  // FirstRun overlay (archived had none; view switches behind it are harmless)
+  // and none for contentEditable (unused in this app).
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      const target = e.target as HTMLElement | null;
-      const typing =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement;
-      if (typing) {
-        if (chordMatches(e, effectiveChords["chat.stop"] ?? "Esc") && e.key === "Escape") {
-          e.preventDefault();
-          setStopNonce(nextIntentNonce());
-        }
-        return;
-      }
       const matched = KEYBINDING_ACTIONS.find((a) => chordMatches(e, effectiveChords[a.id] ?? a.def));
       if (!matched) return;
       e.preventDefault();
@@ -333,7 +334,7 @@ export default function App() {
           requestNewChat();
           break;
         case "chat.stop":
-          if (viewRef.current === "chat") setStopNonce(nextIntentNonce());
+          setStopNonce(nextIntentNonce());
           break;
         case "chat.regenerate":
           setView("chat");
@@ -353,7 +354,7 @@ export default function App() {
   // The source drawer belongs to the chat view: leaving chat closes it
   // (it must not consume a third of Documents/Settings width).
   useEffect(() => {
-    if (view !== "chat") setCitation(null);
+    if (view !== "chat") { setCitation(null); setCitationSiblings([]); }
   }, [view]);
 
   const showFirstRun = settingsLoaded && settings.first_run_done !== "1";
@@ -385,189 +386,225 @@ export default function App() {
       }
     : undefined;
 
+  const drawerOpen = view === "chat" && citation !== null;
+
   return (
     <div
-      ref={rootRef}
-      className={`app-root app-shell flex overflow-hidden ${cfg?.ui.density === "compact" ? "density-compact" : ""} ${activePack ? "theme-pack-active" : ""}`}
-      style={packStyle}
+      className={`page flex h-[100dvh] w-full flex-col overflow-hidden p-0 max-[700px]:h-auto max-[700px]:min-h-[100dvh] max-[700px]:overflow-y-auto ${
+        cfg?.ui.density === "compact" ? "density-compact" : ""
+      } ${activePack ? "theme-pack-active" : ""}`}
+      style={{ background: PAGE_BG, color: TEXT, ...packStyle }}
     >
-      <aside
-        className={`theme-sidebar flex shrink-0 flex-col ${sidebarCollapsed ? "w-[68px]" : "w-64"}`}
-        style={{ background: "var(--min-surface)", borderRight: "1px solid var(--min-border)" }}
+      <div
+        className={`app grid min-h-0 w-full flex-1 overflow-hidden max-[700px]:flex max-[700px]:flex-col max-[700px]:flex-none max-[700px]:overflow-visible ${
+          sidebarCollapsed ? "app-sidebar-collapsed" : ""
+        } ${drawerOpen ? "app-drawer-open max-[1100px]:grid-rows-[minmax(0,1fr)_minmax(0,42dvh)]" : ""}`}
+        style={{ background: SURFACE }}
       >
-        <div className="flex items-center gap-2.5 px-4 pt-4 pb-3">
-          <MinervaMark size={sidebarCollapsed ? 30 : 36} />
+        <aside
+          className={`app-shell flex min-h-0 flex-col overflow-y-auto max-[700px]:max-h-none max-[700px]:flex-none max-[700px]:overflow-visible ${
+            sidebarCollapsed ? "sidebar-collapsed items-center" : ""
+          }`}
+          style={{ background: PAGE_SUBTLE, borderRight: `1px solid ${BORDER}` }}
+        >
+          <div className={`pt-5 pb-4 ${sidebarCollapsed ? "px-2 text-center" : "px-5"}`}>
+            <div className="font-mono text-[20px] leading-tight font-semibold tracking-tight" style={{ color: TEXT }}>
+              {sidebarCollapsed ? "M" : "Minerva"}
+            </div>
+            {!sidebarCollapsed && (
+              <div className="mt-0.5 text-xs" style={{ color: TEXT_3 }}>
+                Local AI workspace
+              </div>
+            )}
+            {!sidebarCollapsed && (
+              <div className="mt-3 flex items-start gap-2 text-xs leading-relaxed" style={{ color: TEXT_2 }}>
+                <span
+                  aria-hidden
+                  className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full"
+                  style={{ background: "var(--success, #16a34a)" }}
+                />
+                <span>Offline mode. No account, no cloud, no telemetry.</span>
+              </div>
+            )}
+          </div>
+
+          <nav className={`space-y-1 max-[700px]:grid max-[700px]:grid-cols-2 max-[700px]:gap-1 max-[700px]:space-y-0 ${sidebarCollapsed ? "w-full px-2" : "px-3"}`} aria-label="Primary">
+            {NAV.map((item) => {
+              const active = view === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setView(item.id)}
+                  aria-current={active ? "page" : undefined}
+                  aria-label={sidebarCollapsed ? item.label : undefined}
+                  title={sidebarCollapsed ? item.label : undefined}
+                  className={`flex min-h-[36px] w-full items-center gap-2.5 rounded-[10px] text-sm ${sidebarCollapsed ? "justify-center px-2" : "px-3"} ${
+                    active ? "" : "sunken-hover"
+                  }`}
+                  style={
+                    active
+                      ? { background: SURFACE, color: TEXT, fontWeight: 600 }
+                      : { color: TEXT_2 }
+                  }
+                >
+                  <item.icon size={18} className="shrink-0" />
+                  {!sidebarCollapsed && <span className="flex-1 text-left">{item.label}</span>}
+                  {!sidebarCollapsed && (
+                    <KeyHint>{effectiveChords[NAV_ACTION[item.id]] ?? item.hint}</KeyHint>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className={`flex flex-col pt-4 max-[700px]:items-stretch ${sidebarCollapsed ? "items-center px-2" : "items-start px-4"}`}>
+            <button
+              onClick={() => requestNewChat()}
+              disabled={chatStreaming}
+              aria-label="Start new conversation"
+              title={chatStreaming ? "Wait for the current reply to finish" : sidebarCollapsed ? "Start new conversation" : undefined}
+              className="btn-primary inline-flex min-h-[36px] w-auto items-center justify-center gap-1.5 justify-self-start px-3.5 py-2 text-sm max-[700px]:w-full"
+              style={{ borderRadius: "var(--radius-control, 10px)" }}
+            >
+              <Plus size={16} />
+              {!sidebarCollapsed && "Start new conversation"}
+            </button>
+          </div>
+
           {!sidebarCollapsed && (
-            <div className="min-w-0">
-              <div className="font-display text-[17px] leading-tight font-bold">Minerva</div>
-              <div className="text-[11px] leading-tight" style={{ color: "var(--min-text-3)" }}>
-                private local AI
+            <div className="flex min-h-0 flex-1 flex-col px-4 pt-5 pb-2 max-[700px]:flex-none">
+              <div
+                className="pb-2 font-mono text-[11px] font-semibold tracking-[0.14em] uppercase"
+                style={{ color: TEXT_3 }}
+              >
+                Conversations
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto pb-2 max-[700px]:flex-none max-[700px]:overflow-visible">
+                {conversations.length === 0 && (
+                  <p className="px-2 pt-1 text-xs leading-relaxed" style={{ color: TEXT_3 }}>
+                    No past conversations yet. Anything you send Minerva will appear here.
+                  </p>
+                )}
+                {conversations.map((c) => {
+                  const active = activeConversationId === c.id;
+                  return (
+                    <button
+                      key={c.id}
+                      disabled={chatStreaming}
+                      title={chatStreaming ? "Wait for the current reply to finish" : c.title}
+                      onClick={() => requestLoadConversation(c.id)}
+                      className={`w-full rounded-[10px] px-3 py-2 text-left ${
+                        active ? "" : "sunken-hover"
+                      }`}
+                      style={
+                        active
+                          ? { background: SURFACE, color: TEXT }
+                          : { color: TEXT_2 }
+                      }
+                    >
+                      <span className="block truncate text-sm font-semibold" style={{ color: TEXT }}>
+                        {c.title || "Untitled conversation"}
+                      </span>
+                      <span className="mt-0.5 block text-xs" style={{ color: TEXT_3 }}>
+                        {c.message_count} message{c.message_count === 1 ? "" : "s"}
+                        {c.updated_at
+                          ? ` · ${new Date(c.updated_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
+                          : ""}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
-          <button
-            onClick={toggleSidebar}
-            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-            className="ml-auto rounded-full p-1.5"
-            style={{ color: "var(--min-text-3)" }}
+
+          <div
+            className={`mt-auto flex flex-col gap-1 py-3 ${sidebarCollapsed ? "items-center px-2" : "px-4"}`}
+            style={{ borderTop: `1px solid ${BORDER}` }}
           >
-            {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-          </button>
-        </div>
-
-        {!sidebarCollapsed && (
-          <div className="px-3 pb-2">
-            <Btn variant="primary" squircle onClick={() => requestNewChat()} disabled={chatStreaming} title={chatStreaming ? "Wait for the current reply to finish" : undefined} className="w-full px-3 py-2.5 text-sm">
-              <Plus size={16} /> New chat
-              <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] font-semibold">
-                {effectiveChords["chat.new"] ?? "Ctrl+N"}
-              </span>
-            </Btn>
-          </div>
-        )}
-
-        <nav className="space-y-1 px-2.5" aria-label="Primary">
-          {NAV.map((item) => {
-            const active = view === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setView(item.id)}
-                aria-current={active ? "page" : undefined}
-                title={sidebarCollapsed ? item.label : undefined}
-                className="hm-nav-item flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm transition-all"
-                style={
-                  active
-                    ? {
-                        background: "var(--min-elevated)",
-                        color: "var(--min-text)",
-                        fontWeight: 600,
-                        boxShadow: "inset 4px 0 0 var(--min-accent)",
-                      }
-                    : { color: "var(--min-text-2)" }
-                }
-              >
-                <item.icon size={18} />
-                {!sidebarCollapsed && <span className="flex-1 text-left">{item.label}</span>}
-                {!sidebarCollapsed && (
-                  <KeyHint>{effectiveChords[NAV_ACTION[item.id]] ?? item.hint}</KeyHint>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {!sidebarCollapsed && (
-          <div className="mt-5 flex min-h-0 flex-1 flex-col px-3">
-            <div
-              className="px-1 pb-2 text-[10px] font-semibold tracking-[0.18em] uppercase"
-              style={{ color: "var(--min-text-3)" }}
-            >
-              Session history
-            </div>
-            <div
-              className="min-h-0 flex-1 overflow-y-auto pb-2"
-              style={{ borderTop: "1px solid var(--min-text)" }}
-            >
-              {conversations.length === 0 && (
-                <p className="px-1 pt-2 text-xs leading-relaxed" style={{ color: "var(--min-text-3)" }}>
-                  No past conversations yet. Anything you send Minerva will appear here.
-                </p>
+            <div className={`flex items-center gap-2 ${sidebarCollapsed ? "flex-col" : "w-full"}`}>
+              {!sidebarCollapsed && (
+                <span className="text-xs" style={{ color: TEXT_3 }} title={backend.kind}>
+                  {backend.kind === "tauri" ? "local" : "mock"}
+                </span>
               )}
-              {conversations.map((c) => {
-                const active = activeConversationId === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    disabled={chatStreaming}
-                    title={chatStreaming ? "Wait for the current reply to finish" : c.title}
-                    onClick={() => requestLoadConversation(c.id)}
-                    className="hm-convo w-full px-2 py-2.5 text-left"
-                    style={
-                      active
-                        ? {
-                            background: "var(--min-elevated)",
-                            boxShadow: "inset 4px 0 0 var(--min-accent)",
-                            fontWeight: 600,
-                          }
-                        : undefined
-                    }
-                  >
-                    <span className="block truncate text-[13px] font-medium" style={{ color: "var(--min-text)" }}>
-                      {c.title || "Untitled conversation"}
-                    </span>
-                    <span className="mt-0.5 block font-mono text-[11px]" style={{ color: "var(--min-text-3)" }}>
-                      {c.message_count} message{c.message_count === 1 ? "" : "s"}
-                      {c.updated_at
-                        ? ` · ${new Date(c.updated_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
-                        : ""}
-                    </span>
-                  </button>
-                );
-              })}
+              <button
+                onClick={() => void toggleTheme()}
+                title={theme === "light" ? "Dark mode" : "Light mode"}
+                aria-label={theme === "light" ? "Dark mode" : "Light mode"}
+                className={`btn-ghost inline-flex min-h-[36px] items-center justify-center gap-1.5 px-2.5 text-xs ${sidebarCollapsed ? "" : "ml-auto"}`}
+              >
+                {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+                {!sidebarCollapsed && (theme === "light" ? "Dark" : "Light")}
+              </button>
+              <button
+                onClick={toggleSidebar}
+                aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+                title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+                className="btn-ghost inline-flex min-h-[36px] items-center justify-center px-2"
+                style={{ color: TEXT_3 }}
+              >
+                {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+              </button>
             </div>
+            {!sidebarCollapsed && (
+              <p className="text-[11px] leading-snug" style={{ color: TEXT_3 }}>
+                Minerva runs fully on this machine. No accounts, no cloud, no telemetry.
+              </p>
+            )}
           </div>
-        )}
+        </aside>
 
-        <div className="space-y-2 p-3">
-          <Btn
-            onClick={() => void toggleTheme()}
-            className="w-full px-3 py-2 text-xs"
-            title={sidebarCollapsed ? (theme === "dark" ? "Light mode" : "Dark mode") : undefined}
-          >
-            {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
-            {!sidebarCollapsed && (theme === "light" ? "Dark mode" : "Light mode")}
-          </Btn>
-          {!sidebarCollapsed && (
-            <div
-              className="rounded-xl px-3 py-2 text-[11px] leading-relaxed"
-              style={{ background: "var(--min-accent-soft)", color: "var(--min-text-2)", border: "1px solid var(--min-border)" }}
-            >
-              <span className="font-semibold" style={{ color: "var(--min-accent-soft-ink)" }}>
-                ● {backend.kind === "tauri" ? "On this machine" : "Browser preview"}
-              </span>
-              <span className="block">
-                {backend.kind === "tauri"
-                  ? "Runs locally — nothing leaves this device."
-                  : "Mock bridge — for UI review and screenshots only."}
-              </span>
-            </div>
-          )}
-        </div>
-      </aside>
-
-      <main className="flex min-w-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">
+        <main className="flex min-h-0 min-w-0 flex-col max-[700px]:flex-none">
           {configError && (
-            <div role="alert" className="flex items-center justify-between gap-3 border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-900 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-200">
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 px-4 py-2 text-xs"
+              style={{
+                background: "var(--alert-bg, rgba(220, 38, 38, 0.08))",
+                color: "var(--alert-text, #991b1b)",
+                borderBottom: `1px solid ${BORDER}`,
+              }}
+            >
               <span>{configError}</span>
-              <button onClick={() => setConfigError(null)} className="shrink-0 rounded-full px-2 py-0.5 font-medium hover:bg-red-100 dark:hover:bg-red-900">Dismiss</button>
+              <button onClick={() => setConfigError(null)} className="shrink-0 rounded-full px-2 py-0.5 font-medium">
+                Dismiss
+              </button>
             </div>
           )}
           {packMissing && packWarningDismissed !== theme && (
-            <div role="alert" className="flex items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-200">
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 px-4 py-2 text-xs"
+              style={{
+                background: "var(--warning-bg, rgba(217, 119, 6, 0.10))",
+                color: "var(--warning-text, #92400e)",
+                borderBottom: `1px solid ${BORDER}`,
+              }}
+            >
               <span>Theme pack ‘{theme}’ not found — using dark; fix in Settings → Appearance</span>
               <span className="flex shrink-0 gap-2">
-                <button onClick={() => setView("settings")} className="rounded-full px-2 py-0.5 font-medium hover:bg-amber-100 dark:hover:bg-amber-900">Open Settings</button>
-                <button onClick={() => setPackWarningDismissed(theme)} className="rounded-full px-2 py-0.5 font-medium hover:bg-amber-100 dark:hover:bg-amber-900">Dismiss</button>
+                <button onClick={() => setView("settings")} className="rounded-full px-2 py-0.5 font-medium">Open Settings</button>
+                <button onClick={() => setPackWarningDismissed(theme)} className="rounded-full px-2 py-0.5 font-medium">Dismiss</button>
               </span>
             </div>
           )}
           <div
-            className="flex min-h-0 flex-1 flex-col"
+            className="flex min-h-0 min-w-0 w-full flex-1 flex-col max-[700px]:flex-none"
             style={{ display: view === "chat" ? "flex" : "none" }}
             aria-hidden={view !== "chat"}
           >
             <ChatView
               seedPrompt={chatSeed}
               onSeedConsumed={() => setChatSeed(null)}
-              onShowSource={setCitation}
+              onShowSource={(c, sibs) => { setCitation(c); setCitationSiblings(sibs ?? []); }}
               onShowInspector={() => setView("inspector")}
               personas={personas}
               personaId={cfg?.personas.default ?? "default"}
               onPersonaChange={(id) => void setConfigKey("personas.default", id).catch(() => {})}
               onModelChange={(id) => void setConfigKey("models.default", id).catch(() => {})}
+              onSetConfigKey={setConfigKey}
+              currentCitation={citation}
               onOpenDocuments={() => setView("documents")}
               loadRequest={pendingLoad}
               onLoadConsumed={() => setPendingLoad(null)}
@@ -589,7 +626,7 @@ export default function App() {
             />
           </div>
           {view !== "chat" && (
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="flex min-h-0 min-w-0 w-full flex-1 flex-col max-[700px]:flex-none max-[700px]:overflow-visible">
               {view === "documents" && <DocumentsView addNonce={docsAddNonce} />}
               {view === "inspector" && (
                 <InspectorView
@@ -616,9 +653,17 @@ export default function App() {
               )}
             </div>
           )}
-        </div>
-        <SourceDrawer citation={citation} onClose={() => setCitation(null)} />
-      </main>
+        </main>
+
+        {drawerOpen && (
+          <div
+            className="app-drawer-wrap min-h-0 min-w-0 overflow-y-auto max-[1100px]:col-span-full max-[700px]:col-span-full max-[700px]:overflow-visible"
+            style={{ borderLeft: `1px solid ${BORDER}` }}
+          >
+            <SourceDrawer citation={citation} siblings={citationSiblings} onSelectSource={(c) => setCitation(c)} onClose={() => { setCitation(null); setCitationSiblings([]); }} />
+          </div>
+        )}
+      </div>
 
       {showFirstRun && (
         <FirstRun

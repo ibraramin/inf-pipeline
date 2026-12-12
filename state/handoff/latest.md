@@ -1,5 +1,29 @@
 # Session handoff — 2026-12-11 (Session 24: P9 Packaging, Linux gate passed)
 
+## Addendum 2026-12-13 (Session 24 cont.: Broom rebuild + fix rounds — COMMITTED this commit)
+
+Founder replaced Hallmark with the Broom bake-off variant and ordered a
+from-scratch rebuild (old UI deleted from tree; branch
+`archive/ui-pre-broom-2026-12-12` + `/var/tmp/opencode/pre-broom-src-backup-2026-12-12`).
+23 agents: 12 spec/contract inventories, 11 rebuild lanes, then founder
+7-item fixes, 5 tester lanes, and 3 panel rounds. Final panel: R1
+APPROVE_WITH_NOTES, R2 APPROVED, Q1/Q2 APPROVED, fresh APPROVE_WITH_NOTES;
+zero unresolved blockers. Evidence: npm + tauri builds exit 0
+(`/var/tmp/opencode/broom2-*-final.log`), `/var/tmp/opencode/retest2-evidence.txt`
+(full-bleed gaps 0, collapse 72px, Ctrl+1–4 from composer, mockerror
+edit-reload repro, branch interleave repro5, drawer@1024 bottom-stick),
+vision PASS shots `broom4-*`/`broom5-*`/`retest-15` in `/var/tmp/opencode/shots/`.
+Contracts untouched (bridge/main diff 0; settingsBindings 1 help line;
+types.ts gains frontend-only `UiMessage.persisted`). New dependency:
+tauri-plugin-fs =2.7.1 (JS ~2.7.1), capability scoped to
+Desktop/Documents/Downloads write-text-file only. Residual cosmetics:
+Branch click during edit-truncate window silently no-ops; regen intent
+during in-flight window dropped not deferred; mobile composer in-flow
+(page scroll); drawer "Claim" section + inspector timings omitted (no
+data fields — documented, nothing fabricated). Next: P10 (fresh session,
+approval gate); founder-pending alpha.7 real-Windows test + updater
+deferral + GPU bite-bullet unchanged.
+
 ## Objective
 
 Start P9 Packaging from the founder-approved Option A plan: packaged

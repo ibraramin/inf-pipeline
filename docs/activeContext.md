@@ -1,13 +1,15 @@
 # Active context
 
-Updated: 2026-12-12 (Session 24 wrap-out: agent-complete, founder-pending)
+Updated: 2026-12-13 (Session 24 cont.: Broom rebuild + fix rounds committed)
 
 ## Current task
 
-**Wrap-out shipped (Session 24):** Minerva Hallmark ground-up rebuild
-+ tutorial, app-only installers (alpha.7 draft published + Wine-retested),
-handbook/tutorial/README/video. GPU 50 tps missed (Stage-0 KILL 22.9 ms) and
-queued post-v1.0.
+**Broom ground-up UI rebuild committed (Session 24 cont., 2026-12-13):**
+founder picked the Broom bake-off variant over Hallmark; old UI deleted
+from tree (branch `archive/ui-pre-broom-2026-12-12` + `/var/tmp` backup),
+UI rebuilt from scratch (23 agents), then a founder 7-item fix round +
+5-tester bug hunt + 3 panel rounds (all lanes APPROVED/APPROVE_WITH_NOTES).
+Wrap-out below (alpha.7, handbook, GPU spike) stands as shipped.
 
 ## Recent decisions
 
@@ -17,6 +19,13 @@ queued post-v1.0.
 - Product renamed Minerva; identifiers/binaries keep inf-* names.
 - Frontend rebuilt ground-up (features/ architecture); backend
   `truncate_conversation` added for edit/regenerate persistence.
+- Founder pivot (2026-12-12): Broom design supersedes Hallmark; UI rebuilt
+  from absolute scratch against `design-bakeoff/broom` (sibling tree),
+  contracts (bridge/types/mock, 52-key settings format) preserved.
+  `tauri-plugin-fs` 2.7.1 added for chat/settings export save dialogs,
+  capability scoped to Desktop/Documents/Downloads only (clipboard
+  fallback out-of-scope). Full-bleed shell (no floating card), self-hosted
+  IBM Plex fonts, `ui.accent` no longer repaints primaries (sliders only).
 
 ## Next
 

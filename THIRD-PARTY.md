@@ -75,8 +75,8 @@ fixtures are numeric test data, not llama.cpp source. Regenerate with
 | `rusqlite` (bundled SQLite) | MIT | Metadata, FTS5, vector index |
 | `sqlite-vec` | MIT / Apache-2.0 | Exact vector search at demo scale |
 | `pdf-extract`, `lopdf`, `docx-rs`, `html2text` | MIT | Document ingestion |
-| `tauri` 2 + `tauri-plugin-dialog` (=2.3.2, last rustc-1.92-compatible) | MIT / Apache-2.0 | Desktop shell (P7, `apps/desktop/src-tauri`) |
-| `@tauri-apps/api`, `@tauri-apps/plugin-dialog` JS (~2.3.2; resolves 2.3.3 vs Rust =2.3.2 — patch-level skew only) | MIT / Apache-2.0 | Tauri JS bindings (P7) |
+| `tauri` 2 (2.12.7 in Cargo.lock) + `tauri-plugin-dialog` (=2.3.2) + `tauri-plugin-fs` (=2.7.1; scoped write-text-file for chat export) | MIT / Apache-2.0 | Desktop shell (P7, `apps/desktop/src-tauri`); fs plugin added for Broom-round export fix (2.7.1 is newest rustc-1.92-compatible; 2.8.x needs rustc 1.94) |
+| `@tauri-apps/api` (~2.12.5), `@tauri-apps/plugin-dialog` (~2.3.2), `@tauri-apps/plugin-fs` (~2.7.1) JS | MIT / Apache-2.0 | Tauri JS bindings (P7; api/plugin-fs in Broom round) |
 | `sha2` | MIT / Apache-2.0 | SHA-256 file verification in the desktop core (P7) |
 | `react`, `react-dom`, `react-markdown`, `remark-gfm`, `lucide-react` | MIT (lucide: ISC) | Desktop frontend (`apps/desktop`) |
 | `vite`, `@vitejs/plugin-react`, `typescript`, `tailwindcss` v4 + `@tailwindcss/vite`, `@tauri-apps/cli` (dev-only) | MIT / Apache-2.0 | Frontend build tooling (P7) |
