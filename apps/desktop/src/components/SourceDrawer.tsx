@@ -15,7 +15,8 @@ export function SourceDrawer({
   return (
     <aside
       aria-label="Source passage"
-      className="flex h-full w-[380px] max-w-[92vw] shrink-0 flex-col border-l border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
+      className="flex h-full w-[380px] max-w-[92vw] shrink-0 flex-col"
+      style={{ background: "var(--min-panel)", borderLeft: "1px solid var(--min-border)", boxShadow: "var(--min-shadow)" }}
     >
       <div className="flex items-start justify-between gap-3 border-b border-zinc-200 p-4 dark:border-zinc-800">
         <div>
@@ -47,7 +48,7 @@ export function SourceDrawer({
           {idx >= 0 ? (
             <>
               {citation.text.slice(0, idx)}
-              <mark className="box-decoration-clone rounded bg-amber-200 text-inherit dark:bg-amber-400/40">
+              <mark className="box-decoration-clone rounded px-0.5 text-inherit" style={{ background: "rgb(34 211 238 / 0.35)" }}>
                 {citation.quote}
               </mark>
               {citation.text.slice(idx + citation.quote.length)}

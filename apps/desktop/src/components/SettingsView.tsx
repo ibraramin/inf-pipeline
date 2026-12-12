@@ -237,7 +237,7 @@ export function SettingsView({
     setError(null);
     try {
       const text = await backend.exportConfig();
-      download("inf-config.toml", text, "text/toml");
+      download("minerva-config.toml", text, "text/toml");
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     }
@@ -290,7 +290,7 @@ export function SettingsView({
     if (b.key === "models.default" && models) {
       const opts = models.map((m) => ({
         value: m.id,
-        label: m.imported ? `${m.id} (imported)` : m.id,
+        label: m.imported ? `${m.id} · your GGUF` : m.id,
       }));
       const cur = String(getDotted(cfg, b.key) ?? "");
       if (cur && !opts.some((o) => o.value === cur)) opts.unshift({ value: cur, label: cur });
@@ -387,7 +387,8 @@ export function SettingsView({
 
   return (
     <div className="mx-auto w-full max-w-6xl p-5">
-      <h2 className="text-base font-semibold">Settings</h2>
+      <h2 className="font-display text-2xl font-bold tracking-tight">Settings</h2>
+      <div className="mt-2 h-1 w-16 rounded-full" style={{ background: "linear-gradient(90deg,#22d3ee,#0891b2)" }} />
       <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
         Backend:{" "}
         {backend.kind === "tauri"
@@ -417,7 +418,7 @@ export function SettingsView({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Label or key, e.g. rag.rrf_k"
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm normal-case dark:border-zinc-700 dark:bg-zinc-900"
+              className="min-input mt-1 w-full px-3 py-2 text-sm normal-case"
             />
           </label>
           <nav className="mt-3 flex flex-row flex-wrap gap-1 md:flex-col" aria-label="Settings sections">
@@ -428,8 +429,8 @@ export function SettingsView({
                 aria-current={!searching && section === s ? "page" : undefined}
                 className={`rounded-lg px-2.5 py-1.5 text-left text-sm ${
                   !searching && section === s
-                    ? "bg-sky-600 text-white"
-                    : "border border-zinc-200 dark:border-zinc-800"
+                    ? "bg-cyan-400 text-slate-950 font-semibold shadow-lg shadow-cyan-500/20"
+                    : "min-btn-ghost font-medium"
                 }`}
               >
                 {s}
@@ -444,7 +445,7 @@ export function SettingsView({
               <Loader2 size={15} className="animate-spin" /> Loading settings…
             </p>
           ) : searching ? (
-            <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <section className="min-card p-5">
               <h3 className="text-sm font-semibold">Search results</h3>
               <div className="mt-3 space-y-3">
                 {searchBindings.length === 0 && <p className="text-sm text-zinc-500 dark:text-zinc-400">No settings match “{search}”.</p>}
@@ -452,18 +453,33 @@ export function SettingsView({
               </div>
             </section>
           ) : section === "Engine & models" ? (
-            <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <section className="min-card p-5">
               <h3 className="text-sm font-semibold">Model &amp; engine</h3>
               <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
               {footer(section)}
               <div className="mt-6 border-t border-zinc-100 pt-4 dark:border-zinc-800">
+                <div
+                  className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl p-4"
+                  style={{
+                    background: "linear-gradient(135deg, rgb(34 211 238 / 0.16), rgb(8 145 178 / 0.06))",
+                    border: "1px solid var(--min-accent-bright)",
+                  }}
+                >
+                  <div className="min-w-56 flex-1">
+                    <div className="font-display text-sm font-bold">Use your own GGUF</div>
+                    <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--min-text-2)" }}>
+                      Bring any GGUF model file — it appears below with a “your GGUF” badge
+                      and in the chat model picker.
+                    </p>
+                  </div>
+                  <button onClick={() => void importModel()} disabled={importingModel} className="min-btn-primary flex items-center gap-1.5 px-4 py-2.5 text-sm disabled:opacity-50">
+                    <Upload size={15} /> {importingModel ? "Importing…" : "Import GGUF…"}
+                  </button>
+                </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-sm font-semibold">Models on this machine</h4>
                   <span className="flex gap-2">
-                    <button onClick={() => void importModel()} disabled={importingModel} className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700 disabled:opacity-50">
-                      <Upload size={14} /> {importingModel ? "Importing…" : "Import GGUF…"}
-                    </button>
-                    <button onClick={verify} disabled={verifying} className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">
+                    <button onClick={verify} disabled={verifying} className="flex items-center gap-1.5 rounded-lg bg-cyan-400 px-3 py-1.5 text-sm font-semibold text-slate-950 disabled:opacity-50">
                       {verifying ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />} Verify all (SHA-256)
                     </button>
                   </span>
@@ -483,7 +499,7 @@ export function SettingsView({
                           <td className="py-2 pr-3">
                             <div className="font-medium">
                               {m.id}{" "}
-                              {m.imported && <span className="rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-800 dark:bg-sky-950 dark:text-sky-300">Imported</span>}
+                              {m.imported && <span className="rounded-full bg-cyan-100 px-1.5 py-0.5 text-[10px] font-medium text-cyan-800 dark:bg-cyan-950 dark:text-cyan-300">your GGUF</span>}
                             </div>
                             <div className="text-xs text-zinc-600 dark:text-zinc-400">{m.file_name} · {mb(m.size_bytes)}</div>
                           </td>
@@ -510,7 +526,7 @@ export function SettingsView({
               </div>
             </section>
           ) : section === "Personas" ? (
-            <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <section className="min-card p-5">
               <h3 className="text-sm font-semibold">Personas</h3>
               <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
               <div className="mt-6 border-t border-zinc-100 pt-4 dark:border-zinc-800">
@@ -539,7 +555,7 @@ export function SettingsView({
                           setPersonaIsNew(false);
                           setPersonaForm({ ...p });
                         }}
-                        className={`w-full rounded-lg px-3 py-1.5 text-left text-sm ${personaSel === p.id ? "bg-sky-50 dark:bg-sky-950" : "hover:bg-zinc-50 dark:hover:bg-zinc-800"}`}
+                        className={`w-full rounded-lg px-3 py-1.5 text-left text-sm ${personaSel === p.id ? "bg-cyan-50 dark:bg-cyan-950" : "hover:bg-zinc-50 dark:hover:bg-zinc-800"}`}
                       >
                         <span className="font-medium">{p.name}</span>{" "}
                         <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">({p.id})</span>
@@ -557,7 +573,7 @@ export function SettingsView({
                         const name = e.target.value;
                         setPersonaForm((f) => ({ ...f, name, id: personaIsNew ? slugify(name) : f.id }));
                       }}
-                      className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm normal-case dark:border-zinc-700 dark:bg-zinc-900"
+                      className="min-input mt-1 w-full px-3 py-2 text-sm normal-case"
                     />
                   </label>
                   <label className="block text-xs font-medium text-zinc-500 uppercase dark:text-zinc-400">
@@ -575,10 +591,10 @@ export function SettingsView({
                       value={personaForm.system_prompt}
                       onChange={(e) => setPersonaForm((f) => ({ ...f, system_prompt: e.target.value }))}
                       rows={4}
-                      className="mt-2 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+                      className="min-input mt-2 w-full px-3 py-2 text-sm"
                     />
                   </details>
-                  <button onClick={() => void savePersonaForm()} className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white">
+                  <button onClick={() => void savePersonaForm()} className="rounded-lg bg-cyan-400 px-3 py-1.5 text-sm font-semibold text-slate-950">
                     Save persona
                   </button>
                 </div>
@@ -586,7 +602,7 @@ export function SettingsView({
               {footer(section)}
             </section>
           ) : section === "Retrieval" ? (
-            <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <section className="min-card p-5">
               <h3 className="text-sm font-semibold">Documents &amp; retrieval</h3>
               <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
                 Plain labels first; exact terms and keys are kept in each row’s “Explain this”. The
@@ -599,7 +615,7 @@ export function SettingsView({
               {footer(section)}
             </section>
           ) : section === "Appearance" ? (
-            <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <section className="min-card p-5">
               <h3 className="text-sm font-semibold">Appearance</h3>
               <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
               <div className="mt-6 border-t border-zinc-100 pt-4 dark:border-zinc-800">
@@ -625,7 +641,7 @@ export function SettingsView({
                       {pendingPack.id === cfg.ui.theme ? (
                         <span className="text-xs text-zinc-500 dark:text-zinc-400">in use</span>
                       ) : (
-                        <button onClick={() => void onSet("ui.theme", pendingPack.id)} className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white">Use this pack</button>
+                        <button onClick={() => void onSet("ui.theme", pendingPack.id)} className="rounded-lg bg-cyan-400 px-3 py-1.5 text-sm font-semibold text-slate-950">Use this pack</button>
                       )}
                       <button onClick={() => setPendingPackId(null)} className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700">Cancel preview</button>
                     </div>
@@ -651,7 +667,7 @@ export function SettingsView({
               {footer(section)}
             </section>
           ) : section === "Keybindings" ? (
-            <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <section className="min-card p-5">
               <h3 className="text-sm font-semibold">Keybindings</h3>
               <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
                 Click Capture, then press a combination — or type the exact chord (e.g. Ctrl+N).
@@ -677,7 +693,7 @@ export function SettingsView({
               </div>
             </section>
           ) : section === "Dev mode" ? (
-            <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <section className="min-card p-5">
               <h3 className="text-sm font-semibold">Developer tools</h3>
               <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
               <div className="mt-6 border-t border-zinc-100 pt-4 dark:border-zinc-800">
@@ -690,7 +706,7 @@ export function SettingsView({
                   The server.auth_token value is always redacted and the bundle is never sent anywhere —
                   it is copied only when you press the button.
                 </p>
-                <button onClick={() => void copyDebugBundle()} className="mt-3 rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white">
+                <button onClick={() => void copyDebugBundle()} className="mt-3 rounded-lg bg-cyan-400 px-3 py-1.5 text-sm font-semibold text-slate-950">
                   {copiedDebug ? "Copied" : "Copy debug bundle"}
                 </button>
               </div>
@@ -702,7 +718,7 @@ export function SettingsView({
             </section>
           ) : section === "Settings file" ? (
             <div className="space-y-4">
-              <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <section className="min-card p-5">
                 <h3 className="text-sm font-semibold">Settings file</h3>
                 <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">
                   {config!.portable
@@ -755,12 +771,12 @@ export function SettingsView({
                     </button>
                   )}
                   <button onClick={onRunFirstRun} className="ml-2 rounded-lg border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700">
-                    Run first-run wizard again
+                    Run the welcome tutorial again
                   </button>
                 </div>
               </section>
 
-              <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <section className="min-card p-5">
                 <h3 className="text-sm font-semibold">Shareable setup (recipe)</h3>
                 <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
                   A recipe is a subset bundle (persona + theme + retrieval preset + model preferences),
@@ -784,7 +800,7 @@ export function SettingsView({
                                 .then(onConfigChange)
                                 .catch((e) => setError(String(e instanceof Error ? e.message : e)));
                             }}
-                            className="ml-auto rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white"
+                            className="ml-auto rounded-lg bg-cyan-400 px-3 py-1.5 text-sm font-semibold text-slate-950"
                           >
                             Apply recipe
                           </button>
@@ -818,7 +834,7 @@ export function SettingsView({
                 </div>
               </section>
 
-              <section className="rounded-xl border border-red-200 bg-white p-4 dark:border-red-900/60 dark:bg-zinc-900">
+              <section className="min-card p-5">
                 <h3 className="text-sm font-semibold text-red-800 dark:text-red-300">Danger zone</h3>
                 <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">
                   Delete all conversations, messages and settings stored by the app.
@@ -846,7 +862,7 @@ export function SettingsView({
               </section>
             </div>
           ) : (
-            <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <section className="min-card p-5">
               <h3 className="text-sm font-semibold">{section}</h3>
               <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
               {footer(section)}
@@ -918,7 +934,7 @@ function BindingRow({
   };
 
   const inputCls =
-    "rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900";
+    "min-input px-2.5 py-1.5 text-sm";
 
   let control: React.ReactNode;
   if (b.kind === "toggle") {
@@ -989,7 +1005,7 @@ function BindingRow({
         onBlur={(e) => {
           if (e.target.value !== valueStr) commit(e.target.value);
         }}
-        className={`${inputCls} min-h-36 w-full resize-y`}
+        className={`${inputCls} min-h-36 w-full flex-1 resize-y`}
       />
     );
   } else {
@@ -1014,10 +1030,10 @@ function BindingRow({
 
   return (
     <div className="settings-row flex flex-wrap items-start gap-3 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-      <div className="min-w-48 flex-1">
+      <div className={b.kind === "multiline" ? "min-w-48 basis-full" : "min-w-48 flex-1"}>
         <BindingHead b={b} cfg={cfg} />
       </div>
-      <div className="flex items-center gap-2">
+      <div className={b.kind === "multiline" ? "flex w-full items-start gap-2" : "flex items-center gap-2"}>
         {control}
         {b.kind === "slider" && <span className="sr-only">value</span>}
         {changed && !disabled && (
@@ -1121,7 +1137,7 @@ function KeybindingRow({
         />
         <button
           onClick={() => setCapturing((c) => !c)}
-          className={`rounded border px-2 py-1 text-xs ${capturing ? "bg-sky-600 text-white" : "border-zinc-300 dark:border-zinc-700"}`}
+          className={`rounded border px-2 py-1 text-xs ${capturing ? "bg-cyan-400 text-slate-950 font-semibold shadow-lg shadow-cyan-500/20" : "border-zinc-300 dark:border-zinc-700"}`}
         >
           {capturing ? "Cancel" : "Capture"}
         </button>
@@ -1130,7 +1146,7 @@ function KeybindingRow({
           disabled={!dirty}
           className={
             dirty
-              ? "rounded bg-sky-600 px-2 py-1 text-xs font-medium text-white"
+              ? "rounded bg-cyan-400 px-2 py-1 text-xs font-medium text-white"
               : "rounded border border-zinc-300 px-2 py-1 text-xs text-zinc-500 disabled:opacity-60 dark:border-zinc-700 dark:text-zinc-400"
           }
         >

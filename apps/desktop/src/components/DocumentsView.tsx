@@ -101,7 +101,8 @@ export function DocumentsView() {
     <div className="mx-auto w-full max-w-4xl p-5">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold">Documents</h2>
+          <h2 className="font-display text-2xl font-bold tracking-tight">Documents</h2>
+          <div className="mt-2 h-1 w-16 rounded-full" style={{ background: "linear-gradient(90deg,#22d3ee,#0891b2)" }} />
           <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">
             Your documents stay on this machine. Questions in “Ask my
             documents” mode answer only from these, with checked quotes.
@@ -110,7 +111,7 @@ export function DocumentsView() {
         <button
           onClick={addDocument}
           disabled={busyPath}
-          className="flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+          className="min-btn-primary flex shrink-0 items-center gap-1.5 px-4 py-2.5 text-sm disabled:opacity-50"
         >
           {busyPath ? <Loader2 size={15} className="animate-spin" /> : <FilePlus2 size={15} />}
           Add document
@@ -118,9 +119,9 @@ export function DocumentsView() {
       </div>
 
       <p className="mt-3 rounded-lg bg-zinc-100 p-3 text-xs text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
-        Markdown, plain text and HTML only. PDF and DOCX ingestion is deferred
-        (ADR 0019) and deliberately not offered here until parsers land.
-        Collections beyond this single library are deferred to a later release.
+        PDF and DOCX support isn't included yet — Markdown, plain text and HTML
+        work today. Collections beyond this single library are coming in a
+        later release.
       </p>
 
       {busyPath && (
@@ -128,8 +129,8 @@ export function DocumentsView() {
           <div className="text-sm text-zinc-600 dark:text-zinc-300">{progress}</div>
           <div className="mt-1 h-2 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
             <div
-              className="h-full bg-sky-600 transition-all"
-              style={{ width: `${percent ?? 0}%` }}
+              className="h-full transition-all"
+              style={{ width: `${percent ?? 0}%`, background: "linear-gradient(90deg,#0891b2,#22d3ee,#67e8f9)" }}
             />
           </div>
         </div>
@@ -152,9 +153,11 @@ export function DocumentsView() {
       )}
       {docs !== null && docs.length === 0 && (
         <div className="mt-8 text-center text-sm text-zinc-600 dark:text-zinc-300">
-          <FileText className="mx-auto mb-2 text-zinc-400" size={28} />
-          No documents yet. Add a Markdown, text or HTML file to ask questions
-          over it.
+          <span className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl" style={{ background: "var(--min-accent-soft)", color: "var(--min-accent-bright)" }}>
+            <FileText size={26} />
+          </span>
+          <span className="font-display block text-base font-semibold">No documents yet</span>
+          Add a Markdown, text or HTML file to ask questions over it.
         </div>
       )}
 
@@ -162,7 +165,7 @@ export function DocumentsView() {
         {(docs ?? []).map((d) => (
           <li
             key={d.id}
-            className="rounded-xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900"
+            className="min-card p-4"
           >
             <div className="flex flex-wrap items-center gap-3">
               <FileText size={18} className="shrink-0 text-zinc-400" />
@@ -172,7 +175,8 @@ export function DocumentsView() {
                   {d.source_path} · {d.chunk_count} chunks · sha256 {d.sha256.slice(0, 12)}…
                 </div>
               </div>
-              <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium uppercase dark:bg-zinc-800">
+              <span className="rounded-full px-2 py-0.5 text-xs font-semibold uppercase" style={{ background: "var(--min-accent-soft)", color: "var(--min-accent-bright)" }}>
+                
                 {d.format}
               </span>
               <label className="flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300">

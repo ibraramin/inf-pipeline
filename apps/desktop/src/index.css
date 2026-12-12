@@ -1,6 +1,51 @@
+/* Offline-first: no remote font loading (CSP font-src 'self' blocks it in
+   the native shell anyway). Named families apply when installed locally;
+   system stacks are the fallback. */
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
+
+/* ── Minerva design system ──────────────────────────────────────────────
+   Deep navy ink + signature cyan. Dark is the showcase theme; light keeps
+   the same structure on a pale icy surface. Tokens flip with .dark on
+   <html> (App.tsx toggles it), so every surface below follows the toggle. */
+:root {
+  color-scheme: light;
+  --min-bg: #e9f1f6;
+  --min-bg-glow: #d7ecf5;
+  --min-panel: #ffffff;
+  --min-surface: #f4f9fb;
+  --min-elevated: #ffffff;
+  --min-border: #c3d5e2;
+  --min-border-strong: #9db8cc;
+  --min-text: #0e2233;
+  --min-text-2: #3d556c;
+  --min-text-3: #5b7489;
+  --min-accent: #0891b2;
+  --min-accent-bright: #0e7490;
+  --min-accent-soft: #e0f6fb;
+  --min-accent-ink: #ffffff;
+  --min-shadow: 0 18px 50px -18px rgb(8 47 73 / 0.35);
+}
+
+:root.dark {
+  color-scheme: dark;
+  --min-bg: #070d16;
+  --min-bg-glow: #0c2233;
+  --min-panel: #0a141f;
+  --min-surface: #0e1b2c;
+  --min-elevated: #13263c;
+  --min-border: #20384f;
+  --min-border-strong: #2c4b68;
+  --min-text: #e8f2fa;
+  --min-text-2: #aec4d9;
+  --min-text-3: #8fa9c0;
+  --min-accent: #22d3ee;
+  --min-accent-bright: #67e8f9;
+  --min-accent-soft: rgb(34 211 238 / 0.12);
+  --min-accent-ink: #04222e;
+  --min-shadow: 0 24px 60px -20px rgb(0 0 0 / 0.75);
+}
 
 html,
 body,
@@ -9,65 +54,235 @@ body,
 }
 
 body {
-  @apply bg-zinc-100 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100;
-  font-family: ui-sans-system, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  @apply antialiased;
+  background:
+    radial-gradient(1100px 520px at 85% -10%, var(--min-bg-glow), transparent 60%),
+    radial-gradient(800px 500px at -10% 110%, rgb(34 211 238 / 0.08), transparent 55%),
+    var(--min-bg);
+  color: var(--min-text);
+  font-family: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
 }
 
-/* Visible keyboard focus everywhere (research note, P7 gate). */
+.font-display {
+  font-family: "Sora", "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+}
+
+code,
+pre,
+kbd,
+.font-mono {
+  font-family: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+/* Visible keyboard focus everywhere — signature cyan ring. */
 :focus-visible {
-  outline: 2px solid #0284c7;
+  outline: 2px solid var(--min-accent-bright);
   outline-offset: 2px;
+  border-radius: 4px;
 }
 
-/* P9: discoverable scrollbars on every scroll container (Settings, wizard
-   card, chat). Primary buttons are sky-600 (#0284c7), so native controls
-   use that as the accent fallback; theme packs/accent set --inf-accent on
-   the app root and win via the later, more specific rules below. */
-:root {
-  color-scheme: light;
+/* ── Shared Minerva primitives (used by the redesigned surfaces) ── */
+.min-card {
+  background: linear-gradient(180deg, var(--min-elevated), var(--min-surface));
+  border: 1px solid var(--min-border);
+  border-radius: 16px;
+  box-shadow: var(--min-shadow);
+}
+.min-input {
+  background: var(--min-surface);
+  border: 1px solid var(--min-border);
+  border-radius: 12px;
+  color: var(--min-text);
+}
+.min-input::placeholder {
+  color: var(--min-text-3);
+}
+.min-input:focus {
+  border-color: var(--min-accent-bright);
+  box-shadow: 0 0 0 3px rgb(34 211 238 / 0.22);
+  outline: none;
+}
+.min-btn-primary {
+  background: linear-gradient(180deg, var(--min-accent-bright), var(--min-accent));
+  color: var(--min-accent-ink);
+  font-weight: 600;
+  border-radius: 12px;
+  box-shadow: 0 8px 22px -8px rgb(34 211 238 / 0.65);
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+.min-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.min-btn-primary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.min-btn-primary:disabled {
+  opacity: 0.45;
+  box-shadow: none;
+}
+.min-btn-ghost {
+  background: var(--min-surface);
+  border: 1px solid var(--min-border);
+  color: var(--min-text-2);
+  border-radius: 12px;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.min-btn-ghost:hover:not(:disabled) {
+  border-color: var(--min-accent-bright);
+  color: var(--min-text);
+}
+.min-btn-ghost:disabled {
+  opacity: 0.5;
+}
+.min-chip {
+  border: 1px solid var(--min-border);
+  background: var(--min-surface);
+  color: var(--min-text-2);
+  border-radius: 9999px;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.min-chip:hover {
+  border-color: var(--min-accent-bright);
+  color: var(--min-accent-bright);
+  background: var(--min-accent-soft);
 }
 
-:root.dark {
-  color-scheme: dark;
+/* ── Dark navy remap for the long tail of zinc utilities ──
+   Unlayered CSS wins over Tailwind's utility layer, so every existing
+   dark: surface settles onto the navy ramp without renaming classes. */
+.dark .app-root .dark\:bg-zinc-900 {
+  background-color: var(--min-surface);
+}
+.dark .app-root .dark\:bg-zinc-800 {
+  background-color: var(--min-elevated);
+}
+.dark .app-root .dark\:bg-zinc-950 {
+  background-color: var(--min-panel);
+}
+.dark .app-root .dark\:border-zinc-800,
+.dark .app-root .dark\:border-zinc-800\/70 {
+  border-color: var(--min-border);
+}
+.dark .app-root .dark\:border-zinc-700 {
+  border-color: var(--min-border-strong);
+}
+.dark .app-root .dark\:text-zinc-300 {
+  color: var(--min-text-2);
+}
+.dark .app-root .dark\:text-zinc-400 {
+  color: var(--min-text-3);
+}
+.dark .app-root input,
+.dark .app-root select,
+.dark .app-root textarea {
+  border-color: var(--min-border);
+}
+.dark .app-root ::placeholder {
+  color: var(--min-text-3);
 }
 
+/* Light surfaces (white cards) get the same navy-ramp border treatment. */
+.app-root .bg-white {
+  background-color: var(--min-panel);
+}
+.app-root .border-zinc-200 {
+  border-color: var(--min-border);
+}
+.app-root .border-zinc-300 {
+  border-color: var(--min-border-strong);
+}
+.app-root .text-zinc-600 {
+  color: var(--min-text-2);
+}
+.app-root .text-zinc-500 {
+  color: var(--min-text-3);
+}
+
+/* ── Scrollbars: thin, discoverable, cyan-tinted thumb ── */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #71717a transparent;
+  scrollbar-color: var(--min-border-strong) transparent;
 }
-
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
-
 ::-webkit-scrollbar-track {
   background: transparent;
 }
-
 ::-webkit-scrollbar-thumb {
-  background-color: #71717a;
+  background-color: var(--min-border-strong);
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
-
 ::-webkit-scrollbar-thumb:hover {
-  background-color: #a1a1aa;
+  background-color: var(--min-accent);
 }
 
-input[type="checkbox"],
-input[type="radio"],
+/* ── Native controls, coherently cyan ──
+   Checkboxes/radios get an explicit custom appearance (accent-color alone
+   renders brown/grey unchecked boxes on some platforms/themes). Tokens are
+   the Minerva ramp; theme packs override the checked fill below. */
 input[type="range"] {
-  accent-color: var(--inf-accent, #0284c7);
+  accent-color: var(--min-accent-bright);
 }
-
+.app-root input[type="checkbox"],
+.app-root input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  border: 1px solid var(--min-border-strong, #334155);
+  border-radius: 4px;
+  background: var(--min-surface, #0f172a);
+  display: inline-grid;
+  place-content: center;
+  vertical-align: middle;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+.app-root input[type="radio"] {
+  border-radius: 9999px;
+}
+.app-root input[type="checkbox"]:checked,
+.app-root input[type="radio"]:checked {
+  background: linear-gradient(180deg, var(--min-accent-bright, #22d3ee), var(--min-accent, #0891b2));
+  border-color: transparent;
+}
+.app-root input[type="checkbox"]:checked::after {
+  content: "";
+  width: 5px;
+  height: 9px;
+  margin-bottom: 2px;
+  border-right: 2px solid #04222e;
+  border-bottom: 2px solid #04222e;
+  transform: rotate(45deg);
+}
+.app-root input[type="radio"]:checked::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--min-accent-ink, #04222e);
+}
+.app-root input[type="checkbox"]:disabled,
+.app-root input[type="radio"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  background: var(--min-elevated, #13263c);
+}
+.app-root input[type="checkbox"]:disabled:checked,
+.app-root input[type="radio"]:disabled:checked {
+  background: var(--min-border-strong, #334155);
+}
 input[type="range"]::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 9999px;
-  background-color: #52525b;
+  background-color: var(--min-border-strong);
 }
-
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
@@ -75,100 +290,95 @@ input[type="range"]::-webkit-slider-thumb {
   height: 16px;
   margin-top: -5px;
   border-radius: 9999px;
-  border: 2px solid #fafafa;
-  background-color: var(--inf-accent, #0284c7);
+  border: 2px solid #eaf9fd;
+  background-color: var(--min-accent-bright);
+  box-shadow: 0 0 10px rgb(34 211 238 / 0.55);
 }
-
 input[type="range"]::-moz-range-track {
   height: 6px;
   border-radius: 9999px;
-  background-color: #52525b;
+  background-color: var(--min-border-strong);
 }
-
 input[type="range"]::-moz-range-thumb {
   width: 12px;
   height: 12px;
   border-radius: 9999px;
-  border: 2px solid #fafafa;
-  background-color: var(--inf-accent, #0284c7);
+  border: 2px solid #eaf9fd;
+  background-color: var(--min-accent-bright);
 }
-
-/* Native selects keep their layout/height; swap the OS chevron for a
-   quiet zinc one that matches both themes. */
 select {
   appearance: none;
   padding-right: 2rem !important;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2322d3ee' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 0.5rem center;
   background-size: 12px;
 }
 
-/* P8: theme-pack tokens are applied as inline --inf-* vars by App.tsx only
-   when a pack is active; no opaque defaults here (keeps the P7 look). */
-.app-root {
-  transition: none;
-}
-
-/* P8: when a theme pack is active, its --inf-* tokens visibly recolor the
-   shell (root, sidebar <aside>, sky primary buttons/user bubble, and dark
-   zinc-900 cards/panels). Unlayered CSS here wins over Tailwind layers. */
+/* ── Theme packs (P8): validated --inf-* tokens still recolor the shell ── */
 .theme-pack-active {
   background-color: var(--inf-background);
   color: var(--inf-text);
 }
-
 .theme-pack-active aside {
   background-color: var(--inf-surface);
 }
-
-.theme-pack-active .bg-sky-600 {
+.theme-pack-active .bg-sky-600,
+.theme-pack-active .bg-cyan-400,
+.theme-pack-active .min-btn-primary {
   background-color: var(--inf-accent) !important;
   color: var(--inf-accent-text) !important;
+  box-shadow: none;
 }
-
 .theme-pack-active .dark\:bg-zinc-900 {
   background-color: var(--inf-surface) !important;
 }
-
-/* Residual sky accents: app-sidebar active item, logo/icon text, sliders. */
-.theme-pack-active .dark\:bg-sky-950 {
+.theme-pack-active .dark\:bg-sky-950,
+.theme-pack-active .dark\:bg-cyan-950,
+.theme-pack-active .bg-sky-50,
+.theme-pack-active .bg-cyan-50 {
   background-color: var(--inf-surface) !important;
 }
-
-.theme-pack-active .bg-sky-50 {
-  background-color: var(--inf-surface) !important;
-}
-
 .theme-pack-active .dark\:text-sky-300,
-.theme-pack-active .text-sky-600 {
+.theme-pack-active .dark\:text-cyan-300,
+.theme-pack-active .text-sky-600,
+.theme-pack-active .text-cyan-600 {
   color: var(--inf-accent) !important;
 }
-
 .theme-pack-active input[type="range"] {
   accent-color: var(--inf-accent);
 }
+.theme-pack-active input[type="checkbox"]:checked,
+.theme-pack-active input[type="radio"]:checked {
+  background: var(--inf-accent);
+}
+.theme-pack-active input[type="checkbox"]:checked::after {
+  border-color: var(--inf-accent-text, #fff);
+}
 
-/* ui.accent (no pack active): --inf-accent is set on the app-root by
-   App.tsx; pack rules above win because accent-driven is absent then. */
-.accent-driven .bg-sky-600 {
+/* ui.accent (no pack active): --inf-accent set on the app root by App.tsx. */
+.accent-driven .bg-sky-600,
+.accent-driven .bg-cyan-400,
+.accent-driven .min-btn-primary {
   background-color: var(--inf-accent) !important;
   color: #fff !important;
 }
-
-.accent-driven .text-sky-600 {
+.accent-driven .text-sky-600,
+.accent-driven .text-cyan-600 {
   color: var(--inf-accent) !important;
 }
-
 .accent-driven input[type="range"] {
   accent-color: var(--inf-accent);
+}
+.accent-driven input[type="checkbox"]:checked,
+.accent-driven input[type="radio"]:checked {
+  background: var(--inf-accent);
 }
 
 .density-compact .chat-scroll {
   padding-top: 0.5rem;
   padding-bottom: 0.5rem;
 }
-
 .density-compact .settings-row {
   gap: 0.25rem;
 }
@@ -185,4 +395,28 @@ select {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* One orchestrated entrance for the tutorial + chat hero. */
+@keyframes min-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.min-rise {
+  animation: min-rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.min-rise-1 {
+  animation-delay: 0.06s;
+}
+.min-rise-2 {
+  animation-delay: 0.12s;
+}
+.min-rise-3 {
+  animation-delay: 0.18s;
 }

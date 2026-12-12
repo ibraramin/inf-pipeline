@@ -46,7 +46,8 @@ export function InspectorView({
 
   return (
     <div className="mx-auto w-full max-w-5xl p-5">
-      <h2 className="text-base font-semibold">Retrieval inspector</h2>
+      <h2 className="font-display text-2xl font-bold tracking-tight">Retrieval inspector</h2>
+      <div className="mt-2 h-1 w-16 rounded-full" style={{ background: "linear-gradient(90deg,#22d3ee,#0891b2)" }} />
       <p className="mt-1 max-w-2xl text-sm text-zinc-600 dark:text-zinc-300">
         Show what the model saw: the passages retrieved for a query, in fused
         order. <strong>FTS</strong> is the keyword ranking, <strong>dense</strong> is
@@ -55,7 +56,7 @@ export function InspectorView({
       </p>
 
       {devMode && effective && (
-        <section className="mt-4 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+        <section className="min-card mt-4 p-5">
           <h3 className="text-sm font-semibold">Dev mode — effective retrieval</h3>
           <dl className="mt-2 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
             <div><dt className="font-mono text-xs text-zinc-500">rag.top_k</dt><dd>{effective.top_k}</dd></div>
@@ -81,7 +82,7 @@ export function InspectorView({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm normal-case dark:border-zinc-700 dark:bg-zinc-900"
+            className="min-input mt-1 w-full px-3 py-2 text-sm normal-case"
           />
         </label>
         <label className="flex items-center gap-2 pb-2 text-sm">
@@ -91,7 +92,7 @@ export function InspectorView({
         <button
           type="submit"
           disabled={busy}
-          className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+          className="min-btn-primary flex items-center gap-1.5 px-4 py-2 text-sm disabled:opacity-50"
         >
           {busy ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
           Inspect

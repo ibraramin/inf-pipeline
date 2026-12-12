@@ -4,6 +4,7 @@ import {
   Copy,
   Info,
   Download,
+  FilePlus2,
   GitBranch,
   Pencil,
   Plus,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import { backend } from "../bridge";
 import { Markdown } from "./Markdown";
+import { MinervaMark } from "./MinervaMark";
 import {
   ABSTAIN_REASON_LABELS,
   type BridgeEvent,
@@ -20,6 +22,7 @@ import {
   type CitationDto,
   type ConfigShape,
   type ConversationOverride,
+  type ModelDto,
   type PersonaDto,
   type UiMessage,
 } from "../types";
@@ -51,6 +54,8 @@ interface Props {
   personaId?: string;
   onPersonaChange?: (id: string) => void;
   config?: ConfigShape | null;
+  onOpenDocuments?: () => void;
+  onModelChange?: (id: string) => void;
 }
 
 export function ChatView({
@@ -62,6 +67,8 @@ export function ChatView({
   personaId,
   onPersonaChange,
   config,
+  onOpenDocuments,
+  onModelChange,
 }: Props) {
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [input, setInput] = useState("");
@@ -77,6 +84,19 @@ export function ChatView({
   const conversationRef = useRef<string | null>(null);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [personas, setPersonas] = useState<PersonaDto[]>(personasProp ?? []);
+  const [chatModels, setChatModels] = useState<ModelDto[]>([]);
+  useEffect(() => {
+    let alive = true;
+    backend
+      .listModels()
+      .then((ms) => {
+        if (alive) setChatModels(ms);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [showOverrides, setShowOverrides] = useState(false);
   const [overrideForm, setOverrideForm] = useState({
     temperature: "",
@@ -93,6 +113,7 @@ export function ChatView({
   const setActive = useCallback((id: string | null) => {
     conversationRef.current = id;
     setActiveConversationId(id);
+    window.dispatchEvent(new CustomEvent("inf:active-conversation", { detail: { id } }));
   }, []);
 
   // Personas: use the prop when App supplies it, else fetch once.
@@ -193,20 +214,11 @@ export function ChatView({
 
   useEffect(scrollDown, [messages, scrollDown]);
 
-  // Load the most recent conversation (Tauri) or the mock welcome thread.
-  useEffect(() => {
-    let alive = true;
-    (async () => {
+  const loadConversationById = useCallback(
+    async (id: string) => {
       try {
-        const convs = await backend.listConversations();
-        if (!alive) return;
-        if (convs.length === 0) return;
-        const id = convs[0].id;
-        setActive(id);
         const rows = (await backend.loadConversation(id)) as MessageRow[];
-        if (!alive || rows.length === 0) return;
-        // Mock loadConversation returns a one-row thread; that is enough to
-        // show the persisted shape without inventing a transcript.
+        setActive(id);
         setMessages(
           rows.map((r) => ({
             id: nextId.current++,
@@ -217,13 +229,50 @@ export function ChatView({
           })),
         );
       } catch {
+        /* keep the current thread if a load fails */
+      }
+    },
+    [setActive],
+  );
+
+  // Load the most recent conversation (Tauri) or the mock welcome thread.
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const convs = await backend.listConversations();
+        if (!alive || convs.length === 0) return;
+        await loadConversationById(convs[0].id);
+      } catch {
         /* fresh install: empty thread is correct */
       }
     })();
     return () => {
       alive = false;
     };
-  }, []);
+  }, [loadConversationById]);
+
+  // Sidebar session history (App) + tutorial "Try it" seed the existing thread.
+  useEffect(() => {
+    const onLoad = (e: Event) => {
+      const id = (e as CustomEvent<{ id: string }>).detail?.id;
+      if (id) void loadConversationById(id);
+    };
+    const onSeed = (e: Event) => {
+      const prompt = (e as CustomEvent<{ prompt: string }>).detail?.prompt;
+      if (prompt) {
+        setMode("chat");
+        setInput(prompt);
+        composerRef.current?.focus();
+      }
+    };
+    window.addEventListener("inf:load-conversation", onLoad);
+    window.addEventListener("inf:seed-prompt", onSeed);
+    return () => {
+      window.removeEventListener("inf:load-conversation", onLoad);
+      window.removeEventListener("inf:seed-prompt", onSeed);
+    };
+  }, [loadConversationById]);
 
   useEffect(() => {
     const focus = () => composerRef.current?.focus();
@@ -279,6 +328,8 @@ export function ChatView({
       if (!conversationRef.current) {
         conversationRef.current = await backend.createConversation(title);
         setActiveConversationId(conversationRef.current);
+        window.dispatchEvent(new CustomEvent("inf:active-conversation", { detail: { id: conversationRef.current } }));
+        window.dispatchEvent(new Event("inf:conversations-changed"));
       }
       return conversationRef.current;
     } catch (e) {
@@ -330,6 +381,7 @@ export function ChatView({
             abstainReason: answer.abstain_reason,
           };
     setMessages((m) => [...m, assistant]);
+    window.dispatchEvent(new Event("inf:conversations-changed"));
     // The user message is persisted by send() BEFORE the ask runs, so a
     // failed ask never loses the question (fresh-lane note).
     await persist(assistant);
@@ -442,6 +494,7 @@ export function ChatView({
         error: errorText,
         stats: doneStats,
       });
+      window.dispatchEvent(new Event("inf:conversations-changed"));
     }
   }
 
@@ -491,11 +544,11 @@ export function ChatView({
     const text = messages
       .map((m) => `## ${m.role}\n\n${m.content || "(abstained)"}`)
       .join("\n\n");
-    const blob = new Blob([`# Inf-Pipeline chat export\n\n${text}\n`], { type: "text/markdown" });
+    const blob = new Blob([`# Minerva chat export\n\n${text}\n`], { type: "text/markdown" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "inf-chat-export.md";
+    a.download = "minerva-chat-export.md";
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -508,13 +561,40 @@ export function ChatView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 px-4 py-2 dark:border-zinc-800">
+      <div
+        className="flex flex-wrap items-center gap-2 px-4 py-2.5"
+        style={{ borderBottom: "1px solid var(--min-border)", background: "var(--min-panel)" }}
+      >
         <button
           onClick={newChat}
-          className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-2.5 py-1.5 text-xs font-medium dark:border-zinc-700"
+          className="min-btn-primary flex items-center gap-1.5 px-3 py-1.5 text-xs"
         >
           <Plus size={14} /> New chat
         </button>
+        <label className="flex items-center gap-1.5 text-xs" style={{ color: "var(--min-text-2)" }}>
+          Model
+          <select
+            value={config?.models.default ?? ""}
+            onChange={(e) => {
+              const id = e.target.value;
+              if (onModelChange) onModelChange(id);
+              else void backend.setConfigKey("models.default", id).catch(() => {});
+            }}
+            className="min-input px-2 py-1.5 text-xs"
+            aria-label="Chat model"
+            title="Model used for chat"
+          >
+            {chatModels.length === 0 && config?.models.default && (
+              <option value={config.models.default}>{config.models.default}</option>
+            )}
+            {chatModels.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.id}
+                {m.imported ? " · your GGUF" : ""} · {m.present ? "ready" : "missing"}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300">
           Persona
           <select
@@ -543,7 +623,7 @@ export function ChatView({
         >
           This conversation
           {overrideCount > 0 && (
-            <span className="rounded-full bg-sky-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">{overrideCount}</span>
+            <span className="rounded-full bg-cyan-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">{overrideCount}</span>
           )}
         </button>
         <div className="flex rounded-lg border border-zinc-300 p-0.5 dark:border-zinc-700" role="radiogroup" aria-label="Answer mode">
@@ -551,7 +631,7 @@ export function ChatView({
             role="radio"
             aria-checked={mode === "chat"}
             onClick={() => setMode("chat")}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium ${mode === "chat" ? "bg-sky-600 text-white" : ""}`}
+            className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${mode === "chat" ? "bg-cyan-400 text-slate-950" : ""}`}
           >
             Chat
           </button>
@@ -559,7 +639,7 @@ export function ChatView({
             role="radio"
             aria-checked={mode === "ask"}
             onClick={() => setMode("ask")}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium ${mode === "ask" ? "bg-sky-600 text-white" : ""}`}
+            className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${mode === "ask" ? "bg-cyan-400 text-slate-950" : ""}`}
           >
             Ask my documents
           </button>
@@ -633,7 +713,7 @@ export function ChatView({
               </label>
             </div>
             <div className="mt-3 flex gap-2">
-              <button onClick={() => void saveOverrides()} disabled={!activeConversationId} className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">Save for this conversation</button>
+              <button onClick={() => void saveOverrides()} disabled={!activeConversationId} className="rounded-lg bg-cyan-400 px-3 py-1.5 text-sm font-semibold text-slate-950 disabled:opacity-50">Save for this conversation</button>
               <button onClick={() => void clearOverrides()} disabled={!activeConversationId} className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700 disabled:opacity-50">Use global values (clear all)</button>
             </div>
           </div>
@@ -655,12 +735,19 @@ export function ChatView({
       <div ref={scrollRef} className="chat-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <div className="mx-auto max-w-3xl space-y-4">
           {messages.length === 0 && (
-            <div className="flex min-h-[55vh] flex-col items-center justify-center py-10 text-center">
-              <h2 className="text-xl font-semibold">Inf-Pipeline</h2>
-              <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">
-                Ask anything — answers can cite your documents.
+            <div className="flex min-h-[58vh] flex-col items-center justify-center py-10 text-center">
+              <div className="min-rise">
+                <MinervaMark size={72} />
+              </div>
+              <h2 className="font-display min-rise min-rise-1 mt-5 text-3xl font-bold tracking-tight">
+                Ask Minerva anything
+              </h2>
+              <p className="min-rise min-rise-2 mt-2.5 max-w-md text-sm leading-relaxed" style={{ color: "var(--min-text-2)" }}>
+                A private assistant that runs entirely on this machine. Chat
+                freely, or switch to <strong>Ask my documents</strong> for answers
+                checked against your own files.
               </p>
-              <div className="mt-5 flex flex-wrap justify-center gap-2">
+              <div className="min-rise min-rise-3 mt-6 flex flex-wrap justify-center gap-2">
                 {["What is Rust?", "Summarize my documents", "Write a haiku about autumn"].map((s) => (
                   <button
                     key={s}
@@ -668,7 +755,7 @@ export function ChatView({
                       setInput(s);
                       composerRef.current?.focus();
                     }}
-                    className="rounded-full border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-700 hover:border-sky-500 hover:text-sky-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:text-sky-300"
+                    className="min-chip px-4 py-2 text-sm"
                   >
                     {s}
                   </button>
@@ -676,7 +763,8 @@ export function ChatView({
               </div>
               <button
                 onClick={onShowInspector}
-                className="mt-4 text-xs text-zinc-500 underline hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200"
+                className="mt-5 text-xs underline underline-offset-4"
+                style={{ color: "var(--min-text-3)" }}
               >
                 Show what the model saw
               </button>
@@ -686,15 +774,24 @@ export function ChatView({
           {messages.map((m) => (
             <div key={m.id} className={m.role === "user" ? "flex justify-end" : "flex justify-start"}>
               <div
+                style={
+                  m.role === "user"
+                    ? { background: "linear-gradient(135deg, #67e8f9, #22d3ee 55%, #06b6d4)", boxShadow: "0 10px 26px -12px rgb(34 211 238 / 0.7)" }
+                    : {
+                        background: "var(--min-surface)",
+                        border: "1px solid var(--min-border)",
+                        boxShadow: "0 10px 30px -18px rgb(0 0 0 / 0.5)",
+                      }
+                }
                 className={
                   m.role === "user"
-                    ? "max-w-[85%] rounded-2xl bg-sky-600 px-4 py-2.5 text-sm text-white"
-                    : "w-full max-w-[92%] rounded-2xl border border-zinc-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900"
+                    ? "max-w-[82%] rounded-2xl rounded-br-md px-4 py-3 text-sm font-medium text-slate-950"
+                    : "w-full max-w-[92%] rounded-2xl px-5 py-4"
                 }
               >
                 {m.role === "assistant" && m.abstained ? (
                   <div className="flex gap-2 text-sm">
-                    <Info size={17} className="mt-0.5 shrink-0 text-sky-600" />
+                    <Info size={17} className="mt-0.5 shrink-0 text-cyan-600 dark:text-cyan-300" />
                     <div>
                       <div className="font-medium">No supported answer</div>
                       <p className="mt-0.5 text-zinc-600 dark:text-zinc-300">
@@ -723,7 +820,7 @@ export function ChatView({
                     ) : (
                       <span className="text-sm text-zinc-400">{m.streaming ? "Generating…" : ""}</span>
                     )}
-                    {m.streaming && <span className="ml-1 inline-block h-3 w-2 animate-pulse bg-sky-500 align-middle" aria-hidden />}
+                    {m.streaming && <span className="ml-1 inline-block h-3 w-2 animate-pulse bg-cyan-500 align-middle" aria-hidden />}
                   </>
                 ) : (
                   <span className="whitespace-pre-wrap">{m.content}</span>
@@ -737,7 +834,7 @@ export function ChatView({
                         key={`${c.chunk_id}-${i}`}
                         onClick={() => onShowSource(c)}
                         title={`${c.breadcrumb} — “${c.quote}”`}
-                        className="rounded-full bg-sky-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-sky-500"
+                        className="min-chip px-2.5 py-1 text-xs font-semibold"
                       >
                         [{c.chunk_id}] {c.breadcrumb}
                       </button>
@@ -765,7 +862,7 @@ export function ChatView({
                 {!m.streaming && (
                   <div
                     className={`mt-1.5 flex gap-1 ${
-                      m.role === "user" ? "text-white/90" : "text-zinc-500 dark:text-zinc-400"
+                      m.role === "user" ? "text-slate-800" : "text-zinc-500 dark:text-zinc-400"
                     }`}
                   >
                     <button
@@ -777,7 +874,7 @@ export function ChatView({
                           : "rounded p-1 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                       }
                     >
-                      <Copy size={13} />
+                      <span className="flex items-center gap-1 px-1 text-xs font-medium"><Copy size={13} /> Copy</span>
                     </button>
                     {m.role === "user" && (
                       <button
@@ -796,12 +893,12 @@ export function ChatView({
                           title="Regenerate last answer"
                           className={
                             m.error
-                              ? "flex items-center gap-1 rounded-md bg-sky-600 px-2 py-1 text-xs font-medium text-white"
-                              : "rounded p-1 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800"
+                              ? "flex items-center gap-1 rounded-md bg-cyan-400 px-2 py-1 text-xs font-semibold text-slate-950"
+                              : "flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium whitespace-nowrap hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800"
                           }
                         >
                           <RotateCcw size={13} />
-                          {m.error ? "Try again" : null}
+                          {m.error ? "Try again" : "Regenerate"}
                         </button>
                       )}
                   </div>
@@ -812,14 +909,25 @@ export function ChatView({
         </div>
       </div>
 
-      <div className="border-t border-zinc-200 px-4 py-3 dark:border-zinc-800">
+      <div className="px-4 pt-3 pb-4" style={{ borderTop: "1px solid var(--min-border)", background: "var(--min-panel)" }}>
         <form
-          className="mx-auto flex max-w-3xl items-stretch gap-2"
+          className="mx-auto flex max-w-3xl items-end gap-2"
           onSubmit={(e) => {
             e.preventDefault();
             handleSubmit();
           }}
         >
+          {onOpenDocuments && (
+            <button
+              type="button"
+              onClick={onOpenDocuments}
+              title="Add documents to ask questions over"
+              aria-label="Add documents"
+              className="min-btn-ghost flex shrink-0 items-center justify-center rounded-xl p-3"
+            >
+              <FilePlus2 size={18} />
+            </button>
+          )}
           <label className="sr-only" htmlFor="composer">Message</label>
           <textarea
             id="composer"
@@ -838,7 +946,7 @@ export function ChatView({
                 ? "Ask a question over your documents… (Enter to send)"
                 : "Message the local model… (Enter to send, Shift+Enter for a new line)"
             }
-            className="flex-1 resize-none rounded-xl border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+            className="min-input flex-1 resize-none rounded-2xl px-4 py-3 text-sm"
           />
           {streaming && activeModeRef.current === "ask" ? (
             // Ask runs to completion in P7 (no cancel flag on that path) —
@@ -864,7 +972,7 @@ export function ChatView({
             <button
               type="submit"
               aria-disabled={!input.trim()}
-              className="flex items-center gap-1.5 self-stretch rounded-xl bg-sky-600 px-3 py-2 text-sm font-medium text-white hover:bg-sky-500"
+              className="flex items-center gap-1.5 self-stretch rounded-xl min-btn-primary flex items-center gap-1.5 self-stretch px-4 py-2 text-sm"
             >
               <SendHorizontal size={15} /> Send
             </button>
