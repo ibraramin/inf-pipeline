@@ -8,7 +8,7 @@ product/display names, window title and docs say Minerva; crate names
 user data/config locations survive the rename. The Hallmark ground-up
 rebuild has landed (Session 24 wrap-out, superseding the interim cyan
 design); screenshots in `docs/assets/` show the Hallmark UI.
-Packaging decoupling has landed and shipped in draft alpha.6 (Hallmark build; alpha.5 was the interim cyan app-only build)
+Packaging decoupling has landed and shipped in draft alpha.7 (Hallmark build; alpha.5/alpha.6 were interim builds, drafts deleted superseded)
 (app-only installers + separate model-bundle asset) — see [`PACKAGING.md`](PACKAGING.md)
 for the as-implemented pipeline and verification status.
 
@@ -191,7 +191,7 @@ and fixed), but install verification on a real Windows machine is still
 **pending-founder** — not verified. Builds are unsigned unless signing
 secrets are set; Windows SmartScreen warnings are documented behaviour.
 
-**Decoupled (shipped in alpha.5):** installers are app-only on
+**Decoupled (shipped in alpha.5, current in alpha.7):** installers are app-only on
 both platforms; on first launch the user explicitly downloads the pinned
 models (`.part` file, HTTP Range resume, SHA-256 verified before atomic
 rename — the flow the in-app repair already uses), and an optional
@@ -284,7 +284,7 @@ recorded there as not met).
 - Windows installer installation end-to-end (CI-built; founder checklist
   pending) and the signed auto-updater path (hooks secret-gated, no signed
   release cut yet).
-- Real-Windows install verification (alpha.5 Wine-tested gracefully;
+- Real-Windows install verification (alpha.7 Wine-tested gracefully;
   Windows-proper checklist pending-founder).
 - The redesigned UI beyond the shipped screenshots (locations by name may
   shift again).
