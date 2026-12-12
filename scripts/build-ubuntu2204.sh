@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Build the Linux installers (.deb + AppImage) inside a clean ubuntu:22.04
-# container so the artifacts carry the glibc 2.35 floor (ADR 0006).
+# Build the app-only Linux installers (.deb + AppImage; models no longer
+# bundled — tauri.conf bundle.resources is [], users fetch models in-app
+# after install, so no fetch-models/stage-bundle-models step is needed
+# here) inside a clean ubuntu:22.04 container so the artifacts carry the
+# glibc 2.35 floor (ADR 0006).
 # Host-built binaries link the HOST glibc (e.g. 2.39+) and fail to start on
 # Ubuntu 22.04 — scripts/smoke.sh caught exactly that. CI (release.yml)
 # runs these same steps natively on an ubuntu-22.04 runner.
@@ -74,7 +77,7 @@ docker run --rm \
     ./node_modules/.bin/tauri build --bundles "$BUNDLES"
 
     mkdir -p /out
-    # Only this container build's bundle output counts — never the host
+    # Only the container build bundle output counts — never the host
     # src-tauri/target tree, whose stale bundles masked failures before.
     cp -v "$CARGO_TARGET_DIR"/release/bundle/deb/*.deb /out/ 2>/dev/null || true
     cp -v "$CARGO_TARGET_DIR"/release/bundle/appimage/*.AppImage /out/ 2>/dev/null || true

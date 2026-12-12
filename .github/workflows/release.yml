@@ -1,10 +1,11 @@
 name: Release
 
-# P9 release pipeline (ADR 0006). Builds the offline installers (models
-# bundled) and, on Windows, the small web installer (app only; models are
-# fetched + SHA-256-verified in-app on first run). Artifacts are published
-# to a draft GitHub Release on tag push (or on workflow_dispatch with
-# publish=true) together with SHA256SUMS.
+# P9 release pipeline (ADR 0006). Builds app-only installers (no models
+# bundled); models are fetched + SHA-256-verified in-app on first run.
+# The deb leg additionally publishes the optional offline model bundle as
+# a separate release asset (Minerva-models-qwen35-08b.tar.zst). Artifacts
+# are published to a draft GitHub Release on tag push (or on
+# workflow_dispatch with publish=true) together with SHA256SUMS.
 #
 # Signing hooks: set repository secrets TAURI_SIGNING_PRIVATE_KEY (+
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD) to enable Tauri updater-artifact
@@ -68,7 +69,7 @@ jobs:
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             librsvg2-dev libxdo-dev build-essential curl wget file \
-            patchelf fakeroot libssl-dev
+            patchelf fakeroot libssl-dev zstd
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -84,13 +85,20 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Fetch pinned bundle models (offline installers only run where models land)
+      - name: Fetch pinned bundle models (verify + optional model package)
         shell: bash
         run: bash scripts/fetch-models.sh
 
-      - name: Stage bundle models into Tauri resources tree
+      # Deb leg only: optional offline model bundle as a separate asset.
+      # release-assets/ is created here early; the collect step below uses
+      # mkdir -p (never wipes) and uploads the whole directory.
+      - name: Package offline model bundle (deb leg only)
+        if: matrix.bundles == 'deb'
         shell: bash
-        run: bash scripts/stage-bundle-models.sh
+        run: |
+          mkdir -p release-assets
+          tar --zstd -cf release-assets/Minerva-models-qwen35-08b.tar.zst -C models Qwen3.5-0.8B-Q4_K_M.gguf Qwen3.5-0.8B-tokenizer.json Qwen3-Embedding-0.6B-Q8_0.gguf Qwen3-Reranker-0.6B-Q8_0.gguf manifest.json
+          ls -lh release-assets/
 
       - name: Build inf CLI sidecar
         shell: bash
@@ -111,7 +119,7 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
-      - name: Build installers (offline, models bundled)
+      - name: Build installers (app-only, no bundled models)
         shell: bash
         working-directory: apps/desktop
         continue-on-error: ${{ matrix.appimage-only || false }}
@@ -120,40 +128,13 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: ./node_modules/.bin/tauri build --target ${{ matrix.rust-target }} --bundles ${{ matrix.bundles }}
 
-      - name: Preserve offline NSIS name before web build overwrites it - Windows
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          for f in apps/desktop/src-tauri/target/${{ matrix.rust-target }}/release/bundle/nsis/*-setup.exe; do
-            [ -f "$f" ] || continue
-            mv "$f" "${f%-setup.exe}-setup-offline.exe"
-          done
-          ls -lh apps/desktop/src-tauri/target/${{ matrix.rust-target }}/release/bundle/nsis/ || true
-
-      - name: Build web installer (app only, no bundled models) - Windows
-        if: runner.os == 'Windows'
-        shell: bash
-        working-directory: apps/desktop
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          ./node_modules/.bin/tauri build --target ${{ matrix.rust-target }} --bundles nsis \
-            --config src-tauri/tauri.web.conf.json
-          # Rename the web (app-only) setup exe so both NSIS artifacts are unambiguous.
-          for f in src-tauri/target/${{ matrix.rust-target }}/release/bundle/nsis/*-setup.exe; do
-            [ -f "$f" ] || continue
-            mv "$f" "${f%-setup.exe}-setup-web.exe"
-          done
-          ls -lh src-tauri/target/${{ matrix.rust-target }}/release/bundle/nsis/ || true
-
       - name: Collect artifacts + checksums
         shell: bash
         run: |
           mkdir -p release-assets
           find apps/desktop/src-tauri/target/${{ matrix.rust-target }}/release/bundle \
                target/${{ matrix.rust-target }}/release/bundle \
-               -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*-setup*.exe' -o -name '*.msi' \) \
+               -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*-setup*.exe' -o -name '*.msi' -o -name '*.tar.zst' \) \
                -exec cp {} release-assets/ \; 2>/dev/null || true
           ls -lh release-assets/
           if [ -z "$(ls -A release-assets)" ]; then
