@@ -1,41 +1,29 @@
 # Active context
 
-Updated: 2026-12-11 (Session 24: P9 Packaging — Linux gate passed)
+Updated: 2026-12-12 (Session 24 wrap-out: agent-complete, founder-pending)
 
 ## Current task
 
-**P9 Linux packaging implemented in Session 24.** Packaged `Paths`
-resolution (no more dev-checkout default; writable primary + bundled
-fallback), `inf --selftest` + desktop `--selftest`, FirstRun
-verify/repair/download (resumable, SHA-verified, explicit-only), staged
-bundle resources, and .deb/AppImage built inside ubuntu:22.04 with the
-clean-container smoke gate PASS (`scripts/smoke.sh` run 3 exit 0).
-Founder live-session UI feedback fixed + vision-verified. Windows NSIS
-is CI-authored only — founder-laptop checklist pending-founder.
+**Wrap-out shipped (Session 24):** Minerva cyan redesign + tutorial,
+app-only installers (alpha.5 draft published + Wine-retested), handbook/
+tutorial/README/video. GPU 50 tps missed (Stage-0 KILL 22.9 ms) and
+queued post-v1.0. 
 
 ## Recent decisions
 
-- Option A: offline installers primary; web variant downloads models
-  in-app on first run (same downloader as repair). Bundle = manifest set
-  incl. reranker (1.82 GB).
-- Artifacts must be built on ubuntu-22.04 (host glibc 2.39 breaks 22.04;
-  packaged ceiling GLIBC_2.34). `scripts/build-ubuntu2204.sh` locally,
-  `release.yml` matrix in CI.
-- Updater client deferred post-v1.0; signing hooks secret-gated only.
-
-## In progress
-
-- Parallel review panel, then P9 commits (3 splits) + EOL.
+- Models decoupled: installers ship manifest only; weights download
+  in-app on first launch or via separate model-bundle asset.
+- CPU-first perf story (29.2 tok/s); GPU = stretch, kernel project queued.
+- Product renamed Minerva; identifiers/binaries keep inf-* names.
 
 ## Next
 
-1. Founder: Windows laptop checklist after first CI NSIS; release.yml
-   dry-run once P9 is on `main`.
+1. Founder: real-Windows install test on alpha.5 draft; approve updater
+   deferral; accept GPU bite-bullet (queued project).
 2. P10 Hardening (approval gate, fresh session).
 
 ## Blockers
 
-- None blocking. Windows verification pending-founder (not claimed).
-- Evidence: `/var/tmp/opencode/p9/` (smoke-run3 PASS, 323 workspace,
-  31 desktop, coverage 52/52, portable PASS), bundle2204 artifacts +
-  SHA256SUMS, shots/p9-live-*.png + p9-fix-*.png.
+- None agent-blocking. Evidence: /var/tmp/opencode/p9/ (smoke
+  manifestfix2 PASS, workspace 324, desktop 34, coverage 28/13),
+  vulkan-spike stage0 log, shots redesign-*.png, alpha.5 draft release.

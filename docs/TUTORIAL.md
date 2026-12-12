@@ -7,11 +7,9 @@ rather than pixel locations. Screenshots show the current cyan UI.
 > **Packaging note (read first).** The install flow is: install the
 > small **app-only** installer, then download the pinned models **on first
 > launch** inside the app (explicit button press only; resumable; SHA-256
-> verified before anything is installed). The decoupling has landed in
-> code and ships with the next alpha; the then-current published alpha
-> still shipped model-bundled offline installers
-> (Linux `.deb`, Windows NSIS offline) alongside an app-only Windows web
-> installer, with no separate model-bundle asset yet. Both paths lead to the
+> verified before anything is installed). The decoupling shipped in
+> draft alpha.5 (2026-12-12); earlier alphas bundled models on the
+> offline installers and had no separate model-bundle asset. Both paths lead to the
 > same first-run wizard below — if your models are already present and
 > verified, the wizard just confirms it. Detail: [`PACKAGING.md`](PACKAGING.md).
 

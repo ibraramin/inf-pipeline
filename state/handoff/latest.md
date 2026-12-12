@@ -140,3 +140,21 @@ branch `session24-p9`. Staged model copies/binaries are gitignored.
   build2204 logs, SHA256SUMS-bundle2204.txt, config-coverage,
   portable-smoke), `/var/tmp/opencode/p9/bundle2204/` (deb+AppImage),
   shots `/var/tmp/opencode/shots/p9-live-*.png` + `p9-fix-*.png`
+
+## Wrap-out addendum (2026-12-12, founder 10-item list)
+
+Phase update: **agent-complete, founder-pending items listed** (panel Q1
+ruling). Shipped this cycle: complete cyan Minerva redesign + tutorial
++ session history surfacing + custom-GGUF prominence (vision-verified,
+R1 bugs fixed incl. nonce replay); app-only installers decoupled from
+models with manifest-only resource (fresh-lane critical fix, proven by
+second-container clean-machine smoke PASS); alpha.5 draft published
+(setup 11.4 MB / deb 29.9 MB / AppImage 105 MB / model tar.zst 1.74 GB /
+SHA256SUMS, run 48948872774) and Wine-retested (install + manifest +
+graceful selftests, stack-overflow fix `ffba1d5` verified); handbook +
+tutorial + professional README + 32 s tour video; GPU Stage-0 KILL
+22.900 ms (ADR 0020 addendum), 50 tps deferred to queued post-v1.0
+kernel project. Alpha.2/alpha.4 drafts deleted superseded; workflow
+artifacts cleaned (7-day retention now). Founder-pending, NOT claimed:
+real-Windows install checklist on alpha.5, updater-client deferral
+approval, GPU bite-bullet acceptance.
