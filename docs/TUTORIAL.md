@@ -2,16 +2,14 @@
 
 A small hands-on tour for a new user, and for a developer-user who wants to
 see how the pieces connect. It describes behaviour in the app ("in the app")
-rather than pixel locations, because the interface is being redesigned in
-parallel; names of features may sit in different places after the redesign.
-Screenshots show the pre-redesign UI and will be refreshed.
+rather than pixel locations. Screenshots show the current cyan UI.
 
-> **Packaging note (read first).** The target install flow is: install the
+> **Packaging note (read first).** The install flow is: install the
 > small **app-only** installer, then download the pinned models **on first
 > launch** inside the app (explicit button press only; resumable; SHA-256
-> verified before anything is installed). At the time of writing this
-> tutorial, that decoupling was **rolling out with the next alpha**: the
-> then-current pipeline still shipped model-bundled offline installers
+> verified before anything is installed). The decoupling has landed in
+> code and ships with the next alpha; the then-current published alpha
+> still shipped model-bundled offline installers
 > (Linux `.deb`, Windows NSIS offline) alongside an app-only Windows web
 > installer, with no separate model-bundle asset yet. Both paths lead to the
 > same first-run wizard below — if your models are already present and

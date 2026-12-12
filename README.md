@@ -5,12 +5,14 @@
 Minerva runs small Qwen3/Qwen3.5 models entirely on your machine — chat,
 embedding and reranking through its own GGUF inference engine, plus
 citation-grounded answers over your own documents. No telemetry, no account,
-no cloud round-trip. Every performance, quality and parity claim in this
+no cloud round-trip. (Product renamed from Inf-Pipeline to Minerva in
+Session 24; repository, crate and binary names keep the old identifiers
+for data continuity.) Every performance, quality and parity claim in this
 repository is backed by a reproducible gate, including the ones that failed.
 
 ![Minerva chat](docs/assets/hero-chat.png)
 
-🎬 [Watch the 30-second tour](docs/assets/minerva-intro.mp4)
+🎬 [Watch the 32-second tour](docs/assets/minerva-intro.mp4)
 
 ## Features
 
@@ -50,7 +52,7 @@ Draft alpha releases are published to this repository's Releases (alpha
 artifacts, unsigned — expect an OS SmartScreen-style warning). The target
 flow is a small app-only installer plus explicit, SHA-256-verified model
 download on first launch, with an optional offline model bundle; that
-decoupling is **rolling out with the next alpha** — current alphas pair
+decoupling has landed in code and ships with the next alpha — current alphas pair
 model-bundled offline installers with an app-only Windows web installer.
 Artifact list, checksums, smoke-gate status and the pending Windows install
 verification: [`docs/PACKAGING.md`](docs/PACKAGING.md). Start with the

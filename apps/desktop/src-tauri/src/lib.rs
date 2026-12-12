@@ -513,7 +513,7 @@ pub fn run() {
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
             )
-            .title("Inf-Pipeline")
+            .title("Minerva")
             .inner_size(1280.0, 800.0)
             .min_inner_size(960.0, 600.0)
             .on_navigation(|url| {

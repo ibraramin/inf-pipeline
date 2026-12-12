@@ -10,6 +10,7 @@ import {
   parseChord,
   type Binding,
 } from "../settingsBindings";
+import { isChatCapableModel, modelRoleLabel } from "../types";
 import type {
   ConfigDto,
   ModelDto,
@@ -288,18 +289,18 @@ export function SettingsView({
 
   const dynamicOptions = (b: Binding): { value: string; label: string }[] | undefined => {
     if (b.key === "models.default" && models) {
-      const opts = models.map((m) => ({
+      const opts = models.filter(isChatCapableModel).map((m) => ({
         value: m.id,
         label: m.imported ? `${m.id} · your GGUF` : m.id,
       }));
       const cur = String(getDotted(cfg, b.key) ?? "");
-      if (cur && !opts.some((o) => o.value === cur)) opts.unshift({ value: cur, label: cur });
+      if (cur && !opts.some((o) => o.value === cur)) opts.unshift({ value: cur, label: `${cur} (not a chat model)` });
       return opts;
     }
     if (b.key === "personas.default") {
       const opts = personas.map((p) => ({ value: p.id, label: `${p.name} (${p.id})` }));
       const cur = String(getDotted(cfg, b.key) ?? "");
-      if (cur && !opts.some((o) => o.value === cur)) opts.unshift({ value: cur, label: cur });
+      if (cur && !opts.some((o) => o.value === cur)) opts.unshift({ value: cur, label: `${cur} (not a chat model)` });
       return opts;
     }
     if (b.key === "ui.theme") {
@@ -500,6 +501,11 @@ export function SettingsView({
                             <div className="font-medium">
                               {m.id}{" "}
                               {m.imported && <span className="rounded-full bg-cyan-100 px-1.5 py-0.5 text-[10px] font-medium text-cyan-800 dark:bg-cyan-950 dark:text-cyan-300">your GGUF</span>}
+                              {!isChatCapableModel(m) && (
+                                <span className="rounded-full bg-zinc-200 px-1.5 py-0.5 text-[10px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                                  {modelRoleLabel(m) ?? "not a chat model"} · not for chat
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs text-zinc-600 dark:text-zinc-400">{m.file_name} · {mb(m.size_bytes)}</div>
                           </td>
@@ -513,7 +519,7 @@ export function SettingsView({
                             ) : (
                               <span className="text-zinc-500 dark:text-zinc-400">present · not checked</span>
                             )}
-                            {cfg.models.default !== m.id && (
+                            {cfg.models.default !== m.id && isChatCapableModel(m) && (
                               <button onClick={() => void onSet("models.default", m.id)} className="ml-2 rounded border border-zinc-300 px-2 py-0.5 text-xs dark:border-zinc-700">Use</button>
                             )}
                             {cfg.models.default === m.id && <span className="ml-2 text-xs text-zinc-500 dark:text-zinc-400">current</span>}

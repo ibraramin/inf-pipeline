@@ -70,7 +70,7 @@ interface DownloadError {
 interface Props {
   onFinish: (profile: string) => void;
   onTryPrompt?: (prompt: string) => void;
-  onOpenDocuments?: () => void;
+  onOpenDocuments?: (profile: string) => void;
 }
 
 /** Minerva first-open tutorial: welcome → models → try it → documents →
@@ -467,7 +467,7 @@ export function FirstRun({ onFinish, onTryPrompt, onOpenDocuments }: Props) {
               </div>
               {onOpenDocuments && (
                 <button
-                  onClick={onOpenDocuments}
+                  onClick={() => onOpenDocuments(profile)}
                   className="min-btn-ghost mt-5 flex items-center gap-2 px-4 py-2.5 text-sm font-semibold"
                 >
                   <FileText size={16} /> Open Documents now

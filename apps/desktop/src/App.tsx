@@ -59,6 +59,13 @@ export default function App() {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [citation, setCitation] = useState<CitationDto | null>(null);
   const [chatSeed, setChatSeed] = useState<string | null>(null);
+  // Cross-view chat intents lifted into state (panel R1): fire-and-forget
+  // window events dispatched before ChatView mounts are lost, so sidebar /
+  // keybinding intents travel as props ChatView consumes on mount or change.
+  const [pendingLoad, setPendingLoad] = useState<{ id: string; nonce: number } | null>(null);
+  const [newChatNonce, setNewChatNonce] = useState(0);
+  const [tutorialSeed, setTutorialSeed] = useState<{ prompt: string; nonce: number } | null>(null);
+  const intentNonceRef = useRef(0);
   const [configDto, setConfigDto] = useState<ConfigDto | null>(null);
   const [packs, setPacks] = useState<ThemePackDto[]>([]);
   const [packsLoaded, setPacksLoaded] = useState(false);
@@ -299,8 +306,7 @@ export default function App() {
           window.setTimeout(() => window.dispatchEvent(new Event("inf:focus-composer")), 30);
           break;
         case "chat.new":
-          setView("chat");
-          window.dispatchEvent(new Event("inf:new-chat"));
+          requestNewChat();
           break;
         case "chat.stop":
           window.dispatchEvent(new Event("inf:stop-generation"));
@@ -343,6 +349,23 @@ export default function App() {
   }, [refreshConversations]);
 
   const showFirstRun = settingsLoaded && settings.first_run_done !== "1";
+
+  function nextIntentNonce(): number {
+    intentNonceRef.current += 1;
+    return intentNonceRef.current;
+  }
+
+  function requestLoadConversation(id: string) {
+    setPendingLoad({ id, nonce: nextIntentNonce() });
+    setActiveConversationId(id);
+    setView("chat");
+  }
+
+  function requestNewChat() {
+    setPendingLoad(null);
+    setNewChatNonce(nextIntentNonce());
+    setView("chat");
+  }
 
   function finishFirstRun(profile: string) {
     void setSetting("profile", profile);
@@ -411,10 +434,7 @@ export default function App() {
         {!sidebarCollapsed && (
           <div className="px-3 pb-2">
             <button
-              onClick={() => {
-                setView("chat");
-                window.dispatchEvent(new Event("inf:new-chat"));
-              }}
+              onClick={() => requestNewChat()}
               className="min-btn-primary flex w-full items-center justify-center gap-2 px-3 py-2.5 text-sm"
             >
               <Plus size={16} /> New chat
@@ -480,13 +500,7 @@ export default function App() {
                 return (
                   <button
                     key={c.id}
-                    onClick={() => {
-                      setView("chat");
-                      setActiveConversationId(c.id);
-                      window.dispatchEvent(
-                        new CustomEvent("inf:load-conversation", { detail: { id: c.id } }),
-                      );
-                    }}
+                    onClick={() => requestLoadConversation(c.id)}
                     className="w-full rounded-xl px-3 py-2 text-left transition-all"
                     style={
                       active
@@ -568,6 +582,11 @@ export default function App() {
               onPersonaChange={(id) => void setConfigKey("personas.default", id).catch(() => {})}
               onModelChange={(id) => void setConfigKey("models.default", id).catch(() => {})}
               onOpenDocuments={() => setView("documents")}
+              loadRequest={pendingLoad}
+              onLoadConsumed={() => setPendingLoad(null)}
+              newChatNonce={newChatNonce}
+              tutorialSeed={tutorialSeed}
+              onTutorialSeedConsumed={() => setTutorialSeed(null)}
               config={cfg}
             />
           )}
@@ -607,11 +626,11 @@ export default function App() {
         <FirstRun
           onFinish={finishFirstRun}
           onTryPrompt={(prompt) => {
+            setTutorialSeed({ prompt, nonce: nextIntentNonce() });
             setView("chat");
-            window.dispatchEvent(new CustomEvent("inf:seed-prompt", { detail: { prompt } }));
           }}
-          onOpenDocuments={() => {
-            finishFirstRun("balanced");
+          onOpenDocuments={(profile) => {
+            finishFirstRun(profile);
             setView("documents");
           }}
         />

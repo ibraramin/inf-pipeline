@@ -1,24 +1,16 @@
 # Minerva Handbook — how this was made
 
-Status: wrap-out handbook (Session 24). The project was built in this
-repository as **Inf-Pipeline** and is being renamed **Minerva**; crate, binary,
-and on-disk names in the code as read still use the old names in places, and
-the user interface is being redesigned in parallel (cyan, Minerva branding).
-Where this handbook describes the interface, it describes behaviour ("in the
-app"), not pixel layout, so it should survive that redesign. Screenshots in
-`docs/assets/` show the pre-redesign UI and will be refreshed.
-
-> **Packaging state documented here — read this first.** At the time this
-> handbook was written, `.github/workflows/release.yml` had **not yet landed**
-> the packaging decoupling. The shipping pipeline as read still builds
-> model-bundled offline installers (Linux `.deb`/AppImage, Windows NSIS
-> offline) plus a Windows app-only "web" installer, and there is no separate
-> model-bundle release asset. The founder-directed **target state** —
-> installers become app-only, models download (SHA-256-verified, resumable)
-> on first launch, and an optional model-bundle release asset serves offline
-> installs — is described below flagged **"rolling out with the next alpha"**.
-> It is a target, not a shipped claim. See [`PACKAGING.md`](PACKAGING.md) for
-> the pipeline as implemented.
+Status: wrap-out handbook (Session 24, updated at wrap-out close). The project
+was built in this repository as **Inf-Pipeline** and renamed **Minerva**:
+product/display names, window title and docs say Minerva; crate names
+(`inf-engine` etc.), the `inf-desktop` binary and the Tauri identifier
+(`com.inf-pipeline.desktop`) deliberately keep the old names so existing
+user data/config locations survive the rename. The cyan redesign has
+landed (Session 24 wrap-out); screenshots in `docs/assets/` show it.
+Packaging decoupling has landed in code (app-only installers + separate
+model-bundle asset in `release.yml`); the first app-only published alpha
+is the next tag after this handbook — see [`PACKAGING.md`](PACKAGING.md)
+for the as-implemented pipeline and verification status.
 
 ## The idea in one paragraph
 
@@ -194,7 +186,7 @@ are CI-built only; install verification on a real Windows machine is still
 **pending-founder** — not verified. Builds are unsigned unless signing secrets
 are set; Windows SmartScreen warnings are documented behaviour.
 
-**Target (rolling out with the next alpha):** installers become app-only on
+**Decoupled (landed in code, shipping with the next alpha):** installers are app-only on
 both platforms; on first launch the user explicitly downloads the pinned
 models (`.part` file, HTTP Range resume, SHA-256 verified before atomic
 rename — the flow the current web installer and in-app repair already use),
@@ -287,9 +279,9 @@ recorded there as not met).
 - Windows installer installation end-to-end (CI-built; founder checklist
   pending) and the signed auto-updater path (hooks secret-gated, no signed
   release cut yet).
-- The decoupled packaging target above (app-only installers + model-bundle
-  asset) — rolling out with the next alpha; not in `release.yml` as read.
-- The redesigned UI: screenshots in `docs/assets/` are pre-redesign and will
-  be refreshed; interface locations by name may shift.
+- The first published app-only alpha (code + `release.yml` landed; the
+  published alphas so far still bundle models on the offline installers).
+- The redesigned UI beyond the shipped screenshots (locations by name may
+  shift again).
 - Anything about real-world user testing: research notes in `docs/research/`
   are spec/code-derived and labelled as such.

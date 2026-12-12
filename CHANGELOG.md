@@ -9,10 +9,11 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 ### Added (Session 24 wrap-out: rename to Minerva, handbook/tutorial/README)
 
 - Rename/documentation wrap-out: project renamed **Inf-Pipeline → Minerva**
-  (code/binary names still use the old names in places as read; UI redesign
-  with Minerva branding/cyan theme landing in parallel as a follow-up — not
-  yet done at documentation read time, and screenshots in `docs/assets/`
-  show the pre-redesign UI pending refresh).
+  (product/display names, window title, installer package names; crate
+  names, the `inf-desktop` binary and the Tauri identifier deliberately
+  keep the old names so existing user data survives). The cyan frontend
+  redesign and tutorial first-run landed in this cycle; `docs/assets/`
+  screenshots show the new UI.
 - Docs: [`docs/HANDBOOK.md`](docs/HANDBOOK.md) (architecture map, ADR
   0001–0020 index, evidence philosophy, honest performance table: CPU
   29.2 tok/s measured, wgpu 4.92 tok/s, llama.cpp comparator 136.7 tok/s —
@@ -25,16 +26,16 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 - GPU spike kill recorded (ADR 0020): native-Vulkan GEMV spike KILL across
   three tilings (best 31.6 ms/token vs ≤7.5 ms kill line); product stays
   CPU-first, production routing unchanged, no GPU-speed claim.
-- Packaging decoupling documented as the **target state, rolling out with
-  the next alpha**: app-only installers + first-launch SHA-256-verified model
-  download + optional model-bundle release asset. As read at wrap-out
-  time, `.github/workflows/release.yml` had **not** landed the decoupling
-  (still model-bundled offline installers + Windows app-only web installer,
-  no model-bundle asset) — see `docs/PACKAGING.md` for the as-implemented
-  pipeline and verification status (Linux smoke PASSED; Windows install
-  pending-founder).
-- Note: launch video is a planned follow-up, not yet produced at wrap-out
-  time; frontend redesign likewise lands as a follow-up in this cycle.
+- Packaging decoupling landed in code (app-only installers + first-launch
+  SHA-256-verified model download + separate model-bundle release asset),
+  shipping with the next alpha after alpha.2 (which still bundles models;
+  its workflow artifacts were deleted after publish, release assets kept).
+  Linux app-only smoke redesigned and passing (in-container model fetch);
+  Windows verified under Wine for binaries (desktop `--selftest` stack
+  overflow found and fixed), real-Windows install pending-founder — see
+  `docs/PACKAGING.md`.
+- Launch video produced: 32 s tour (`docs/assets/minerva-intro.mp4`,
+  slideshow of redesign screenshots with captions) linked from README.
 
 ### Added (Session 24, P9 Packaging: installers + release pipeline)
 

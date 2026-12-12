@@ -21,6 +21,7 @@ import {
   type ChatMsg,
   type CitationDto,
   type ConfigShape,
+  isChatCapableModel,
   type ConversationOverride,
   type ModelDto,
   type PersonaDto,
@@ -56,6 +57,13 @@ interface Props {
   config?: ConfigShape | null;
   onOpenDocuments?: () => void;
   onModelChange?: (id: string) => void;
+  /** Cross-view intents from App state (panel R1): consumed on mount and
+   *  whenever the nonce changes while mounted. */
+  loadRequest?: { id: string; nonce: number } | null;
+  onLoadConsumed?: () => void;
+  newChatNonce?: number;
+  tutorialSeed?: { prompt: string; nonce: number } | null;
+  onTutorialSeedConsumed?: () => void;
 }
 
 export function ChatView({
@@ -69,6 +77,11 @@ export function ChatView({
   config,
   onOpenDocuments,
   onModelChange,
+  loadRequest,
+  onLoadConsumed,
+  newChatNonce = 0,
+  tutorialSeed,
+  onTutorialSeedConsumed,
 }: Props) {
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [input, setInput] = useState("");
@@ -90,7 +103,7 @@ export function ChatView({
     backend
       .listModels()
       .then((ms) => {
-        if (alive) setChatModels(ms);
+        if (alive) setChatModels(ms.filter(isChatCapableModel));
       })
       .catch(() => {});
     return () => {
@@ -109,6 +122,11 @@ export function ChatView({
   const [overrideCount, setOverrideCount] = useState(0);
   const [overrideError, setOverrideError] = useState<string | null>(null);
   const nextId = useRef(1);
+  const initialLoadRequestRef = useRef(loadRequest);
+  const initialNewChatNonceRef = useRef(newChatNonce);
+  const consumedLoadNonceRef = useRef(0);
+  const consumedNewNonceRef = useRef(0);
+  const consumedSeedNonceRef = useRef(0);
 
   const setActive = useCallback((id: string | null) => {
     conversationRef.current = id;
@@ -235,8 +253,10 @@ export function ChatView({
     [setActive],
   );
 
-  // Load the most recent conversation (Tauri) or the mock welcome thread.
+  // Load the most recent conversation (Tauri) or the mock welcome thread —
+  // unless App already handed us a load/new-chat intent to consume instead.
   useEffect(() => {
+    if (initialLoadRequestRef.current || initialNewChatNonceRef.current > 0) return;
     let alive = true;
     (async () => {
       try {
@@ -252,27 +272,33 @@ export function ChatView({
     };
   }, [loadConversationById]);
 
-  // Sidebar session history (App) + tutorial "Try it" seed the existing thread.
+  // Consume App load intents: on mount (clicked from another view) and on
+  // nonce change while mounted (clicked in chat). Each nonce loads once.
   useEffect(() => {
-    const onLoad = (e: Event) => {
-      const id = (e as CustomEvent<{ id: string }>).detail?.id;
-      if (id) void loadConversationById(id);
-    };
-    const onSeed = (e: Event) => {
-      const prompt = (e as CustomEvent<{ prompt: string }>).detail?.prompt;
-      if (prompt) {
-        setMode("chat");
-        setInput(prompt);
-        composerRef.current?.focus();
-      }
-    };
-    window.addEventListener("inf:load-conversation", onLoad);
-    window.addEventListener("inf:seed-prompt", onSeed);
-    return () => {
-      window.removeEventListener("inf:load-conversation", onLoad);
-      window.removeEventListener("inf:seed-prompt", onSeed);
-    };
-  }, [loadConversationById]);
+    if (!loadRequest || consumedLoadNonceRef.current === loadRequest.nonce) return;
+    consumedLoadNonceRef.current = loadRequest.nonce;
+    void loadConversationById(loadRequest.id);
+    onLoadConsumed?.();
+  }, [loadRequest, loadConversationById, onLoadConsumed]);
+
+  // Consume App new-chat intents the same way (sidebar button + Ctrl+N).
+  useEffect(() => {
+    if (newChatNonce === 0 || consumedNewNonceRef.current === newChatNonce) return;
+    consumedNewNonceRef.current = newChatNonce;
+    setMessages([]);
+    setActive(null);
+    setInput("");
+  }, [newChatNonce, setActive]);
+
+  // Tutorial "Try it" seed (App state, chat mode — unlike Inspector's ask seed).
+  useEffect(() => {
+    if (!tutorialSeed || consumedSeedNonceRef.current === tutorialSeed.nonce) return;
+    consumedSeedNonceRef.current = tutorialSeed.nonce;
+    setMode("chat");
+    setInput(tutorialSeed.prompt);
+    onTutorialSeedConsumed?.();
+    composerRef.current?.focus();
+  }, [tutorialSeed, onTutorialSeedConsumed]);
 
   useEffect(() => {
     const focus = () => composerRef.current?.focus();
@@ -282,11 +308,6 @@ export function ChatView({
 
   // Keybinding actions dispatched from App (config-driven chords).
   useEffect(() => {
-    const onNew = () => {
-      setMessages([]);
-      setActive(null);
-      setInput("");
-    };
     const onStop = () => {
       void (async () => {
         try {
@@ -301,11 +322,9 @@ export function ChatView({
       if (idx < 0 || streaming) return;
       void send(messages.slice(0, idx + 1), true);
     };
-    window.addEventListener("inf:new-chat", onNew);
     window.addEventListener("inf:stop-generation", onStop);
     window.addEventListener("inf:regenerate", onRegenerate);
     return () => {
-      window.removeEventListener("inf:new-chat", onNew);
       window.removeEventListener("inf:stop-generation", onStop);
       window.removeEventListener("inf:regenerate", onRegenerate);
     };
@@ -577,6 +596,9 @@ export function ChatView({
             value={config?.models.default ?? ""}
             onChange={(e) => {
               const id = e.target.value;
+              // Guard: never write a sidecar/non-chat entry as the chat default.
+              const picked = chatModels.find((m) => m.id === id);
+              if (!picked || !isChatCapableModel(picked)) return;
               if (onModelChange) onModelChange(id);
               else void backend.setConfigKey("models.default", id).catch(() => {});
             }}
@@ -587,6 +609,13 @@ export function ChatView({
             {chatModels.length === 0 && config?.models.default && (
               <option value={config.models.default}>{config.models.default}</option>
             )}
+            {config?.models.default &&
+              chatModels.length > 0 &&
+              !chatModels.some((m) => m.id === config.models.default) && (
+                <option value={config.models.default} disabled>
+                  {config.models.default} (not a chat model)
+                </option>
+              )}
             {chatModels.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.id}

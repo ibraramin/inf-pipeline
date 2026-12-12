@@ -84,7 +84,7 @@ docker run --rm \
     ls -lh /out/
 
     # Leave host-usable ownership on tree files the container rewrote.
-    chown -R "$HOST_UID:$HOST_GID" /work/apps/desktop/src-tauri/binaries /work/apps/desktop/node_modules 2>/dev/null || true
+    chown -R "$HOST_UID:$HOST_GID" /work/apps/desktop/src-tauri/binaries /work/apps/desktop/node_modules /work/apps/desktop/dist 2>/dev/null || true
   '
 
 STATUS=$?

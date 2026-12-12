@@ -59,6 +59,26 @@ export interface AnswerDto {
   abstain_reason: string | null;
 }
 
+/** Chat-capable = a .gguf file that is not a tokenizer/embedding/reranker
+ *  sidecar. Frontend filter for chat model pickers; the Settings model
+ *  manager table stays unfiltered. Imported user GGUFs pass (they are .gguf
+ *  and carry no sidecar role words). Shape unchanged — filter only. */
+export function isChatCapableModel(m: ModelDto): boolean {
+  const file = m.file_name.toLowerCase();
+  if (!file.endsWith(".gguf")) return false;
+  const hay = `${m.id} ${m.file_name}`.toLowerCase();
+  return !/(tokenizer|embedding|reranker)/.test(hay);
+}
+
+/** Display role for non-chat manifest entries in the model manager. */
+export function modelRoleLabel(m: ModelDto): string | null {
+  const hay = `${m.id} ${m.file_name}`.toLowerCase();
+  if (hay.includes("tokenizer") || hay.endsWith(".json")) return "tokenizer";
+  if (hay.includes("embedding")) return "embedding";
+  if (hay.includes("reranker")) return "reranker";
+  return null;
+}
+
 export interface ModelDto {
   id: string;
   file_name: string;

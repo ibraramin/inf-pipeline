@@ -112,6 +112,14 @@ MODELS_DIR=/tmp/inf-models
 # fetch-models.sh downloads assets to INF_MODELS_DIR but does not copy the
 # manifest there; the selftests read the manifest from the models dir.
 cp /work/models/manifest.json "$MODELS_DIR/manifest.json"
+# Strengthened app-only assertion (panel R2): the PACKAGE FILE LIST must
+# carry no model payload anywhere — a manifest-only search false-passes a
+# deb that ships .gguf files without manifest.json (any prefix).
+PKG_NAME_NOW=$(dpkg-deb -f /tmp/pkg.deb Package)
+if dpkg -L "$PKG_NAME_NOW" | grep -E '\.(gguf|ggml)$|tokenizer\.json$|/models/manifest\.json$'; then
+  fail "deb package file list contains model payload (expected app-only)"
+fi
+echo "app-only assertion: no model payload in package file list"
 [ -f "$MODELS_DIR/manifest.json" ] || fail "manifest.json not in $MODELS_DIR after copy"
 
 echo "--- selftest (desktop; INF_MODELS_DIR override, verifies SHA-256 pins) ---"

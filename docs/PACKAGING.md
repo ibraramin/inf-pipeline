@@ -91,22 +91,23 @@ under Wine); the `inf` CLI selftest also exercises generation unless
 
 ## Windows
 
-Both NSIS variants are built **only** by `.github/workflows/release.yml` on
-`windows-latest`: model weights are gitignored, so the workflow fetches pins
-with `scripts/fetch-models.sh` and stages them with
-`scripts/stage-bundle-models.sh` before building. There is no supported local
-Windows build in the current tree, and no Windows artifact has been built or
-install-verified as of this writing — the founder's Windows install checklist
-(fresh user profile: offline install → first-run verify → chat → uninstall;
-web install → in-app model download → chat) is **pending-founder**.
+The NSIS installer is app-only (single `windows-latest` build in
+`release.yml`; models are gitignored and fetched by the workflow only
+for the CI `--selftest` verify step, never bundled). After install, the
+first-run tutorial downloads the pinned models in-app (explicit action,
+SHA-256 verified, resumable) or the user extracts the separate
+`Minerva-models-qwen35-08b.tar.zst` asset. There is no supported local
+Windows build in the current tree.
 
-The **web** variant ships no models (`tauri.web.conf.json` empties
-`bundle.resources`). On first run the user explicitly downloads/repairs
-models in-app (`download_model`, `state.rs:2212`): download happens only on
-that explicit action, streams to a `.part` file with HTTP Range resume,
-verifies SHA-256 against the manifest pin before an atomic rename into the
-writable models dir, and refuses unverified bytes. The offline variant needs
-no network at all.
+Wine evidence (2026-12-12, alpha.2 assets under Wine 11.23): offline
+installer installs cleanly; installed `inf.exe --selftest` PASS and
+2-token chat PASS (19.16 tok/s under Wine); web installer installs
+app-only and its selftest correctly fails missing-manifest; desktop
+`--selftest` stack-overflowed on the Windows main thread — fixed by
+running it on a 64 MB-stack thread (`ffba1d5`), retest on the next
+alpha. Real-Windows install checklist is still pending-founder: Wine
+running the binaries is not proof of WebView2 GUI rendering on Windows
+proper.
 
 Signing hooks are environment-gated: set repository secrets
 `TAURI_SIGNING_PRIVATE_KEY` (+ `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) to sign
@@ -128,7 +129,7 @@ above. Nothing is downloaded unsolicited; see ADR 0006's privacy rule.
 
 1. Trigger: push a `v*` tag, or run `workflow_dispatch` (`publish=false`
    for dry-run artifacts only; `publish=true` requires a tag ref).
-2. Matrix builds `.deb`, AppImage, and (Windows) NSIS offline + web;
+2. Matrix builds app-only `.deb` (+ model-bundle `.tar.zst` on the deb leg), AppImage, and (Windows) NSIS;
    per-leg `SHA256SUMS.txt` is generated and artifacts uploaded.
 3. The `publish` job (tag runs only) merges checksums into one
    `SHA256SUMS.txt` and creates/updates a **draft** GitHub Release with all
