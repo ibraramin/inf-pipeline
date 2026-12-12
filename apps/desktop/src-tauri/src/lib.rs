@@ -473,19 +473,32 @@ fn set_conversation_override(
 }
 
 pub fn run() {
-    let paths = Paths::resolve();
     // Headless `--selftest` (P9a): verify bundled models + config and exit
     // before AppState::new (no DB open, no window). Env overrides apply
-    // naturally via Paths::resolve.
+    // naturally via Paths::resolve. Runs on a spawned large-stack thread:
+    // the Windows main thread's PE stack reserve is small, and the
+    // manifest-parse + hashing call chain overflowed it under Wine
+    // (Session 24 Windows-under-Wine test, exit 5 stack overflow).
     if std::env::args().any(|arg| arg == "--selftest") {
-        match state::run_selftest(&paths) {
-            Ok(()) => std::process::exit(0),
-            Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(1);
-            }
-        }
+        let code = std::thread::Builder::new()
+            .name("selftest".to_string())
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                let paths = Paths::resolve();
+                match state::run_selftest(&paths) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
+                }
+            })
+            .expect("spawn selftest thread")
+            .join()
+            .unwrap_or(1);
+        std::process::exit(code);
     }
+    let paths = Paths::resolve();
     let state = AppState::new(paths).expect("failed to open desktop app database");
     tauri::Builder::default()
         // ADR 0005: no remote content in the webview. The main window is
