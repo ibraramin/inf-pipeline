@@ -174,24 +174,29 @@ no toggle is offered for a channel that does not exist yet.
 ### Packaging and release pipeline (current state + target)
 
 Current pipeline as implemented in `release.yml` (see `PACKAGING.md` for the
-binding detail): on a `v*` tag (or manual dispatch), CI builds a Linux `.deb`
-(primary) and AppImage (fallback, `continue-on-error`) on `ubuntu-22.04` —
-the glibc floor is load-bearing, host-built binaries fail on 22.04 — and
-Windows NSIS **offline** (models bundled) plus **web** (app-only) installers.
-A publish job merges `SHA256SUMS.txt` and creates a **draft** release for
-manual review. Linux artifacts are smoke-gated locally
-(`scripts/smoke.sh`: clean-container install → `--selftest` on both binaries
-→ 2-token headless chat → clean uninstall; run 3 PASSED). Windows installers
-are CI-built only; install verification on a real Windows machine is still
-**pending-founder** — not verified. Builds are unsigned unless signing secrets
-are set; Windows SmartScreen warnings are documented behaviour.
+binding detail): on a `v*` tag (or manual dispatch), CI builds app-only
+installers — Linux `.deb` (primary, plus the separate
+`Minerva-models-qwen35-08b.tar.zst` model-bundle asset) and AppImage
+(fallback, `continue-on-error`) on `ubuntu-22.04` — the glibc floor is
+load-bearing, host-built binaries fail on 22.04 — and a single app-only
+Windows NSIS installer. A publish job (v-tag + intent gated) merges
+`SHA256SUMS.txt` and creates a **draft** release for manual review.
+Linux artifacts are smoke-gated locally (`scripts/smoke.sh`:
+clean-container install → in-container model fetch → `--selftest` on both
+binaries → 2-token headless chat → clean uninstall; app-only run PASSED
+2026-12-12, predecessor bundled run 3 PASSED 2026-12-11). Windows
+installers are CI-built; under Wine the alpha.2 binaries installed and
+ran (CLI selftest/chat PASS; desktop `--selftest` stack overflow found
+and fixed), but install verification on a real Windows machine is still
+**pending-founder** — not verified. Builds are unsigned unless signing
+secrets are set; Windows SmartScreen warnings are documented behaviour.
 
 **Decoupled (landed in code, shipping with the next alpha):** installers are app-only on
 both platforms; on first launch the user explicitly downloads the pinned
 models (`.part` file, HTTP Range resume, SHA-256 verified before atomic
-rename — the flow the current web installer and in-app repair already use),
-and an optional model-bundle release asset provides the offline path for
-those who want it. Updates then replace the app, never the weights.
+rename — the flow the in-app repair already uses), and an optional
+model-bundle release asset provides the offline path for those who want
+it. Updates then replace the app, never the weights.
 
 ## Key decisions (ADR index, one line each)
 

@@ -225,6 +225,8 @@ fn packaged_candidates(exe_dir: &Path) -> Vec<PathBuf> {
         // Linux deb/AppImage installs (Tauri resource_dir layout).
         exe_dir.join("../lib/Inf-Pipeline/resources/models"),
         exe_dir.join("../lib/inf-pipeline/resources/models"),
+        exe_dir.join("../lib/Minerva/resources/models"),
+        exe_dir.join("../lib/minerva/resources/models"),
         exe_dir.join("resources/models"),
         exe_dir.join("../resources/models"),
         exe_dir.join("models"),
@@ -2755,7 +2757,7 @@ impl AppState {
             && arch != inf_engine::arch::qwen35::ARCHITECTURE
         {
             return Err(format!(
-                "unsupported architecture {arch:?}: Inf-Pipeline imports Qwen3/Qwen3.5 text GGUF files only"
+                "unsupported architecture {arch:?}: Minerva imports Qwen3/Qwen3.5 text GGUF files only"
             ));
         }
         let file_type = meta

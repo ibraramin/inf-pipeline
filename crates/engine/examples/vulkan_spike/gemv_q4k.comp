@@ -8,7 +8,7 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 // sequentially, lanes split K into 8-elem chunks (int dot per chunk,
 // scaled once by its 32-group sub-scale, act group-sum from shared);
 // per-row register partials accumulate across K steps; subgroupAdd
-// once per row at the very end. RROWS=32 (RPW=4) first variant.
+// once per row at the very end. RROWS=64 final variant (RPW=8).
 const int RROWS = 64;
 const int RPW = RROWS / 8;
 const uint WPR = 36u; // words per 144B block

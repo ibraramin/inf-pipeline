@@ -72,6 +72,12 @@ docker run --rm \
     cp "$CARGO_TARGET_DIR/release/inf" apps/desktop/src-tauri/binaries/inf-x86_64-unknown-linux-gnu
     chmod +x apps/desktop/src-tauri/binaries/inf-x86_64-unknown-linux-gnu
 
+    cd /work
+    # Ship only the manifest as a resource (app-only installers): the
+    # in-app downloader needs its URLs/pins on a clean machine.
+    mkdir -p apps/desktop/src-tauri/resources/models
+    cp models/manifest.json apps/desktop/src-tauri/resources/models/manifest.json
+
     cd /work/apps/desktop
     npm ci --no-audit --no-fund
     ./node_modules/.bin/tauri build --bundles "$BUNDLES"

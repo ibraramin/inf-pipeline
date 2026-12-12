@@ -62,6 +62,9 @@ interface Props {
   loadRequest?: { id: string; nonce: number } | null;
   onLoadConsumed?: () => void;
   newChatNonce?: number;
+  /** ChatView reports each consumed new-chat nonce so App resets it to 0 —
+   *  otherwise every remount would replay the stale intent (panel R1). */
+  onNewChatConsumed?: (nonce: number) => void;
   tutorialSeed?: { prompt: string; nonce: number } | null;
   onTutorialSeedConsumed?: () => void;
 }
@@ -80,6 +83,7 @@ export function ChatView({
   loadRequest,
   onLoadConsumed,
   newChatNonce = 0,
+  onNewChatConsumed,
   tutorialSeed,
   onTutorialSeedConsumed,
 }: Props) {
@@ -282,13 +286,17 @@ export function ChatView({
   }, [loadRequest, loadConversationById, onLoadConsumed]);
 
   // Consume App new-chat intents the same way (sidebar button + Ctrl+N).
+  // After applying, notify App to reset the nonce to 0: a remount then sees
+  // 0 and autoloads the most recent conversation normally instead of
+  // replaying this stale intent forever.
   useEffect(() => {
     if (newChatNonce === 0 || consumedNewNonceRef.current === newChatNonce) return;
     consumedNewNonceRef.current = newChatNonce;
     setMessages([]);
     setActive(null);
     setInput("");
-  }, [newChatNonce, setActive]);
+    onNewChatConsumed?.(newChatNonce);
+  }, [newChatNonce, setActive, onNewChatConsumed]);
 
   // Tutorial "Try it" seed (App state, chat mode — unlike Inspector's ask seed).
   useEffect(() => {

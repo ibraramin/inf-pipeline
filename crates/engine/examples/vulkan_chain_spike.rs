@@ -1,6 +1,7 @@
-//! Stage-1 native-Vulkan GEMV-chain spike (ADR 0015 discipline).
+//! Native-Vulkan GEMV-chain spike, FINAL Stage-0 shared-tile design
+//! (ADR 0015/0020 discipline; Stages 1a/1b/1c naive tilings superseded).
 //! Byte-weighted Q4_K/Q5_K/Q6_K chain incl. device Q8_K quantize,
-//! one command buffer, subgroupAdd row reductions (ash direct).
+//! one command buffer, shared-memory tiled loads (ash direct).
 //! Kill line: median chain > 7.5 ms/token => KILL (no tuning chase).
 //! Stage-1 only: no attention/grouped-linear_delta/norm ops here.
 

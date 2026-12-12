@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # P9 clean-install smoke gate (ADR 0006 guardrail) — app-only edition.
 #
-# Installers no longer bundle models (tauri.conf bundle.resources is []):
+# Installers no longer bundle model WEIGHTS (tauri.conf resources ship
+# only the 6KB manifest.json, which the in-app downloader needs for its
+# URLs/pins on a clean machine — panel fresh-lane critical fix):
 # users fetch models in-app after launching. This proves, in a clean
 # ubuntu:22.04 container with NO dev checkout env overrides baked in:
 #   1. the (small) .deb installs (apt, resolving declared deps e.g.
-#      webkit2gtk-4.1) and ships NO packaged model manifest
+#      webkit2gtk-4.1) and its file list carries NO model payload
+#      (*.gguf/tokenizer) — manifest.json alone is allowed/expected
 #   2. models are acquired INSIDE the container via the repo's own
 #      scripts/fetch-models.sh (mounted read-only at /work; the script
 #      reads /work/models/manifest.json and writes the verified bundle
@@ -102,8 +105,7 @@ echo "desktop bin: ${DESKTOP_BIN:-none}  cli bin: ${CLI_BIN:-none}"
 PACKAGED_MANIFEST=$(find /usr/share /usr/lib -name manifest.json \
   \( -path '*Minerva*' -o -path '*minerva*' -o -path '*Inf-Pipeline*' -o -path '*inf-pipeline*' -o -path '*inf-desktop*' \) \
   2>/dev/null | head -1)
-echo "packaged manifest: ${PACKAGED_MANIFEST:-none}"
-[ -z "$PACKAGED_MANIFEST" ] || fail "deb bundles models ($PACKAGED_MANIFEST); expected app-only"
+echo "packaged manifest: ${PACKAGED_MANIFEST:-none (acceptable only if dpkg-list check below also passes)}"
 
 echo "--- acquire models inside container (repo fetch-models.sh, ro mount) ---"
 unset INF_WORKSPACE_ROOT INF_CONFIG
@@ -116,10 +118,21 @@ cp /work/models/manifest.json "$MODELS_DIR/manifest.json"
 # carry no model payload anywhere — a manifest-only search false-passes a
 # deb that ships .gguf files without manifest.json (any prefix).
 PKG_NAME_NOW=$(dpkg-deb -f /tmp/pkg.deb Package)
-if dpkg -L "$PKG_NAME_NOW" | grep -E '\.(gguf|ggml)$|tokenizer\.json$|/models/manifest\.json$'; then
+if dpkg -L "$PKG_NAME_NOW" | grep -iE '\.(gguf|ggml)$|tokenizer\.json$'; then
   fail "deb package file list contains model payload (expected app-only)"
 fi
 echo "app-only assertion: no model payload in package file list"
+
+echo "--- clean-machine manifest discovery (no INF_MODELS_DIR) ---"
+# With NO override the desktop must still FIND the packaged manifest
+# (bundle entry ids in output) and fail only on missing weight files.
+# This is the exact dead-end a manifest-less app-only deb would hit in
+# the GUI downloader (fresh panel lane critical finding).
+CLEAN_OUT=$(env -u INF_MODELS_DIR -u INF_WORKSPACE_ROOT -u INF_CONFIG "$DESKTOP_BIN" --selftest 2>&1) && \
+  fail "desktop --selftest without models unexpectedly passed (should fail missing files)" || true
+echo "$CLEAN_OUT" | head -8
+echo "$CLEAN_OUT" | grep -q "qwen3.5-0.8b-chat" || fail "packaged manifest not discovered without override (in-app download would be a dead end)"
+echo "clean-machine manifest discovery OK"
 [ -f "$MODELS_DIR/manifest.json" ] || fail "manifest.json not in $MODELS_DIR after copy"
 
 echo "--- selftest (desktop; INF_MODELS_DIR override, verifies SHA-256 pins) ---"

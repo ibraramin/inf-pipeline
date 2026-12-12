@@ -585,6 +585,9 @@ export default function App() {
               loadRequest={pendingLoad}
               onLoadConsumed={() => setPendingLoad(null)}
               newChatNonce={newChatNonce}
+              onNewChatConsumed={(nonce) =>
+                setNewChatNonce((cur) => (cur === nonce ? 0 : cur))
+              }
               tutorialSeed={tutorialSeed}
               onTutorialSeedConsumed={() => setTutorialSeed(null)}
               config={cfg}

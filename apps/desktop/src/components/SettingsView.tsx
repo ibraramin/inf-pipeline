@@ -287,20 +287,30 @@ export function SettingsView({
     URL.revokeObjectURL(url);
   }
 
-  const dynamicOptions = (b: Binding): { value: string; label: string }[] | undefined => {
+  const dynamicOptions = (b: Binding): { value: string; label: string; disabled?: boolean }[] | undefined => {
     if (b.key === "models.default" && models) {
-      const opts = models.filter(isChatCapableModel).map((m) => ({
+      const opts: { value: string; label: string; disabled?: boolean }[] = models.filter(isChatCapableModel).map((m) => ({
         value: m.id,
         label: m.imported ? `${m.id} · your GGUF` : m.id,
       }));
       const cur = String(getDotted(cfg, b.key) ?? "");
-      if (cur && !opts.some((o) => o.value === cur)) opts.unshift({ value: cur, label: `${cur} (not a chat model)` });
+      if (cur && !opts.some((o) => o.value === cur)) {
+        // Legacy/current default that is not a chat model: shown for context
+        // but DISABLED — never selectable through the generic commit (R1).
+        const curModel = models.find((m) => m.id === cur);
+        const chatCapable = curModel ? isChatCapableModel(curModel) : false;
+        opts.unshift({
+          value: cur,
+          label: chatCapable ? cur : `${cur} (not a chat model)`,
+          disabled: !chatCapable,
+        });
+      }
       return opts;
     }
     if (b.key === "personas.default") {
       const opts = personas.map((p) => ({ value: p.id, label: `${p.name} (${p.id})` }));
       const cur = String(getDotted(cfg, b.key) ?? "");
-      if (cur && !opts.some((o) => o.value === cur)) opts.unshift({ value: cur, label: `${cur} (not a chat model)` });
+      if (cur && !opts.some((o) => o.value === cur)) opts.unshift({ value: cur, label: cur });
       return opts;
     }
     if (b.key === "ui.theme") {
@@ -924,7 +934,7 @@ function BindingRow({
 }: {
   b: Binding;
   cfg: ConfigDto["config"];
-  options?: { value: string; label: string }[];
+  options?: { value: string; label: string; disabled?: boolean }[];
   onSet: (key: string, value: string) => Promise<void>;
 }) {
   const value = getDotted(cfg, b.key);
@@ -959,7 +969,7 @@ function BindingRow({
     control = (
       <select value={valueStr} disabled={disabled} onChange={(e) => commit(e.target.value)} className={inputCls}>
         {(options ?? b.options ?? []).map((o) => (
-          <option key={o.value} value={o.value}>{o.label}</option>
+          <option key={o.value} value={o.value} disabled={Boolean((o as { disabled?: boolean }).disabled)}>{o.label}</option>
         ))}
         {valueStr && !(options ?? b.options ?? []).some((o) => o.value === valueStr) && (
           <option value={valueStr}>{valueStr}</option>

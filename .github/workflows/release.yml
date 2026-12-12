@@ -100,6 +100,14 @@ jobs:
           tar --zstd -cf release-assets/Minerva-models-qwen35-08b.tar.zst -C models Qwen3.5-0.8B-Q4_K_M.gguf Qwen3.5-0.8B-tokenizer.json Qwen3-Embedding-0.6B-Q8_0.gguf Qwen3-Reranker-0.6B-Q8_0.gguf manifest.json
           ls -lh release-assets/
 
+      # Ship ONLY the 6KB manifest as a resource: the in-app downloader
+      # needs its URLs/pins on a clean machine, but no model weights.
+      - name: Stage manifest.json resource (app-only installers)
+        shell: bash
+        run: |
+          mkdir -p apps/desktop/src-tauri/resources/models
+          cp models/manifest.json apps/desktop/src-tauri/resources/models/manifest.json
+
       - name: Build inf CLI sidecar
         shell: bash
         run: |

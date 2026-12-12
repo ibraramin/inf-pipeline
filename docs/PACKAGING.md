@@ -53,9 +53,9 @@ Gotchas). The supported local path:
 
 ```bash
 bash scripts/fetch-models.sh          # fetch pinned models per models/manifest.json
-bash scripts/stage-bundle-models.sh   # copy bundle:true assets + manifest into
-                                      # apps/desktop/src-tauri/resources/models/
-                                      # (gitignored build artifacts; size-checked)
+# installers ship app-only: build-ubuntu2204.sh stages ONLY manifest.json
+# into src-tauri/resources/models/ (the in-app downloader needs its
+# URLs/pins on a clean machine; weights are never bundled)
 bash scripts/build-ubuntu2204.sh      # dockerized ubuntu:22.04 build
 ```
 
