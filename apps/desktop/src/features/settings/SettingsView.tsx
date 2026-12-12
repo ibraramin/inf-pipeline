@@ -617,6 +617,7 @@ export function SettingsView({
             <section className="min-card p-5">
               <h3 className="font-display text-sm font-bold">Developer tools</h3>
               <div className="mt-3 space-y-3">{sectionBindings.map(renderBinding)}</div>
+              {cfg.ui.dev_mode && (
               <div className="mt-6 pt-4" style={{ borderTop: "1px solid var(--min-border)" }}>
                 <h4 className="font-display text-sm font-bold">Debug bundle</h4>
                 <p className="mt-1 text-sm" style={{ color: "var(--min-text-2)" }}>
@@ -631,6 +632,7 @@ export function SettingsView({
                   {copiedDebug ? "Copied" : "Copy debug bundle"}
                 </Btn>
               </div>
+              )}
               <div className="mt-4 pt-3" style={{ borderTop: "1px solid var(--min-border)" }}>
                 <Btn onClick={() => void onSet("ui.dev_mode", "false")} className="px-3 py-1.5 text-xs">
                   Reset dev mode off

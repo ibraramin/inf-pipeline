@@ -72,6 +72,9 @@ export interface Backend {
     citationsJson: string,
     abstained: boolean,
   ): Promise<number>;
+  // Keep the first keepCount persisted messages (order preserved);
+  // resolves with the number deleted. Backend: truncate_conversation.
+  truncateConversation(conversationId: string, keepCount: number): Promise<number>;
   getSettings(): Promise<Record<string, string>>;
   setSetting(key: string, value: string): Promise<void>;
   deleteAllData(): Promise<void>;
@@ -183,6 +186,9 @@ const tauriBackend: Backend = {
       citationsJson,
       abstained,
     });
+  },
+  async truncateConversation(conversationId, keepCount) {
+    return invoke<number>("truncate_conversation", { conversationId, keepCount });
   },
   async getSettings() {
     const rows = await invoke<[string, string][]>("get_settings");

@@ -60,7 +60,12 @@ interface Props {
   onTutorialSeedConsumed?: () => void;
   focusNonce?: number;
   stopNonce?: number;
-  regenerateNonce?: number;
+  /** Ctrl+R intent captured with the conversation it targeted (App state). */
+  regenerateRequest?: { nonce: number; conversationId: string | null } | null;
+  onRegenerateConsumed?: (nonce: number) => void;
+  /** True while the chat panel is mounted but display:none (other views). */
+  hidden?: boolean;
+  onStreamingChange?: (streaming: boolean) => void;
   onActiveConversation?: (id: string | null) => void;
   onConversationsChanged?: () => void;
 }
@@ -84,7 +89,10 @@ export function ChatView({
   onTutorialSeedConsumed,
   focusNonce = 0,
   stopNonce = 0,
-  regenerateNonce = 0,
+  regenerateRequest,
+  onRegenerateConsumed,
+  hidden = false,
+  onStreamingChange,
   onActiveConversation,
   onConversationsChanged,
 }: Props) {
@@ -92,6 +100,13 @@ export function ChatView({
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<"chat" | "ask">("chat");
   const [streaming, setStreaming] = useState(false);
+  useEffect(() => {
+    onStreamingChange?.(streaming);
+  }, [streaming, onStreamingChange]);
+  // Sequence guard: every load/new/edit/regenerate initiation bumps the
+  // token; async completions apply state only if their token is current.
+  const loadTokenRef = useRef(0);
+  const [loadSettled, setLoadSettled] = useState(false);
   const [persistError, setPersistError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -246,8 +261,11 @@ export function ChatView({
 
   const loadConversationById = useCallback(
     async (id: string) => {
+      const token = ++loadTokenRef.current;
       try {
         const rows = (await backend.loadConversation(id)) as MessageRow[];
+        if (token !== loadTokenRef.current) return;
+        setLoadSettled(true);
         setActive(id);
         setMessages(
           rows.map((r) => ({
@@ -259,6 +277,7 @@ export function ChatView({
           })),
         );
       } catch {
+        if (token === loadTokenRef.current) setLoadSettled(true);
         /* keep the current thread if a load fails */
       }
     },
@@ -272,7 +291,11 @@ export function ChatView({
     (async () => {
       try {
         const convs = await backend.listConversations();
-        if (!alive || convs.length === 0) return;
+        if (!alive) return;
+        if (convs.length === 0) {
+          setLoadSettled(true);
+          return;
+        }
         await loadConversationById(convs[0].id);
       } catch {
         /* fresh install: empty thread is correct */
@@ -284,21 +307,31 @@ export function ChatView({
   }, [loadConversationById]);
 
   // Intent consumption (each nonce once; App clears load/new/seed after).
+  // Choice (panel R1): while a generation is in flight, load/new intents
+  // are DEFERRED unconsumed and retried when streaming ends (the streaming
+  // dep re-runs these effects); App additionally disables the sidebar
+  // buttons during streaming. Persist uses a conversation id captured at
+  // generation start, so a finished answer can never land in a thread the
+  // user has since switched to.
   useEffect(() => {
     if (!loadRequest || consumedLoadNonceRef.current === loadRequest.nonce) return;
+    if (streaming) return;
     consumedLoadNonceRef.current = loadRequest.nonce;
     void loadConversationById(loadRequest.id);
     onLoadConsumed?.();
-  }, [loadRequest, loadConversationById, onLoadConsumed]);
+  }, [loadRequest, loadConversationById, onLoadConsumed, streaming]);
 
   useEffect(() => {
     if (newChatNonce === 0 || consumedNewNonceRef.current === newChatNonce) return;
+    if (streaming) return;
     consumedNewNonceRef.current = newChatNonce;
+    loadTokenRef.current += 1;
+    setLoadSettled(true);
     setMessages([]);
     setActive(null);
     setInput("");
     onNewChatConsumed?.(newChatNonce);
-  }, [newChatNonce, setActive, onNewChatConsumed]);
+  }, [newChatNonce, setActive, onNewChatConsumed, streaming]);
 
   useEffect(() => {
     if (!tutorialSeed || consumedSeedNonceRef.current === tutorialSeed.nonce) return;
@@ -311,9 +344,10 @@ export function ChatView({
 
   useEffect(() => {
     if (focusNonce === 0 || consumedFocusRef.current === focusNonce) return;
+    if (hidden) return;
     consumedFocusRef.current = focusNonce;
     composerRef.current?.focus();
-  }, [focusNonce]);
+  }, [focusNonce, hidden]);
 
   useEffect(() => {
     if (stopNonce === 0 || consumedStopRef.current === stopNonce) return;
@@ -322,14 +356,27 @@ export function ChatView({
   }, [stopNonce]);
 
   const sendRef = useRef<(history: UiMessage[], skip?: boolean) => Promise<void>>(async () => {});
+  const regenRef = useRef<(msgs: UiMessage[]) => Promise<boolean>>(async () => false);
   useEffect(() => {
-    if (regenerateNonce === 0 || consumedRegenRef.current === regenerateNonce) return;
-    consumedRegenRef.current = regenerateNonce;
+    if (!regenerateRequest || consumedRegenRef.current === regenerateRequest.nonce) return;
+    if (streaming) return;
+    const activeId = conversationRef.current;
+    if (activeId !== regenerateRequest.conversationId) {
+      // Target thread not loaded yet: defer while the initial load is
+      // pending; once settled on a different conversation, drop the intent.
+      if (!loadSettled && activeId === null) return;
+      if (!loadSettled) return;
+      consumedRegenRef.current = regenerateRequest.nonce;
+      onRegenerateConsumed?.(regenerateRequest.nonce);
+      return;
+    }
+    if (!loadSettled) return;
+    consumedRegenRef.current = regenerateRequest.nonce;
+    onRegenerateConsumed?.(regenerateRequest.nonce);
     const msgs = messagesRef.current;
-    const idx = [...msgs].map((m) => m.role).lastIndexOf("user");
-    if (idx < 0 || streamingRef.current) return;
-    void sendRef.current(msgs.slice(0, idx + 1), true);
-  }, [regenerateNonce]);
+    if (!msgs.some((m) => m.role === "user")) return;
+    void regenRef.current(msgs);
+  }, [regenerateRequest, streaming, loadSettled, activeConversationId, onRegenerateConsumed]);
 
   useEffect(() => {
     if (seedPrompt !== null) {
@@ -355,8 +402,8 @@ export function ChatView({
     }
   }
 
-  async function persist(msg: UiMessage) {
-    const conv = conversationRef.current;
+  async function persist(msg: UiMessage, targetId?: string | null) {
+    const conv = targetId ?? conversationRef.current;
     if (!conv) return;
     try {
       await backend.appendMessage(
@@ -372,8 +419,8 @@ export function ChatView({
     }
   }
 
-  async function runAsk(query: string) {
-    const answer = await backend.ask(query, null, null, conversationRef.current ?? null);
+  async function runAsk(query: string, targetId?: string | null) {
+    const answer = await backend.ask(query, null, null, targetId ?? conversationRef.current ?? null);
     const assistant: UiMessage =
       answer.outcome === "answered"
         ? {
@@ -395,7 +442,7 @@ export function ChatView({
           };
     setMessages((m) => [...m, assistant]);
     onConversationsChanged?.();
-    await persist(assistant);
+    await persist(assistant, targetId);
   }
 
   async function send(history: UiMessage[], skipUserAppend = false) {
@@ -404,13 +451,13 @@ export function ChatView({
     const userMsg = skipUserAppend ? lastUser : history[history.length - 1];
     setMessages(history);
     activeModeRef.current = mode;
-    await ensureConversation(lastUser.content.slice(0, 48));
-    if (!skipUserAppend) await persist(userMsg);
+    const targetConversationId = await ensureConversation(lastUser.content.slice(0, 48));
+    if (!skipUserAppend) await persist(userMsg, targetConversationId);
 
     if (mode === "ask") {
       setStreaming(true);
       try {
-        await runAsk(lastUser.content);
+        await runAsk(lastUser.content, targetConversationId);
       } catch (e) {
         setMessages((m) => [
           ...m,
@@ -460,7 +507,7 @@ export function ChatView({
       }
     };
     try {
-      await backend.chatStream(requestId, chatHistory, null, onEvent, conversationRef.current ?? undefined);
+      await backend.chatStream(requestId, chatHistory, null, onEvent, targetConversationId ?? undefined);
     } catch (e) {
       errorText = `Could not start generation: ${String(e)}. Is the bundled model present and verified? See Settings.`;
       setMessages((m) =>
@@ -470,7 +517,10 @@ export function ChatView({
       setStreaming(false);
     }
     if (accumulated) {
-      await persist({ id: assistantId, role: "assistant", content: accumulated, error: errorText, stats: doneStats });
+      await persist(
+        { id: assistantId, role: "assistant", content: accumulated, error: errorText, stats: doneStats },
+        targetConversationId,
+      );
       onConversationsChanged?.();
     }
   }
@@ -488,18 +538,63 @@ export function ChatView({
     void backend.cancelChat(requestRef.current).catch(() => {});
   }
 
+  /** Truncate persisted thread to keepCount, then resend a fresh copy of
+   *  the last user message (persist appends it again). On truncate error:
+   *  surface it and abort WITHOUT mutating UI. Returns true if sent. */
+  async function regenerateFromLastUser(msgs: UiMessage[]): Promise<boolean> {
+    const idx = [...msgs].map((m) => m.role).lastIndexOf("user");
+    if (idx < 0 || streamingRef.current) return false;
+    const convId = conversationRef.current;
+    const token = ++loadTokenRef.current;
+    if (convId) {
+      try {
+        await backend.truncateConversation(convId, idx);
+      } catch (e) {
+        setPersistError(
+          `Could not regenerate: truncating the saved thread failed (${String(e)}). Nothing was changed.`,
+        );
+        return false;
+      }
+    }
+    if (loadTokenRef.current !== token) return false;
+    const fresh: UiMessage = { ...msgs[idx], id: nextId.current++ };
+    const history = [...msgs.slice(0, idx), fresh];
+    setMessages(history);
+    await send(history, false);
+    return true;
+  }
+  regenRef.current = regenerateFromLastUser;
+
   function regenerate() {
-    const idx = [...messages].map((m) => m.role).lastIndexOf("user");
-    if (idx < 0 || streaming) return;
-    void send(messages.slice(0, idx + 1), true);
+    void regenerateFromLastUser(messages);
   }
 
-  function editAndResend(msg: UiMessage) {
-    const idx = messages.findIndex((m) => m.id === msg.id);
-    if (idx < 0 || streaming) return;
-    setInput(msg.content);
-    setMessages(messages.slice(0, idx));
-    composerRef.current?.focus();
+  /** Edit = truncate persisted thread to just before the edited message,
+   *  truncate UI likewise, then resend the edited text (fresh copies are
+   *  persisted by send). Truncate failure aborts with a visible error. */
+  async function editAndResend(msg: UiMessage) {
+    if (streamingRef.current) return;
+    const current = messagesRef.current;
+    const idx = current.findIndex((m) => m.id === msg.id);
+    if (idx < 0) return;
+    const convId = conversationRef.current;
+    const token = ++loadTokenRef.current;
+    if (convId) {
+      try {
+        await backend.truncateConversation(convId, idx);
+      } catch (e) {
+        setPersistError(
+          `Could not edit message: truncating the saved thread failed (${String(e)}). Nothing was changed.`,
+        );
+        return;
+      }
+    }
+    if (loadTokenRef.current !== token) return;
+    const history = current.slice(0, idx);
+    const fresh: UiMessage = { ...msg, id: nextId.current++ };
+    setMessages(history);
+    setInput("");
+    await send([...history, fresh], false);
   }
 
   async function branch() {
@@ -629,10 +724,10 @@ export function ChatView({
           </span>
         )}
         <span className="ml-auto flex gap-1">
-          <Btn onClick={exportChat} title="Export chat as Markdown" className="p-2">
+          <Btn onClick={exportChat} title="Export chat as Markdown" aria-label="Export chat as Markdown" className="p-2">
             <Download size={16} />
           </Btn>
-          <Btn onClick={() => void branch()} title="Branch: copy this thread" className="p-2">
+          <Btn onClick={() => void branch()} title="Branch: copy this thread" aria-label="Branch thread" className="p-2">
             <GitBranch size={16} />
           </Btn>
         </span>

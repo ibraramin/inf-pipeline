@@ -79,7 +79,8 @@ export default function App() {
   const [tutorialSeed, setTutorialSeed] = useState<{ prompt: string; nonce: number } | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
   const [stopNonce, setStopNonce] = useState(0);
-  const [regenerateNonce, setRegenerateNonce] = useState(0);
+  const [regenerateRequest, setRegenerateRequest] = useState<{ nonce: number; conversationId: string | null } | null>(null);
+  const [chatStreaming, setChatStreaming] = useState(false);
   const [docsAddNonce, setDocsAddNonce] = useState(0);
   const intentNonceRef = useRef(0);
   const viewRef = useRef<View>("chat");
@@ -336,7 +337,7 @@ export default function App() {
           break;
         case "chat.regenerate":
           setView("chat");
-          setRegenerateNonce(nextIntentNonce());
+          setRegenerateRequest({ nonce: nextIntentNonce(), conversationId: activeConversationId });
           break;
         case "docs.add":
           setView("documents");
@@ -347,7 +348,7 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveChords]);
+  }, [effectiveChords, activeConversationId]);
 
   // The source drawer belongs to the chat view: leaving chat closes it
   // (it must not consume a third of Documents/Settings width).
@@ -417,7 +418,7 @@ export default function App() {
 
         {!sidebarCollapsed && (
           <div className="px-3 pb-2">
-            <Btn variant="primary" squircle onClick={() => requestNewChat()} className="w-full px-3 py-2.5 text-sm">
+            <Btn variant="primary" squircle onClick={() => requestNewChat()} disabled={chatStreaming} title={chatStreaming ? "Wait for the current reply to finish" : undefined} className="w-full px-3 py-2.5 text-sm">
               <Plus size={16} /> New chat
               <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] font-semibold">
                 {effectiveChords["chat.new"] ?? "Ctrl+N"}
@@ -479,6 +480,8 @@ export default function App() {
                 return (
                   <button
                     key={c.id}
+                    disabled={chatStreaming}
+                    title={chatStreaming ? "Wait for the current reply to finish" : c.title}
                     onClick={() => requestLoadConversation(c.id)}
                     className="hm-convo w-full px-2 py-2.5 text-left"
                     style={
@@ -490,7 +493,6 @@ export default function App() {
                           }
                         : undefined
                     }
-                    title={c.title}
                   >
                     <span className="block truncate text-[13px] font-medium" style={{ color: "var(--min-text)" }}>
                       {c.title || "Untitled conversation"}
@@ -552,7 +554,11 @@ export default function App() {
               </span>
             </div>
           )}
-          {view === "chat" && (
+          <div
+            className="flex min-h-0 flex-1 flex-col"
+            style={{ display: view === "chat" ? "flex" : "none" }}
+            aria-hidden={view !== "chat"}
+          >
             <ChatView
               seedPrompt={chatSeed}
               onSeedConsumed={() => setChatSeed(null)}
@@ -571,12 +577,17 @@ export default function App() {
               onTutorialSeedConsumed={() => setTutorialSeed(null)}
               focusNonce={focusNonce}
               stopNonce={stopNonce}
-              regenerateNonce={regenerateNonce}
+              regenerateRequest={regenerateRequest}
+              onRegenerateConsumed={(nonce) =>
+                setRegenerateRequest((cur) => (cur && cur.nonce === nonce ? null : cur))
+              }
+              hidden={view !== "chat"}
+              onStreamingChange={setChatStreaming}
               onActiveConversation={setActiveConversationId}
               onConversationsChanged={() => void refreshConversations()}
               config={cfg}
             />
-          )}
+          </div>
           {view !== "chat" && (
             <div className="min-h-0 flex-1 overflow-y-auto">
               {view === "documents" && <DocumentsView addNonce={docsAddNonce} />}

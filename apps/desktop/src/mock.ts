@@ -298,6 +298,31 @@ function ensureMockModels(): ModelDto[] {
   return mockModels;
 }
 
+// -- Mock conversation store (faithful slice/append semantics so edit &
+// truncate flows are browser-testable; in-memory only) --
+interface MockStoredMsg {
+  id: number;
+  role: string;
+  content: string;
+  citations_json: string;
+  abstained: boolean;
+  created_at: number;
+}
+const mockConversationStore = new Map<string, MockStoredMsg[]>();
+const mockConversationTitles = new Map<string, string>([["mock-1", "Welcome"]]);
+
+function ensureMockConversation(id: string): MockStoredMsg[] {
+  let rows = mockConversationStore.get(id);
+  if (!rows) {
+    rows =
+      id === "mock-1"
+        ? [{ id: 1, role: "user", content: "What is Rust?", citations_json: "[]", abstained: false, created_at: Date.now() }]
+        : [];
+    mockConversationStore.set(id, rows);
+  }
+  return rows;
+}
+
 export const mockBackend: Backend = {
   kind: "mock",
   async chatStream(requestId, messages, _maxTokens, onEvent) {
@@ -519,25 +544,42 @@ export const mockBackend: Backend = {
     return "field-notes.md";
   },
   async listConversations() {
-    return [{ id: "mock-1", title: "Welcome", updated_at: Date.now(), message_count: 2 }];
+    ensureMockConversation("mock-1");
+    return [...mockConversationTitles.entries()].map(([id, title]) => ({
+      id,
+      title,
+      updated_at: Date.now(),
+      message_count: ensureMockConversation(id).length,
+    }));
   },
-  async createConversation(_title) {
-    return `mock-${Date.now()}`;
+  async createConversation(title) {
+    const id = `mock-${Date.now()}`;
+    mockConversationTitles.set(id, title || "Untitled conversation");
+    mockConversationStore.set(id, []);
+    return id;
   },
-  async loadConversation(_id) {
-    return [
-      {
-        id: 1,
-        role: "user",
-        content: "What is Rust?",
-        citations_json: "[]",
-        abstained: false,
-        created_at: Date.now(),
-      },
-    ];
+  async loadConversation(id) {
+    return ensureMockConversation(id).map((r) => ({ ...r }));
   },
-  async appendMessage() {
-    return 1;
+  async appendMessage(conversationId, role, content, citationsJson, abstained) {
+    const rows = ensureMockConversation(conversationId);
+    const row: MockStoredMsg = {
+      id: rows.length + 1,
+      role,
+      content,
+      citations_json: citationsJson,
+      abstained,
+      created_at: Date.now(),
+    };
+    rows.push(row);
+    return row.id;
+  },
+  async truncateConversation(conversationId, keepCount) {
+    const rows = ensureMockConversation(conversationId);
+    const keep = Math.max(0, Math.min(keepCount, rows.length));
+    const deleted = rows.length - keep;
+    rows.length = keep;
+    return deleted;
   },
   async getSettings() {
     return mockSettingsLoad();
@@ -548,6 +590,9 @@ export const mockBackend: Backend = {
     mockSettingsSave(s);
   },
   async deleteAllData() {
+    mockConversationStore.clear();
+    mockConversationTitles.clear();
+    mockConversationTitles.set("mock-1", "Welcome");
     localStorage.removeItem("inf.mock.settings");
     mockDocs = [...MOCK_DOCS];
   },

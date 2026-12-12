@@ -170,6 +170,7 @@ export function MessageList({
                 {m.role === "user" && (
                   <button
                     onClick={() => onEditResend(m)}
+                    aria-label={`Edit and resend: ${m.content.slice(0, 60)}`}
                     title="Edit and resend (replaces from here)"
                     className="rounded-full p-1.5 transition-colors hover:bg-[var(--min-elevated)]"
                     style={{ color: "var(--min-text-2)" }}

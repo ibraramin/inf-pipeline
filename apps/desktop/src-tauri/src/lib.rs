@@ -368,6 +368,15 @@ fn append_message(
 }
 
 #[tauri::command]
+fn truncate_conversation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    keep_count: i64,
+) -> Result<usize, String> {
+    state.with_appdb(|db| db.truncate_messages(&conversation_id, keep_count))
+}
+
+#[tauri::command]
 fn get_settings(state: State<'_, AppState>) -> Result<Vec<(String, String)>, String> {
     state.with_appdb(|db| db.all_settings())
 }
@@ -544,6 +553,7 @@ pub fn run() {
             create_conversation,
             load_conversation,
             append_message,
+            truncate_conversation,
             get_settings,
             set_setting,
             delete_all_data,

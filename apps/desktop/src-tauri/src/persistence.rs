@@ -199,6 +199,34 @@ impl AppDb {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Keep only the first `keep_count` messages (persisted order:
+    /// `messages.id ASC`, the same ordering `load_messages` uses) and
+    /// delete the rest. Returns the number of rows deleted.
+    pub fn truncate_messages(
+        &self,
+        conversation_id: &str,
+        keep_count: i64,
+    ) -> Result<usize, String> {
+        if keep_count < 0 {
+            return Err(format!("keep_count must be >= 0, got {keep_count}"));
+        }
+        if !self.conversation_exists(conversation_id)? {
+            return Err(format!("unknown conversation {conversation_id:?}"));
+        }
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM messages WHERE conversation_id = ?1 \
+                 AND id NOT IN (\
+                     SELECT id FROM messages WHERE conversation_id = ?1 \
+                     ORDER BY id ASC LIMIT ?2\
+                 )",
+                params![conversation_id, keep_count],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(deleted)
+    }
+
     pub fn get_conversation_override(
         &self,
         conversation_id: &str,
@@ -329,5 +357,31 @@ mod tests {
         db.delete_all().unwrap();
         assert!(db.list_conversations().unwrap().is_empty());
         assert!(db.all_settings().unwrap().is_empty());
+    }
+
+    #[test]
+    fn truncate_messages_keeps_first_in_persisted_order() {
+        let db = AppDb::open_in_memory().unwrap();
+        let id = db.create_conversation("Truncate").unwrap();
+        db.append_message(&id, "user", "first", "[]", false)
+            .unwrap();
+        db.append_message(&id, "assistant", "second", "[]", false)
+            .unwrap();
+        db.append_message(&id, "user", "third", "[]", false)
+            .unwrap();
+        // keep=1: deletes the newer two, first message unchanged.
+        assert_eq!(db.truncate_messages(&id, 1).unwrap(), 2);
+        let msgs = db.load_messages(&id).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].content, "first");
+        // keep beyond current count deletes nothing.
+        assert_eq!(db.truncate_messages(&id, 5).unwrap(), 0);
+        assert_eq!(db.load_messages(&id).unwrap().len(), 1);
+        // keep=0 empties the conversation (but it still exists).
+        assert_eq!(db.truncate_messages(&id, 0).unwrap(), 1);
+        assert!(db.load_messages(&id).unwrap().is_empty());
+        // Unknown conversation and negative keep_count are errors.
+        assert!(db.truncate_messages("nope", 1).is_err());
+        assert!(db.truncate_messages(&id, -1).is_err());
     }
 }
