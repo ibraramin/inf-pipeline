@@ -70,9 +70,13 @@ Artifacts land in `/var/tmp/opencode/p9/bundle2204/` (override with
 
 `scripts/smoke.sh [--deb PATH] [--appimage PATH]` is the ADR 0006 guardrail.
 For the app-only `.deb` it: installs in a clean `ubuntu:22.04` container
-(asserting no packaged model manifest ships), fetches the pinned bundle
+(asserting the package file list carries no model payload; only the
+6 KB `manifest.json` resource ships), fetches the pinned bundle
 inside the container via `scripts/fetch-models.sh` (the scripted equivalent
-of the in-app first-launch download), runs desktop + CLI `--selftest`
+of the in-app first-launch download), proves in a **second deb-only
+container** (no repo mount) that the desktop `--selftest` with no
+overrides discovers the packaged manifest and fails only on missing
+weights, runs desktop + CLI `--selftest`
 against that directory, runs a 2-token headless chat (`generated ≥1`
 asserted), then uninstalls cleanly. With `--appimage` it additionally
 extracts the AppImage on the host and runs its `--selftest`. Exit 0 only

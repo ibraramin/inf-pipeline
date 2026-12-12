@@ -123,16 +123,10 @@ if dpkg -L "$PKG_NAME_NOW" | grep -iE '\.(gguf|ggml)$|tokenizer\.json$'; then
 fi
 echo "app-only assertion: no model payload in package file list"
 
-echo "--- clean-machine manifest discovery (no INF_MODELS_DIR) ---"
-# With NO override the desktop must still FIND the packaged manifest
-# (bundle entry ids in output) and fail only on missing weight files.
-# This is the exact dead-end a manifest-less app-only deb would hit in
-# the GUI downloader (fresh panel lane critical finding).
-CLEAN_OUT=$(env -u INF_MODELS_DIR -u INF_WORKSPACE_ROOT -u INF_CONFIG "$DESKTOP_BIN" --selftest 2>&1) && \
-  fail "desktop --selftest without models unexpectedly passed (should fail missing files)" || true
-echo "$CLEAN_OUT" | head -8
-echo "$CLEAN_OUT" | grep -q "qwen3.5-0.8b-chat" || fail "packaged manifest not discovered without override (in-app download would be a dead end)"
-echo "clean-machine manifest discovery OK"
+# Clean-machine manifest discovery runs HOST-side in a second container
+# WITHOUT the /work repo mount: the baked dev-checkout path (/work in
+# container-built binaries) must not leak host models into the check.
+echo "--- clean-machine manifest discovery: deferred to host second container ---"
 [ -f "$MODELS_DIR/manifest.json" ] || fail "manifest.json not in $MODELS_DIR after copy"
 
 echo "--- selftest (desktop; INF_MODELS_DIR override, verifies SHA-256 pins) ---"
@@ -178,6 +172,33 @@ if ! docker exec "$CN" bash -c "$IN_CONTAINER"; then
   echo "SMOKE FAIL (container exit non-zero; log above)"
   exit 1
 fi
+
+# --- clean-machine manifest discovery (second container, NO repo mount) ---
+# Proves the packaged manifest is found with no INF_* overrides and no
+# dev checkout present: desktop --selftest must FAIL on missing weight
+# files but MUST print the bundle entry ids (manifest parsed). A
+# manifest-less app-only deb dead-ends the GUI downloader here.
+echo "--- clean-machine manifest discovery (second container, deb only) ---"
+CN2="${CN}-clean"
+docker run -d --name "$CN2" -v "$DEB_ABS":/tmp/pkg.deb:ro "$IMAGE" sleep infinity >/dev/null \
+  || { echo "SMOKE FAIL: clean container start"; exit 1; }
+docker exec "$CN2" bash -c '
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq && apt-get install -y -qq /tmp/pkg.deb >/dev/null 2>&1 || { echo "SMOKE FAIL: clean-container deb install"; exit 1; }
+  BIN=""
+  for c in /usr/bin/Minerva /usr/bin/minerva /usr/bin/Inf-Pipeline /usr/bin/inf-pipeline /usr/bin/inf-desktop; do
+    [ -x "$c" ] && BIN="$c" && break
+  done
+  [ -n "$BIN" ] || { echo "SMOKE FAIL: no desktop binary in clean container"; exit 1; }
+  echo "clean desktop bin: $BIN"
+  if OUT=$(env -u INF_MODELS_DIR -u INF_WORKSPACE_ROOT -u INF_CONFIG "$BIN" --selftest 2>&1); then
+    echo "SMOKE FAIL: desktop --selftest without models unexpectedly passed"; exit 1
+  fi
+  echo "$OUT" | head -8
+  echo "$OUT" | grep -q "qwen3.5-0.8b-chat" || { echo "SMOKE FAIL: packaged manifest not discovered without override (in-app download dead end)"; exit 1; }
+  echo "clean-machine manifest discovery OK"
+' || { docker rm -f "$CN2" >/dev/null 2>&1; echo "SMOKE FAIL: clean-machine manifest discovery"; exit 1; }
+docker rm -f "$CN2" >/dev/null 2>&1 || true
 
 # --- optional AppImage extract+selftest on the host (needs the file only) ---
 # App-only AppImages ship no models, so point INF_MODELS_DIR at the host
