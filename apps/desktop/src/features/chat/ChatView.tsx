@@ -790,43 +790,11 @@ export function ChatView({
     onShowSource(c, sourceSiblingsRef.current);
   }
 
-  const modelName = config?.models.default ?? "";
-
   return (
     <main className="chat flex min-h-0 w-full flex-1 flex-col gap-6 p-6 max-[700px]:flex-none">
-      <header className="chat-head flex flex-wrap items-end gap-4">
-        <div className="chat-head-text">
-          <h2 className="chat-title font-mono text-xl font-semibold" style={{ color: "var(--ink)" }}>
-            {mode === "ask" ? "Answers from your documents" : "Chat"}
-          </h2>
-          <p className="chat-note muted mt-1 text-sm" style={{ color: "var(--muted)" }}>
-            {mode === "ask"
-              ? "Grounded in your documents, on this machine"
-              : modelName
-                ? `${modelName}, running on this machine`
-                : "Running on this machine"}
-          </p>
-        </div>
-        <div
-          className="segmented sunken flex rounded-lg p-1"
-          role="radiogroup"
-          aria-label="Answer mode"
-        >
-          {(["chat", "ask"] as const).map((mo) => (
-            <button
-              key={mo}
-              type="button"
-              role="radio"
-              aria-checked={mode === mo}
-              onClick={() => setMode(mo)}
-              className={mode === mo ? "segmented-option active surface rounded-md px-3 py-1 text-xs font-semibold" : "segmented-option rounded-md px-3 py-1 text-xs font-semibold"}
-            >
-              {mo === "chat" ? "Chat" : "Ask my documents"}
-            </button>
-          ))}
-        </div>
-        <label className="field block text-xs font-semibold">
-          Persona
+      <header className="chat-head flex flex-wrap items-center gap-3">
+        <label className="field flex items-center gap-2 text-xs font-semibold">
+          <span className="sr-only">Persona</span>
           <select
             value={personaId ?? config?.personas.default ?? "default"}
             onChange={(e) => {
@@ -834,7 +802,7 @@ export function ChatView({
               if (onPersonaChange) onPersonaChange(id);
               else void backend.setConfigKey("personas.default", id).catch(() => {});
             }}
-            className="control-select mt-1 block"
+            className="control-select h-9 w-44"
             aria-label="Persona"
           >
             {personas.map((p) => (
@@ -853,7 +821,7 @@ export function ChatView({
         <button
           type="button"
           onClick={() => setShowOverrides((s) => !s)}
-          className="btn btn-soft inline-flex items-center justify-center gap-1.5"
+          className="btn btn-soft inline-flex shrink-0 items-center justify-center gap-1.5"
           title="Per-conversation overrides — changes apply only to this conversation"
           aria-expanded={showOverrides}
           aria-controls="conversation-overrides"
@@ -866,7 +834,8 @@ export function ChatView({
             Rerank follows Settings — or “This conversation” overrides
           </span>
         )}
-        <span className="ml-auto flex gap-2">
+        <div aria-hidden="true" className="flex-1" />
+        <span className="ml-auto flex shrink-0 gap-2">
           <button
             type="button"
             onClick={() => void exportChat()}
@@ -1048,6 +1017,7 @@ export function ChatView({
         input={input}
         onInputChange={setInput}
         mode={mode}
+        onModeChange={(m) => setMode(m)}
         streaming={streaming}
         busy={branchBusy}
         activeMode={activeModeRef.current}

@@ -390,7 +390,7 @@ export default function App() {
 
   return (
     <div
-      className={`page flex h-[100dvh] w-full flex-col overflow-hidden p-0 max-[700px]:h-auto max-[700px]:min-h-[100dvh] max-[700px]:overflow-y-auto ${
+      className={`page flex h-full w-full flex-col overflow-hidden p-0 max-[700px]:h-auto max-[700px]:min-h-[100dvh] max-[700px]:overflow-y-auto ${
         cfg?.ui.density === "compact" ? "density-compact" : ""
       } ${activePack ? "theme-pack-active" : ""}`}
       style={{ background: PAGE_BG, color: TEXT, ...packStyle }}

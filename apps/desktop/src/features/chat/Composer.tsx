@@ -6,6 +6,10 @@ interface Props {
   input: string;
   onInputChange: (v: string) => void;
   mode: "chat" | "ask";
+  /** When provided, renders the compact Chat|Ask segmented toggle in the
+   *  composer row (relocated from the chat header; same setMode semantics).
+   *  Omitted by other callers → no toggle rendered. */
+  onModeChange?: (mode: "chat" | "ask") => void;
   streaming: boolean;
   /** True while a branch operation is finishing; disables Send (textarea
    *  stays enabled so the draft is preserved). Optional/back-compatible. */
@@ -35,6 +39,7 @@ export function Composer({
   input,
   onInputChange,
   mode,
+  onModeChange,
   streaming,
   busy = false,
   activeMode,
@@ -56,11 +61,11 @@ export function Composer({
         onSubmit();
       }}
     >
-      <div>
-        <label htmlFor="composer" className="composer-label font-bold" style={{ color: "var(--ink)" }}>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <label htmlFor="composer" className="composer-label shrink-0 font-bold" style={{ color: "var(--ink)" }}>
           Message
         </label>
-        <p className="composer-hint muted mt-1 text-sm" style={{ color: "var(--muted)" }}>
+        <p className="composer-hint muted text-sm" style={{ color: "var(--muted)" }}>
           {mode === "ask"
             ? "Ask about the documents on this machine. Citations appear with the answer."
             : "Ask the local model. Nothing leaves this machine."}
@@ -86,7 +91,7 @@ export function Composer({
         className="control-textarea w-full"
         style={{ minHeight: 64, fontSize: 16 }}
       />
-      <div className="composer-row flex flex-wrap items-end gap-4">
+      <div className="composer-row flex flex-wrap items-center gap-3">
         {onOpenDocuments && (
           <button
             type="button"
@@ -98,12 +103,36 @@ export function Composer({
             <FilePlus2 size={18} />
           </button>
         )}
-        <label className="field block text-left text-xs font-semibold">
-          Model
+        {onModeChange && (
+          <div
+            className="segmented sunken flex shrink-0 items-center rounded-[10px] p-0.5"
+            role="radiogroup"
+            aria-label="Answer mode"
+          >
+            {(["chat", "ask"] as const).map((mo) => (
+              <button
+                key={mo}
+                type="button"
+                role="radio"
+                aria-checked={mode === mo}
+                onClick={() => onModeChange(mo)}
+                className={
+                  mode === mo
+                    ? "segmented-option active surface inline-flex h-8 items-center rounded-[8px] px-2.5 text-sm font-semibold"
+                    : "segmented-option inline-flex h-8 items-center rounded-[8px] px-2.5 text-sm font-semibold"
+                }
+              >
+                {mo === "chat" ? "Chat" : "Ask my documents"}
+              </button>
+            ))}
+          </div>
+        )}
+        <label className="field flex items-center gap-2 text-left text-xs font-semibold">
+          <span className="muted" style={{ color: "var(--muted)" }}>Model</span>
           <select
             value={modelValue}
             onChange={(e) => onModelChange?.(e.target.value)}
-            className="control-select mt-1 block"
+            className="control-select"
             aria-label="Chat model"
             title="Model used for chat"
           >
