@@ -32,14 +32,17 @@ The `.deb` (Tauri `deb` bundle from `tauri.conf.json:18-29`) installs:
 
 - `/usr/bin/inf-desktop` — the desktop app (CLI sidecar `inf` ships alongside
   as the `externalBin` `binaries/inf`);
-- **no bundled models** (`bundle.resources` is empty): the first-run
-  tutorial downloads the manifest bundle into the writable primary models
-  dir, or the user extracts `Minerva-models-qwen35-08b.tar.zst` there;
+- **no bundled model weights** (`bundle.resources` ships only
+  `resources/models/manifest.json` — 6 KB of URLs/pins the in-app
+  downloader needs on a clean machine): the first-run tutorial downloads
+  the manifest bundle into the writable primary models dir, or the user
+  extracts `Minerva-models-qwen35-08b.tar.zst` there;
 - the desktop entry and icons.
 
 At runtime, `resolve_base` in `apps/desktop/src-tauri/src/state.rs` probes
 packaged layouts relative to the executable (including
-`../lib/Inf-Pipeline/resources/models`, `state.rs:222-232`) and uses the first
+`../lib/Minerva/resources/models` (plus legacy Inf-Pipeline/inf-pipeline
+spellings for pre-rename installs) and uses the first
 directory containing `manifest.json` as the read-only bundled models dir.
 Writable user data (primary models dir for downloads/imports, app/RAG
 databases) lives under the platform data directory, not beside the

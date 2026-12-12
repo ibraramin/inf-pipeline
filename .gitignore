@@ -44,3 +44,6 @@ apps/desktop/src-tauri/binaries/
 
 # Staged bundler resources (scripts/stage-bundle-models.sh)
 apps/desktop/src-tauri/resources/models/
+
+# Manifest resource is tracked (fresh-clone builds must not fail on the missing resource)
+!apps/desktop/src-tauri/resources/models/manifest.json
