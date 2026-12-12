@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minerva chat, a static prototype</title>
+<meta name="description" content="A static prototype of the Minerva local chat workspace with cited answers and a retrieval inspector.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Epilogue:wght@400;600;700&amp;family=IBM+Plex+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="container page">
+  <section class="app" aria-label="Minerva chat workspace, prototype">
+
+    <aside class="side" aria-label="Conversations">
+      <div class="side-top">
+        <h1 class="wordmark">Minerva</h1>
+        <p class="side-note">Fully local. Works offline. No accounts, no cloud, no telemetry.</p>
+        <button class="btn btn-primary btn-squircle" type="button">New chat</button>
+      </div>
+      <nav aria-label="Chat history">
+        <p class="side-label">Conversations</p>
+        <ul class="convos ruled">
+          <li><a class="convo is-current" href="#" aria-current="page"><span>Cited answer over project notes</span><span class="tag tag-in">Open</span></a></li>
+          <li><a class="convo" href="#"><span>Offline chat basics</span></a></li>
+          <li><a class="convo" href="#"><span>Questions over my documents</span></a></li>
+          <li><a class="convo" href="#"><span>Trying a local model file</span></a></li>
+        </ul>
+      </nav>
+      <div class="side-foot">
+        <p class="side-label">On this device</p>
+        <p class="side-note">Sample titles only. This prototype opens no files and sends nothing.</p>
+      </div>
+    </aside>
+
+    <div class="chatcol">
+      <header class="topbar">
+        <div>
+          <h2>Cited answer over project notes</h2>
+          <p class="topbar-sub">Answers can cite passages from documents on this device.</p>
+        </div>
+        <p class="tag tag-in">Streaming</p>
+      </header>
+
+      <div class="thread">
+        <article class="msg msg-user">
+          <p class="who">You</p>
+          <p class="bubble">What does my project note say about keeping answers tied to sources? Answer with citations.</p>
+        </article>
+
+        <article class="msg msg-assistant">
+          <p class="who">Assistant</p>
+          <details class="thinking" open>
+            <summary>Thinking, <span class="thinking-state">select to expand or collapse</span></summary>
+            <div class="thinking-body">
+              <p>Looking through the indexed documents for a passage about source-grounded answers, then checking that each claim has a passage behind it before writing the answer.</p>
+              <p class="thinking-note">Sample thinking text, written for this prototype.</p>
+            </div>
+          </details>
+
+          <div class="answer">
+            <p>The note says an answer should stay tied to its sources <button class="cite" type="button" aria-label="Open source 1">[1]</button>. A claim with no supporting passage should not be dressed up as cited <button class="cite" type="button" aria-label="Open source 2">[2]</button>.</p>
+            <p>So the working rule in the sample note is short: answer from retrieved passages, cite the passage used, and say plainly when nothing supports a claim <span class="caret" aria-hidden="true"></span></p>
+            <p class="stream-note" role="status">Streaming answer in progress. The text above is still arriving.</p>
+          </div>
+
+          <ul class="actions" aria-label="Message actions">
+            <li><button class="btn btn-quiet" type="button">Stop</button></li>
+            <li><button class="btn btn-quiet" type="button">Regenerate</button></li>
+            <li><button class="btn btn-quiet" type="button">Edit and resend</button></li>
+            <li><button class="btn btn-quiet" type="button">Copy</button></li>
+          </ul>
+        </article>
+      </div>
+
+      <form class="composer" data-endpoint="" novalidate>
+        <label class="field-label" for="composer-text">Message</label>
+        <textarea class="input" id="composer-text" name="message" rows="3" placeholder="Ask about your documents"></textarea>
+        <div class="composer-row">
+          <div class="field">
+            <label class="field-label" for="model-select">Model</label>
+            <select class="input select" id="model-select" name="model">
+              <option selected>Qwen3 on this device</option>
+              <option>Imported GGUF file on this device</option>
+            </select>
+          </div>
+          <div class="field switch-field">
+            <input class="switch" type="checkbox" id="thinking-toggle" name="thinking" checked>
+            <label class="field-label" for="thinking-toggle">Thinking <span id="thinking-state">on</span></label>
+          </div>
+          <button class="btn btn-primary send" type="submit">Send</button>
+        </div>
+        <p class="help">Prototype composer. Nothing is sent from this page. Thinking can be turned off per message.</p>
+      </form>
+    </div>
+
+    <aside class="drawer" aria-labelledby="source-title">
+      <div class="drawer-head">
+        <h2 id="source-title">Source 1</h2>
+        <button class="btn btn-quiet btn-small" type="button" aria-label="Close source drawer">Close</button>
+      </div>
+      <p class="tag tag-in">Quote verified in source</p>
+      <p class="source-name">Project notes, sample document</p>
+      <blockquote class="quote">
+        <p>Keep every answer tied to a passage you can open. <mark>If nothing in the retrieved text supports a claim, say so instead of citing anyway.</mark> That restraint is what makes the citation worth reading.</p>
+      </blockquote>
+      <p class="source-note">Validity indicator: the quoted words were found in the retrieved passage. Sample passage, shown highlighted because source 1 is open.</p>
+      <p class="source-note">Source 2 is cited in the answer but its drawer is not open in this view.</p>
+    </aside>
+
+    <section class="empty" aria-labelledby="empty-title">
+      <div>
+        <h2 id="empty-title">No documents indexed yet</h2>
+        <p>Add a PDF, Markdown or text file, then ask a question. Answers can then cite passages from it.</p>
+      </div>
+      <p class="tag tag-out">Empty state</p>
+      <button class="btn btn-quiet" type="button">Add a document</button>
+    </section>
+  </section>
+
+  <section class="secondary" aria-labelledby="retrieval-title">
+    <div class="secondary-head">
+      <h2 id="retrieval-title">Retrieval inspector</h2>
+      <p class="tag tag-out">Secondary screen</p>
+    </div>
+    <p class="secondary-note">Shows what the model saw for this question. Scores, chunk counts and timings below are illustrative sample values, not measured results.</p>
+    <p class="query-line"><span class="query-label">Question</span> What does my project note say about keeping answers tied to sources?</p>
+
+    <div class="table-wrap" tabindex="0" aria-label="Retrieval scores, illustrative sample values">
+      <table class="scores">
+        <caption>Retrieved chunks for this question. Illustrative sample values.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Source</th>
+            <th scope="col">Chunk</th>
+            <th scope="col">Dense score</th>
+            <th scope="col">BM25 score</th>
+            <th scope="col">Fused score</th>
+            <th scope="col">Rerank score</th>
+            <th scope="col">Used in answer</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Source">Project notes, sample document</td>
+            <td class="num" data-label="Chunk">Sample chunk 1</td>
+            <td class="num" data-label="Dense score">0.82</td>
+            <td class="num" data-label="BM25 score">6.4</td>
+            <td class="num" data-label="Fused score">0.79</td>
+            <td class="num" data-label="Rerank score">0.88</td>
+            <td data-label="Used in answer"><span class="tag tag-in">Yes, source 1</span></td>
+          </tr>
+          <tr>
+            <td data-label="Source">Project notes, sample document</td>
+            <td class="num" data-label="Chunk">Sample chunk 2</td>
+            <td class="num" data-label="Dense score">0.74</td>
+            <td class="num" data-label="BM25 score">5.1</td>
+            <td class="num" data-label="Fused score">0.70</td>
+            <td class="num" data-label="Rerank score">0.76</td>
+            <td data-label="Used in answer"><span class="tag tag-in">Yes, source 2</span></td>
+          </tr>
+          <tr>
+            <td data-label="Source">Getting started notes, sample document</td>
+            <td class="num" data-label="Chunk">Sample chunk 3</td>
+            <td class="num" data-label="Dense score">0.41</td>
+            <td class="num" data-label="BM25 score">2.0</td>
+            <td class="num" data-label="Fused score">0.38</td>
+            <td class="num" data-label="Rerank score">0.35</td>
+            <td data-label="Used in answer"><span class="tag tag-out">No</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <dl class="meta-grid">
+      <div><dt>Chunks considered</dt><dd class="num">3 sample chunks</dd></div>
+      <div><dt>Chunks kept</dt><dd class="num">2 sample chunks</dd></div>
+      <div><dt>Retrieval time</dt><dd class="num">Sample timing only</dd></div>
+      <div><dt>Rerank</dt><dd>On in this sample</dd></div>
+    </dl>
+  </section>
+
+  <footer class="page-foot">
+    <p>Minerva is a fully local AI workspace. It works offline with no accounts, no cloud and no telemetry.</p>
+    <p>All chat text, document names, scores and timings on this page are illustrative placeholders.</p>
+  </footer>
+</main>
+<script>
+  var t = document.getElementById('thinking-toggle');
+  var s = document.getElementById('thinking-state');
+  t.addEventListener('change', function () { s.textContent = t.checked ? 'on' : 'off'; });
+</script>
+</body>
+</html>
