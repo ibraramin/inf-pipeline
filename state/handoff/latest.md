@@ -46,6 +46,16 @@ still founder-only. Brag video regenerated with Broom UI
 zoom capped 1.015, font path fix; 32 s, vision-checked frames).
 Next: P10 (fresh session, approval gate) + founder-pending items.
 
+**Addendum 4 (same day, Windows blank-window fix — committed+pushed):**
+Founder: alpha.7 setup on Windows 10 → blank/white window (missing
+WebView2; no `webviewInstallMode` was set). Fix `431169d`:
+`embedBootstrapper` silent (~2 MB; setup 11.41→13.65 MB). Tag
+`v0.1.0-alpha.8` → draft release published (run 49135267242).
+Wine 11.23 smoke of shipped `setup.exe` (sha256 `12d8b05a…`) PASS:
+install, manifest present, graceful selftests, GUI alive 45 s.
+Founder native-Windows retest = final gate; if still blank, next
+suspect is WebView2 GPU accel on that machine.
+
 ## Objective
 
 Start P9 Packaging from the founder-approved Option A plan: packaged
