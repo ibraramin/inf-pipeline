@@ -100,7 +100,11 @@ under Wine); the `inf` CLI selftest also exercises generation unless
 
 The NSIS installer is app-only (single `windows-latest` build in
 `release.yml`; models are gitignored and fetched by the workflow only
-for the CI `--selftest` verify step, never bundled). After install, the
+for the CI `--selftest` verify step, never bundled). The bundle embeds
+the WebView2 bootstrapper (`windows.webviewInstallMode:
+embedBootstrapper`, silent) — required since alpha.7 on Windows 10
+partitions without the WebView2 runtime opened a blank window.
+After install, the
 first-run tutorial downloads the pinned models in-app (explicit action,
 SHA-256 verified, resumable) or the user extracts the separate
 `Minerva-models-qwen35-08b.tar.zst` asset. There is no supported local

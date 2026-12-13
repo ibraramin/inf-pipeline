@@ -6,6 +6,13 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Fixed (Session 24 cont. 2026-12-13: Windows blank window)
+
+- NSIS bundle now embeds the WebView2 bootstrapper
+  (`windows.webviewInstallMode: embedBootstrapper`, silent): alpha.7 on
+  a Windows 10 partition without the WebView2 runtime opened a blank
+  window. Ships in draft alpha.8 for founder retest.
+
 ### Changed (Session 24 cont. 2026-12-13: layout follow-up — full height, slim header, header removal)
 
 - Windows verification of the current build: CI `workflow_dispatch`
