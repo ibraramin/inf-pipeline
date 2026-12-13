@@ -12,7 +12,7 @@ repository is backed by a reproducible gate, including the ones that failed.
 
 ![Minerva chat](docs/assets/hero-chat.png)
 
-🎬 [Watch the 32-second tour](docs/assets/minerva-intro.mp4) (tour of the previous UI)
+🎬 [Watch the 32-second tour](docs/assets/minerva-intro.mp4)
 
 ## Features
 
@@ -54,9 +54,9 @@ flow is a small app-only installer plus explicit, SHA-256-verified model
 download on first launch, with an optional offline model bundle; that
 decoupling shipped in draft alpha.7 (2026-12-12, Hallmark build): app-only installers
 (11 MB Windows setup, 30 MB deb) + separate model-bundle asset; earlier
-alphas bundled models on the offline installers. The current `main`
-branch carries the Broom UI rebuild and is unreleased — the next alpha
-is pending, so the alpha.7 download still shows the previous UI.
+alphas bundled models on the offline installers. Draft alpha.8
+(2026-12-13) carries the current Broom UI and embeds the WebView2
+bootstrapper for Windows installers.
 Artifact list, checksums, smoke-gate status and the pending Windows install
 verification: [`docs/PACKAGING.md`](docs/PACKAGING.md). Start with the
 [TUTORIAL](docs/TUTORIAL.md).
