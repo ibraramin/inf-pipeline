@@ -20,11 +20,11 @@ OUT="$REPO_ROOT/docs/assets/minerva-intro.mp4"
 WORKDIR="/var/tmp/opencode/brag-video-minerva"
 SEGDIR="$WORKDIR/segs"
 mkdir -p "$SEGDIR"
-FONT="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+FONT="/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
 
 seg() {
   # $1 image $2 caption $3 outname
-  ffmpeg -y -i "$1" -vf "scale=2560:1600:force_original_aspect_ratio=increase,crop=2560:1600,zoompan=z='min(zoom+0.0009,1.07)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=120:s=1280x800:fps=30,drawtext=fontfile=$FONT:text='$2':fontcolor=white:fontsize=34:x=(w-text_w)/2:y=h-64:box=1:boxcolor=black@0.55:boxborderw=12,fade=t=in:st=0:d=0.5,fade=t=out:st=3.5:d=0.5,format=yuv420p" -c:v libx264 -preset veryfast -crf 26 -t 4 "$3" >/dev/null 2>&1
+  ffmpeg -y -i "$1" -vf "scale=2560:1600:force_original_aspect_ratio=increase,crop=2560:1600,zoompan=z='min(zoom+0.0005,1.015)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=120:s=1280x800:fps=30,drawtext=fontfile=$FONT:text='$2':fontcolor=white:fontsize=34:x=(w-text_w)/2:y=h-64:box=1:boxcolor=black@0.55:boxborderw=12,fade=t=in:st=0:d=0.5,fade=t=out:st=3.5:d=0.5,format=yuv420p" -c:v libx264 -preset veryfast -crf 26 -t 4 "$3" >/dev/null 2>&1
   echo "seg $3"
 }
 

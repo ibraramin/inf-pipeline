@@ -8,6 +8,16 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ### Changed (Session 24 cont. 2026-12-13: layout follow-up — full height, slim header, header removal)
 
+- Windows verification of the current build: CI `workflow_dispatch`
+  run built the app-only NSIS from `main`; verified under Wine 11.23
+  (clean prefix: silent install, both `--selftest` graceful on missing
+  weights, GUI alive 45 s) and Bottles flatpak (fresh application
+  bottle: NSIS install + shortcut, selftests graceful, WebView2 GUI
+  sustained). Real-Windows native install remains pending-founder.
+- Brag video regenerated with the Broom UI (8 recaptured shots,
+  32 s `docs/assets/minerva-intro.mp4`; script zoom capped to stop
+  sidebar crop, font path fixed).
+
 - Native height chain fixed (percentage heights replacing `100dvh`, which
   the Tauri webview didn't track on resize — Settings void), chat header
   collapsed to one 36px toolbar row, then founder-ordered removal of the

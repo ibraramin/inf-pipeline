@@ -35,6 +35,17 @@ Broom dark shot, sidebar excluded). Panel broom3+broom4: R1/R2/Q1/Q2
 APPROVED (Q2 native recheck pending founder eyes). Evidence appended in
 `/var/tmp/opencode/retest2-evidence.txt` (broom3/broom4 sections).
 
+**Addendum 3 (same day, founder-requested verification + video —
+committed+pushed this commit):** current-build Windows check via CI
+run 49083454736 artifacts — Wine 11.23 clean prefix PASS (install,
+manifest present, graceful selftests, GUI alive 45 s) and Bottles
+flatpak fresh bottle PASS (install + shortcut, selftests graceful,
+WebView2 GUI sustained 5–30 s polls). Real-Windows native install
+still founder-only. Brag video regenerated with Broom UI
+(`scripts/brag-video.sh`: 8 recaptured `docs/assets/shots/*.png`,
+zoom capped 1.015, font path fix; 32 s, vision-checked frames).
+Next: P10 (fresh session, approval gate) + founder-pending items.
+
 ## Objective
 
 Start P9 Packaging from the founder-approved Option A plan: packaged
