@@ -23,7 +23,8 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
   sustained). Real-Windows native install remains pending-founder.
 - Brag video regenerated with the Broom UI (8 recaptured shots,
   32 s `docs/assets/minerva-intro.mp4`; script zoom capped to stop
-  sidebar crop, font path fixed).
+  sidebar crop, font path fixed). Remade at 3× (3840×2400) and
+  embedded in the README.
 
 - Native height chain fixed (percentage heights replacing `100dvh`, which
   the Tauri webview didn't track on resize — Settings void), chat header

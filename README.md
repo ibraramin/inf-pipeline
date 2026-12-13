@@ -12,7 +12,9 @@ repository is backed by a reproducible gate, including the ones that failed.
 
 ![Minerva chat](docs/assets/hero-chat.png)
 
-🎬 [Watch the 32-second tour](docs/assets/minerva-intro.mp4)
+<video src="docs/assets/minerva-intro.mp4" controls width="100%" title="Minerva tour (32 seconds)">
+  🎬 [Watch the 32-second tour](docs/assets/minerva-intro.mp4)
+</video>
 
 ## Features
 

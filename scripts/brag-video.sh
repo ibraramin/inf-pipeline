@@ -3,9 +3,9 @@
 # screenshots (docs/assets/shots/*.png, captured from the real frontend
 # via Playwright mock bridge; regenerate shots after UI changes).
 #
-# Recipe: stills -> scale/crop to 2560x1600 -> zoompan slow zoom-in
+# Recipe: stills -> scale/crop to 3840x2400 -> zoompan slow zoom-in
 # (single still, d=120 frames at 30fps = 4s/segment, no -loop) ->
-# drawtext caption -> fade in/out -> libx264 (crf 26, yuv420p), then
+# drawtext caption -> fade in/out -> libx264 (crf 23, yuv420p), then
 # concat-mux with faststart. Adapted from the founder's bake-off video
 # script (hallmark prototype shots) retargeted at real-app captures.
 #
@@ -24,7 +24,7 @@ FONT="/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
 
 seg() {
   # $1 image $2 caption $3 outname
-  ffmpeg -y -i "$1" -vf "scale=2560:1600:force_original_aspect_ratio=increase,crop=2560:1600,zoompan=z='min(zoom+0.0005,1.015)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=120:s=1280x800:fps=30,drawtext=fontfile=$FONT:text='$2':fontcolor=white:fontsize=34:x=(w-text_w)/2:y=h-64:box=1:boxcolor=black@0.55:boxborderw=12,fade=t=in:st=0:d=0.5,fade=t=out:st=3.5:d=0.5,format=yuv420p" -c:v libx264 -preset veryfast -crf 26 -t 4 "$3" >/dev/null 2>&1
+  ffmpeg -y -i "$1" -vf "scale=3840:2400:force_original_aspect_ratio=increase,crop=3840:2400,zoompan=z='min(zoom+0.0005,1.015)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=120:s=3840x2400:fps=30,drawtext=fontfile=$FONT:text='$2':fontcolor=white:fontsize=34:x=(w-text_w)/2:y=h-64:box=1:boxcolor=black@0.55:boxborderw=12,fade=t=in:st=0:d=0.5,fade=t=out:st=3.5:d=0.5,format=yuv420p" -c:v libx264 -preset veryfast -crf 23 -t 4 "$3" >/dev/null 2>&1
   echo "seg $3"
 }
 
@@ -39,6 +39,6 @@ seg "$SHOTS/settings-sampling.png"       "Tune sampling, retrieval, personas in 
 
 printf "file '%s/01.mp4'\nfile '%s/02.mp4'\nfile '%s/03.mp4'\nfile '%s/04.mp4'\nfile '%s/05.mp4'\nfile '%s/06.mp4'\nfile '%s/07.mp4'\nfile '%s/08.mp4'\n" \
   "$SEGDIR" "$SEGDIR" "$SEGDIR" "$SEGDIR" "$SEGDIR" "$SEGDIR" "$SEGDIR" "$SEGDIR" > "$WORKDIR/list.txt"
-ffmpeg -y -f concat -safe 0 -i "$WORKDIR/list.txt" -c:v libx264 -preset veryfast -crf 26 -movflags +faststart "$OUT" >/dev/null 2>&1
+ffmpeg -y -f concat -safe 0 -i "$WORKDIR/list.txt" -c:v libx264 -preset veryfast -crf 23 -movflags +faststart "$OUT" >/dev/null 2>&1
 ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 "$OUT"
 echo "wrote $OUT"
