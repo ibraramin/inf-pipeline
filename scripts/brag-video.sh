@@ -24,7 +24,7 @@ FONT="/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
 
 seg() {
   # $1 image $2 caption $3 outname
-  ffmpeg -y -i "$1" -vf "scale=3840:2400:force_original_aspect_ratio=increase,crop=3840:2400,zoompan=z='min(zoom+0.0005,1.015)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=120:s=3840x2400:fps=30,drawtext=fontfile=$FONT:text='$2':fontcolor=white:fontsize=34:x=(w-text_w)/2:y=h-64:box=1:boxcolor=black@0.55:boxborderw=12,fade=t=in:st=0:d=0.5,fade=t=out:st=3.5:d=0.5,format=yuv420p" -c:v libx264 -preset veryfast -crf 23 -t 4 "$3" >/dev/null 2>&1
+  ffmpeg -y -i "$1" -vf "scale=7680:4800:force_original_aspect_ratio=increase,crop=7680:4800,zoompan=z='1+0.015*min(on/119,1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=120:s=7680x4800:fps=30,scale=3840:2400:flags=lanczos,drawtext=fontfile=$FONT:text='$2':fontcolor=white:fontsize=34:x=(w-text_w)/2:y=h-64:box=1:boxcolor=black@0.55:boxborderw=12,fade=t=in:st=0:d=0.5,fade=t=out:st=3.5:d=0.5,format=yuv420p" -c:v libx264 -preset veryfast -crf 23 -t 4 "$3" >/dev/null 2>&1
   echo "seg $3"
 }
 
@@ -39,6 +39,6 @@ seg "$SHOTS/settings-sampling.png"       "Tune sampling, retrieval, personas in 
 
 printf "file '%s/01.mp4'\nfile '%s/02.mp4'\nfile '%s/03.mp4'\nfile '%s/04.mp4'\nfile '%s/05.mp4'\nfile '%s/06.mp4'\nfile '%s/07.mp4'\nfile '%s/08.mp4'\n" \
   "$SEGDIR" "$SEGDIR" "$SEGDIR" "$SEGDIR" "$SEGDIR" "$SEGDIR" "$SEGDIR" "$SEGDIR" > "$WORKDIR/list.txt"
-ffmpeg -y -f concat -safe 0 -i "$WORKDIR/list.txt" -c:v libx264 -preset veryfast -crf 23 -movflags +faststart "$OUT" >/dev/null 2>&1
+ffmpeg -y -f concat -safe 0 -i "$WORKDIR/list.txt" -c copy -movflags +faststart "$OUT" >/dev/null 2>&1
 ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 "$OUT"
 echo "wrote $OUT"
