@@ -526,9 +526,17 @@ pub fn run() {
             .inner_size(1280.0, 800.0)
             .min_inner_size(960.0, 600.0)
             .on_navigation(|url| {
+                // Local app origin only. Linux/macOS serve the app from
+                // `tauri://localhost`; Windows WebView2 uses
+                // `http://tauri.localhost` (or https with useHttpsScheme).
+                // Without the tauri.localhost host the guard cancelled the
+                // initial page load and the Windows window stayed blank white.
                 url.scheme() == "tauri"
-                    || (url.scheme() == "http"
-                        && matches!(url.host_str(), Some("localhost" | "127.0.0.1")))
+                    || (matches!(url.scheme(), "http" | "https")
+                        && matches!(
+                            url.host_str(),
+                            Some("localhost" | "127.0.0.1" | "tauri.localhost")
+                        ))
             });
             // Debugging/diagnostics hook (Windows only): extra WebView2 browser
             // arguments from INF_WEBVIEW_ARGS (e.g. --remote-debugging-port=9222),
