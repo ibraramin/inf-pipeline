@@ -227,3 +227,25 @@ approval, GPU bite-bullet acceptance.
   Alpha.5/alpha.6 drafts deleted superseded; workflow artifacts 0.
   Founder-pending (not claimed): real-Windows install on alpha.7,
   updater-deferral approval, GPU bite-bullet acceptance.
+
+**Addendum 5 (2026-12-17, Windows exe verified in Wine + Bottles —
+committed+pushed):** three real bugs fixed so the Windows build loads
+and works: (1) `1cbf1c3` on_navigation now allows
+`http(s)://tauri.localhost` (old guard cancelled the Windows app origin
+-> blank white window in real Windows and Wine/Bottles); (2) `f2c5cf3`
+`disable_drag_drop_handler()` — wry's drag-drop controller called ole32
+`RevokeDragDrop` on child HWNDs and crashed under Wine;
+(3) `07e78b1` desktop embed/rerank resolve the pinned Qwen3 tokenizer
+(`qwen3-0.6b-tokenizer` promoted optional->bundle; fixes `reranking
+failed: token id 248045 is outside the vocabulary`) + CSP `connect-src
+'self' ipc: http://ipc.localhost`; env-gated `INF_WEBVIEW_ARGS` debug
+hook `362ddf6`. Verified: clean Wine 11.23 prefix (with
+msedgewebview2.exe AppDefaults win7 per Wine bug 58921) and Bottles
+flatpak soda-11.0-3 bottle — NSIS install, UI renders, 38/38 CDP UI
+checks each (wizard+verify, chat stream, stop, edit/resend, regenerate,
+branch, export Save dialog, grounded ask+drawer, documents, inspector,
+settings search, theme, Ctrl+1-4, reload persistence), console empty;
+CLI selftest (5 assets + 2 tokens), ingest, search+rerank, ask. Logs:
+`/var/tmp/opencode/wine-final-ui.log`, `bottles-*`, shots `wine-final-*`,
+`bottle-final-*`. Tag `v0.1.0-alpha.9` from same commit; real-Windows
+native retest remains founder's final physical gate.

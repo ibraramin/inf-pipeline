@@ -110,15 +110,40 @@ SHA-256 verified, resumable) or the user extracts the separate
 `Minerva-models-qwen35-08b.tar.zst` asset. There is no supported local
 Windows build in the current tree.
 
-Wine evidence (2026-12-12, alpha.2 assets under Wine 11.23): offline
-installer installs cleanly; installed `inf.exe --selftest` PASS and
-2-token chat PASS (19.16 tok/s under Wine); web installer installs
-app-only and its selftest correctly fails missing-manifest; desktop
-`--selftest` stack-overflowed on the Windows main thread — fixed by
-running it on a 64 MB-stack thread (`ffba1d5`), retest on the next
-alpha. Real-Windows install checklist is still pending-founder: Wine
-running the binaries is not proof of WebView2 GUI rendering on Windows
-proper.
+Windows verification (2026-12-17, build of `main` = `07e78b1`,
+draft alpha.9): NSIS install + full UI + CLI functionality verified in
+both a clean Wine 11.23 prefix and a Bottles flatpak (67.11,
+soda-11.0-3) application bottle. Evidence: Wine run logs
+`/var/tmp/opencode/wine-final-ui.log`, `/var/tmp/opencode/wine-launch.log`;
+tests driven through WebView2 CDP (`--remote-debugging-port`, enabled
+via the env-gated `INF_WEBVIEW_ARGS` hook) — 38/38 checks passed in each
+environment with empty browser console: first-run wizard incl. SHA-256
+verify (5 bundle assets), chat streaming (~5 tok/s CPU inside Wine),
+stop, edit-and-resend, regenerate, branch, Markdown export (native Save
+dialog opens), Ask (grounded answer + citation chip + verified-quote
+drawer), Documents list/preview/delete-cancel, Retrieval inspector
+query, Settings search, theme toggle, Ctrl+1–4 from inputs, reload
+persistence; CLI `inf.exe --selftest` (5 assets verified + 2 tokens),
+`ingest`, `search --rerank-model`, `ask` all pass. Fixes that made the
+Windows build work: on_navigation now allows the Windows app origin
+`http(s)://tauri.localhost` (the old `tauri://localhost`-only guard
+cancelled the initial page load -> blank white window on real Windows
+and Wine/Bottles); wry's drag-drop handler is disabled
+(`disable_drag_drop_handler` — it called ole32 RevokeDragDrop on every
+child HWND and page-faulted in Wine's ole32); the desktop embed/rerank
+path resolves the bundled Qwen3 tokenizer (`qwen3-0.6b-tokenizer`, now
+`bundle:true` in the manifest) instead of the Qwen3.5 chat tokenizer
+(which fed the Qwen3 reranker out-of-vocabulary special-token ids:
+`reranking failed: token id 248045 is outside the vocabulary`); CSP
+adds `connect-src 'self' ipc: http://ipc.localhost` so Windows fetch-IPC
+works without falling back (previously logged CSP errors).
+Wine-specific environment note: Wine lacks DirectComposition, so
+WebView2 needs its per-exe Windows version set to win7/win8
+(`wine reg add "HKCU\Software\Wine\AppDefaults\msedgewebview2.exe"
+/v Version /t REG_SZ /d win7`, Wine bug 58921) — not an app setting.
+A real-Windows native install on the founder's partition is still the
+final physical gate (not claimed here); Run 49875769864's artifact is
+what was tested, and alpha.9 is built from the same commit.
 
 Signing hooks are environment-gated: set repository secrets
 `TAURI_SIGNING_PRIVATE_KEY` (+ `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) to sign

@@ -6,6 +6,22 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Fixed (2026-12-17: Windows build verified in Wine + Bottles)
+
+- Blank white Windows window: the `on_navigation` guard only allowed
+  `tauri://localhost`/`localhost`, so the Windows app origin
+  `http://tauri.localhost` was cancelled at load — allow
+  `tauri.localhost` (http/https). Disable wry's WebView2 drag-drop
+  handler (`disable_drag_drop_handler`): its `ole32 RevokeDragDrop` calls
+  page-faulted under Wine. Desktop embed/rerank now use the pinned Qwen3
+  tokenizer (`qwen3-0.6b-tokenizer`, promoted to the bundle set) instead
+  of the Qwen3.5 chat tokenizer, fixing
+  `reranking failed: token id 248045 is outside the vocabulary`.
+  CSP adds `connect-src 'self' ipc: http://ipc.localhost` for Windows
+  WebView2 fetch-IPC. Added env-gated `INF_WEBVIEW_ARGS` debug hook.
+  Full functional suite (38/38 UI checks + CLI selftest/ingest/search/
+  ask) passed in both Wine 11.23 and Bottles flatpak; draft alpha.9.
+
 ### Changed (2026-12-16: repository renamed to Minerva)
 
 - GitHub repository renamed `ibraramin/inf-pipeline` → `ibraramin/minerva` (Cargo `repository` fields and the published config schema `$id` updated to match).

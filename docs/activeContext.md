@@ -1,6 +1,6 @@
 # Active context
 
-Updated: 2026-12-13 (Session 24 cont.: Broom rebuild + layout/removal rounds committed & pushed)
+Updated: 2026-12-17 (Windows exe verified in Wine + Bottles; draft alpha.9)
 
 ## Current task
 
@@ -13,6 +13,13 @@ Wrap-out below (alpha.7, handbook, GPU spike) stands as shipped.
 
 ## Recent decisions
 
+- Windows exe verified 2026-12-17 in Wine 11.23 + Bottles flatpak:
+  blank window root cause was the navigation guard rejecting
+  `http://tauri.localhost`; Wine crashed in wry drag-drop's
+  `ole32 RevokeDragDrop` (handler disabled); desktop Ask failed on Qwen3
+  reranker vocab (now uses bundled Qwen3 tokenizer); CSP gained
+  `connect-src ipc: http://ipc.localhost`. 38/38 UI checks + CLI tests
+  pass in both; draft alpha.9 tagged from the tested commit.
 - Models decoupled: installers ship manifest only; weights download
   in-app on first launch or via separate model-bundle asset.
 - CPU-first perf story (29.2 tok/s); GPU = stretch, kernel project queued.
