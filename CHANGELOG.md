@@ -4,7 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
-## [Unreleased]
+### Changed (2026-12-17: alpha.9 release published, README video GIF)
+
+- Draft `v0.1.0-alpha.9` published as a pre-release (Windows setup, deb, AppImage, model bundle, SHA256SUMS). README tour video now renders inline as `docs/assets/minerva-intro.gif` (640x400, 6.7 MB) with the MP4 link kept — GitHub strips `<video>` HTML tags.
 
 ### Fixed (2026-12-17: Windows build verified in Wine + Bottles)
 

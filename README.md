@@ -12,9 +12,9 @@ repository is backed by a reproducible gate, including the ones that failed.
 
 ![Minerva chat](docs/assets/hero-chat.png)
 
-<video src="docs/assets/minerva-intro.mp4" controls width="100%" title="Minerva tour (32 seconds)">
-  🎬 [Watch the 32-second tour](docs/assets/minerva-intro.mp4)
-</video>
+![Minerva 32-second tour](docs/assets/minerva-intro.gif)
+
+🎬 [Watch the tour as MP4 (3840×2400)](docs/assets/minerva-intro.mp4)
 
 ## Features
 
@@ -50,17 +50,18 @@ no GPU-speed claims for Minerva.
 
 ## Download & install
 
-Draft alpha releases are published to this repository's Releases (alpha
-artifacts, unsigned — expect an OS SmartScreen-style warning). The target
-flow is a small app-only installer plus explicit, SHA-256-verified model
-download on first launch, with an optional offline model bundle; that
-decoupling shipped in draft alpha.7 (2026-12-12, Hallmark build): app-only installers
-(11 MB Windows setup, 30 MB deb) + separate model-bundle asset; earlier
-alphas bundled models on the offline installers. Draft alpha.8
-(2026-12-13) carries the current Broom UI and embeds the WebView2
-bootstrapper for Windows installers.
-Artifact list, checksums, smoke-gate status and the pending Windows install
-verification: [`docs/PACKAGING.md`](docs/PACKAGING.md). Start with the
+Latest draft: **[v0.1.0-alpha.9](https://github.com/ibraramin/minerva/releases/tag/v0.1.0-alpha.9)**
+(2026-12-17, Broom UI) — app-only installers with first-launch,
+SHA-256-verified model download: Windows `.exe` setup (13.6 MB), Linux
+`.deb` (30 MB) / AppImage, a separate offline model bundle
+(`Minerva-models-qwen35-08b.tar.zst`) and `SHA256SUMS.txt`. The Windows
+build embeds the WebView2 bootstrapper and is verified under Wine and
+Bottles (install, UI load, full feature suite + CLI); artifacts are
+unsigned — expect an OS SmartScreen-style warning. Earlier drafts:
+alpha.7 (2026-12-12, Hallmark build, first app-only installers) and
+alpha.8 (2026-12-13, Broom UI + WebView2 bootstrapper).
+Artifact list, checksums, smoke-gate status and Windows verification
+details: [`docs/PACKAGING.md`](docs/PACKAGING.md). Start with the
 [TUTORIAL](docs/TUTORIAL.md).
 
 ## Quickstart (from source)
