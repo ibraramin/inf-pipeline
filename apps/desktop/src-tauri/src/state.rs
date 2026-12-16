@@ -1674,8 +1674,17 @@ impl AppState {
         let path = self.inner.paths.embedding_model();
         let engine =
             Qwen3Engine::load(&path).map_err(|e| format!("cannot load {}: {e}", path.display()))?;
-        let tokenizer = TokenizerAdapter::from_file(self.inner.paths.tokenizer())
-            .map_err(|e| format!("cannot load tokenizer: {e}"))?;
+        // Embedding + reranker are Qwen3-arch models (Qwen3 vocab): use the
+        // pinned Qwen3 tokenizer from the manifest, never the Qwen3.5 chat
+        // tokenizer. Feeding Qwen3.5 special-token ids to the Qwen3 reranker
+        // failed with "token id 248045 is outside the vocabulary".
+        let tokenizer_path = self.resolve_tokenizer(None, "qwen3-embedding-0.6b", Some("qwen3"))?;
+        let tokenizer = TokenizerAdapter::from_file(&tokenizer_path).map_err(|e| {
+            format!(
+                "cannot load tokenizer {}: {e}",
+                tokenizer_path.display()
+            )
+        })?;
         let arc = Arc::new(EmbedHandle {
             engine,
             model_id: embedding_model_id(&path),

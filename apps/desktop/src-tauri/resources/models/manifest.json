@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-11",
+  "updated": "2026-12-17",
   "policy": "Runtime assets are Apache-2.0 or MIT. GGUF SHA-256 values are the Hugging Face LFS object ids (SHA-256) recorded at pin time; tokenizer hashes are computed from the upstream file. Assets are never committed to this repository.",
   "oracle": {
     "repo": "ggml-org/llama.cpp",
@@ -57,6 +57,19 @@
       "arch": "qwen3",
       "bundle": true,
       "note": "Community GGUF quant of Qwen/Qwen3-Reranker-0.6B (no official Qwen GGUF published as of 2026-12-10; HF API for Qwen/Qwen3-Reranker-0.6B-GGUF returns masked 401). Pinned Session 20 and validated in-engine: relevant doc 0.98746 vs irrelevant 6.4e-06/1.5e-05 via POST /v1/rerank. Re-pin if an official GGUF appears."
+    },
+    {
+      "id": "qwen3-0.6b-tokenizer",
+      "role": "tokenizer",
+      "repo": "Qwen/Qwen3-0.6B",
+      "file": "Qwen3-0.6B-tokenizer.json",
+      "url": "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/tokenizer.json",
+      "size_bytes": 11422654,
+      "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+      "license": "Apache-2.0",
+      "arch": "qwen3",
+      "note": "Pinned Qwen3 tokenizer for the Qwen3 dense parity/dev baseline and the Qwen3-arch RAG models (embedding + reranker vocabulary); the desktop app uses it for embedding/reranking so the Qwen3.5 chat tokenizer's special-token ids are not fed to the smaller Qwen3 vocab.",
+      "bundle": true
     }
   ],
   "optional": [
@@ -107,18 +120,6 @@
       "license": "Apache-2.0",
       "arch": "qwen3",
       "note": "Q4_K_M dense generation-mode baseline and real-file Q4_K/Q6_K fixtures; not bundled."
-    },
-    {
-      "id": "qwen3-0.6b-tokenizer",
-      "role": "tokenizer",
-      "repo": "Qwen/Qwen3-0.6B",
-      "file": "Qwen3-0.6B-tokenizer.json",
-      "url": "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/tokenizer.json",
-      "size_bytes": 11422654,
-      "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
-      "license": "Apache-2.0",
-      "arch": "qwen3",
-      "note": "Pinned tokenizer for the Qwen3 dense parity/dev baseline; also the reranker's vocabulary."
     }
   ],
   "pending": [
