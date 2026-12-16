@@ -525,6 +525,11 @@ pub fn run() {
             .title("Minerva")
             .inner_size(1280.0, 800.0)
             .min_inner_size(960.0, 600.0)
+            // Minerva consumes no DragDropEvent (files are picked via the
+            // dialog) and has no HTML5 drag-drop UI; wry's WebView2 drag-drop
+            // controller calls ole32 RevokeDragDrop/RegisterDragDrop on every
+            // child HWND at startup, which page-faults under Wine.
+            .disable_drag_drop_handler()
             .on_navigation(|url| {
                 // Local app origin only. Linux/macOS serve the app from
                 // `tauri://localhost`; Windows WebView2 uses
