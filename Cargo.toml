@@ -8,7 +8,7 @@ edition = "2021"
 rust-version = "1.92"
 license = "MIT"
 authors = ["Ibrar Amin"]
-repository = "https://github.com/ibraramin/inf-pipeline"
+repository = "https://github.com/ibraramin/minerva"
 
 [workspace.dependencies]
 # Engine dependencies stay minimal by design (docs/adr/0002-engine-stack.md).

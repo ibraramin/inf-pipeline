@@ -6,6 +6,10 @@ phase-based milestones (see `docs/plans/0001-roadmap.md`).
 
 ## [Unreleased]
 
+### Changed (2026-12-16: repository renamed to Minerva)
+
+- GitHub repository renamed `ibraramin/inf-pipeline` → `ibraramin/minerva` (Cargo `repository` fields and the published config schema `$id` updated to match).
+
 ### Fixed (Session 24 cont. 2026-12-13: Windows blank window)
 
 - NSIS bundle now embeds the WebView2 bootstrapper

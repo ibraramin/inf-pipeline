@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/ibraramin/inf-pipeline/docs/config.schema.json",
+  "$id": "https://github.com/ibraramin/minerva/docs/config.schema.json",
   "title": "Inf-Pipeline config",
   "description": "Inf-Pipeline configuration schema v1. additionalProperties is false at every object level. No top-level field is required: the parser (serde defaults in crates/config) accepts partial files and fills omitted sections with defaults, so the schema is never stricter than the parser. Nested: scalar fields with defaults in docs/CONFIG.md are not required, but are typed, enum- and range-checked when present; pattern tables (models.overrides, ui.keybindings) are objects whose values must match the named shapes. This mirrors inf_config::Config::validate in crates/config.",
   "type": "object",

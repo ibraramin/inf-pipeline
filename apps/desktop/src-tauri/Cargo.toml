@@ -6,7 +6,7 @@ edition = "2021"
 rust-version = "1.92"
 license = "MIT"
 authors = ["Ibrar Amin"]
-repository = "https://github.com/ibraramin/inf-pipeline"
+repository = "https://github.com/ibraramin/minerva"
 
 # Separate workspace: the Tauri crate must not slow or break the root
 # workspace gate (286 tests over engine/rag/server/cli).
