@@ -517,7 +517,7 @@ pub fn run() {
         // server in development), so links in ingested/model Markdown
         // cannot leave the shell.
         .setup(|app| {
-            tauri::WebviewWindowBuilder::new(
+            let builder = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
@@ -529,8 +529,22 @@ pub fn run() {
                 url.scheme() == "tauri"
                     || (url.scheme() == "http"
                         && matches!(url.host_str(), Some("localhost" | "127.0.0.1")))
-            })
-            .build()?;
+            });
+            // Debugging/diagnostics hook (Windows only): extra WebView2 browser
+            // arguments from INF_WEBVIEW_ARGS (e.g. --remote-debugging-port=9222),
+            // replacing wry's defaults. Unset/empty keeps the default behaviour.
+            // Replaces wry's defaults (incl. --disable-features=... and autoplay) —
+            // pass everything needed when setting it.
+            #[allow(unused_mut)]
+            let mut builder = builder;
+            #[cfg(target_os = "windows")]
+            if let Ok(value) = std::env::var("INF_WEBVIEW_ARGS") {
+                let value = value.trim();
+                if !value.is_empty() {
+                    builder = builder.additional_browser_args(value);
+                }
+            }
+            builder.build()?;
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
